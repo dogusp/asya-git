@@ -63,6 +63,10 @@ pub enum FailureKind {
     BranchElsewhere(PathBuf),
     /// Something of that name exists.
     Exists(String),
+    /// A partial clone left contents out that are needed now.
+    ContentMissing,
+    /// The branch that is checked out is damaged: its ref can't be read. Never to be taken for a repository without commits.
+    BranchDamaged,
     /// Git LFS is needed and not there.
     LfsMissing,
     /// The disk is full.
@@ -149,7 +153,7 @@ impl Failure {
             K::NoPermission => &[WayOut::Fork, WayOut::SignIn],
             K::Offline | K::ServiceTrouble(_) | K::Wait(_) | K::ChangedMeanwhile | K::DiskFull => &[WayOut::Retry],
             K::BehindRemote => &[WayOut::Pull],
-            K::LeaseLost => &[WayOut::Fetch],
+            K::LeaseLost | K::ContentMissing => &[WayOut::Fetch],
             K::WouldOverwrite(_) => &[WayOut::Stash],
             K::Conflicts(_) => &[WayOut::SolveConflicts],
             K::NoIdentity => &[WayOut::SetIdentity],
@@ -166,6 +170,7 @@ impl Failure {
             | K::Signing
             | K::NotMerged(_)
             | K::Exists(_)
+            | K::BranchDamaged
             | K::LfsMissing
             | K::AccessDenied(_)
             | K::NoTrash
@@ -197,6 +202,8 @@ impl fmt::Display for Failure {
             K::RefusedByRule(words) => write!(f, "The service refused it: {words}"),
             K::SecretFound(_) => write!(f, "The service found a secret in your commits and refused them."),
             K::FileTooLarge(files) => write!(f, "{} too large for the service.", count(files.len(), "file is", "files are")),
+            K::WouldOverwrite(files) if files.is_empty() => write!(f, "You have changes that would be lost. Nothing was done."),
+            K::Conflicts(files) if files.is_empty() => write!(f, "There are conflicts."),
             K::WouldOverwrite(files) => {
                 write!(f, "{} changes that would be lost. Nothing was done.", count(files.len(), "file has", "files have"))
             }
@@ -208,6 +215,8 @@ impl fmt::Display for Failure {
             K::NotMerged(branch) => write!(f, "The branch {branch} has commits that are nowhere else."),
             K::BranchElsewhere(folder) => write!(f, "This branch is checked out in {}.", folder.display()),
             K::Exists(name) => write!(f, "{name} already exists."),
+            K::ContentMissing => write!(f, "Some contents were left out when this repository was cloned. Fetch them to go on."),
+            K::BranchDamaged => write!(f, "The branch you are on is damaged and can't be read. Nothing was changed."),
             K::LfsMissing => write!(f, "This repository needs Git LFS, which is not installed."),
             K::DiskFull => write!(f, "The disk is full."),
             K::AccessDenied(path) => write!(f, "The system does not allow access to {}.", path.display()),
@@ -238,6 +247,7 @@ mod tests {
         let say = |kind| Failure::new(kind).to_string();
         assert_eq!(say(FailureKind::Conflicts(vec![file("a")])), "1 file has conflicts.");
         assert_eq!(say(FailureKind::FileTooLarge(vec![file("a"), file("b")])), "2 files are too large for the service.");
+        assert_eq!(say(FailureKind::Conflicts(Vec::new())), "There are conflicts.");
         assert_eq!(say(FailureKind::Wait(1)), "The service asks to wait for 1 second.");
     }
 

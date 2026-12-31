@@ -62,18 +62,31 @@ the one shipped with the app on Windows and macOS, `PATH`. An older one is told 
 to verify by `release-engineer`.
 
 **One way to run it.** `git::run` is the only place that starts `git`: an argument list, never a shell; a fixed environment
-(`GIT_TERMINAL_PROMPT=0`, `LC_ALL=C` for output that is read, no pager, no colour, our helper as `GIT_ASKPASS` and `SSH_ASKPASS`), the user's
+(`GIT_TERMINAL_PROMPT=0`, Git's words in English by `LC_MESSAGES`, the letters the user's own, no pager, no colour, our helper as `GIT_ASKPASS` and `SSH_ASKPASS`), the user's
 own environment otherwise. Values from outside have types of their own (`RefName`, `Revision`, `RepoPath`, `RemoteName`) that can only be made
 by checking them, so an unchecked string can't become an argument. `--` before paths, `--end-of-options` where the command takes it.
-Background reads carry `--no-optional-locks`.
+
+**Reading and writing are two kinds of run.** A read takes no optional lock, takes paths literally and fetches nothing: `GIT_NO_LAZY_FETCH=1`, and for a Git that does not
+know it no protocol is allowed. A content that a partial clone left out is told and fetched only when the user asks. A run that writes sets none of this, so that a hook sees
+what it sees in a terminal; its paths are written as `:(literal)`.
 
 **Paths are bytes.** `RepoPath` holds what Git said; what is shown is made from it, never the other way round.
 
 **Reading.** Only formats made for programs, `-z` wherever it exists: `status --porcelain=v2`, `for-each-ref`, `log --format`, `diff --raw` and
 `--patch`, `cat-file --batch`, `worktree list --porcelain`. Diffs with `--no-ext-diff --no-textconv`.
 
+**Lines can be chosen** only in a diff of the working tree without hidden whitespace, of an ordinary file without a filter, that was not renamed and then rewritten. The diff
+carries two marks, the id Git would store and the SHA-256 of the bytes on the disk. Both have to be the same before a patch is applied.
+
+**An empty history** means that `HEAD` names a branch and nothing stands under that name. A damaged branch is a failure, never an empty repository. A merge preview is judged by
+the exit code; a conflict may name no file.
+
+**Words of the other side** (`remote:`) are never read as something about this computer. A lock is told only if it is a `.lock` in this repository's own folders, a foreign
+owner only for the folder that was opened.
+
 **Cancelling.** First the polite signal, so that `git` removes its lock files, then after a pause the hard one; the end is always awaited.
-On Windows the process and its children stand in one job object. A lock that is left is told, with its age, and removed only on the user's word.
+The whole group ends, a waiting askpass included; on Windows it stands in one job object. After a normal end, what
+`git` started may write for five more seconds. A lock that is left is told, with its age, and removed only on the user's word.
 
 **Writing: before, during, after.** Every writing operation is one type with the same course:
 
@@ -104,10 +117,12 @@ out and Git's full text behind "Details". An unknown failure shows the text; it 
 
 ## 6. Strangers' repositories
 
-- A repository's own configuration can name programs (`core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, filters, `diff.*.command`,
-  credential helpers, `gpg.program`…). A clone brings none; a copied or unpacked folder may. Before the first `status` of an added folder its local
-  configuration is read (`git config --local --list -z`, which runs nothing) and its hooks are listed. If anything there would run a program, the
-  user is asked with the list before anything else happens. The answer is kept with a hash of that list and asked again when it changes.
+- Before anything of a repository runs, the user agrees to what its own configuration, its includes (also of files that don't exist yet), its hooks and its submodules would
+  start (`core.fsmonitor`, `core.sshCommand`, filters, `gpg.program`…), with the contents of the scripts they name; to `exec` lines of a waiting rebase; to settings that loosen
+  a check or lead a connection elsewhere; and to files that lie in an unexpected folder (`core.worktree`). Reading this starts nothing. The agreement is a hash over the exact
+  bytes. The list is made again after each change and before each run that may sign in; anything new needs a new yes. What a script calls in turn is not followed.
+- **Our sign-in is never sent** while the repository decides whose certificates are believed, even after a yes: with a proxy or a fixed address beside it, a false server would
+  get the token.
 - Git's owner check (`safe.directory`) stays on; the app explains it and adds one folder only on the user's word. Bare repositories inside
   a working tree are not entered (`safe.bareRepository=explicit`).
 - Protocols: `https`, `ssh`, `http` after a warning, and local paths the user chose. `ext::` and the like are refused, for submodules too.
