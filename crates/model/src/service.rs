@@ -266,6 +266,8 @@ pub struct Owner {
     pub name: String,
     /// What it is.
     pub kind: OwnerKind,
+    /// Everybody sees what is put there, whatever is asked for: a public project at Data Center.
+    pub is_public: bool,
 }
 
 /// A repository at a service.
@@ -281,8 +283,10 @@ pub struct RemoteRepository {
     pub description: String,
     /// Who sees it.
     pub visibility: Visibility,
-    /// The branch it opens with. None while it is empty.
+    /// The branch it opens with. None if it is empty or the service did not tell; [`RemoteRepository::is_empty`] says which.
     pub default_branch: Option<BranchName>,
+    /// Whether it has no commit yet. None if the service did not tell.
+    pub is_empty: Option<bool>,
     /// Address for HTTPS.
     pub https: RemoteAddress,
     /// Address for SSH.
@@ -363,8 +367,17 @@ pub struct NewPullRequest {
     pub into: BranchName,
     /// The branch it comes from.
     pub from: BranchName,
-    /// The owner of the repository it comes from, if that is a fork.
-    pub from_owner: Option<String>,
+    /// The repository it comes from, if that is a fork.
+    pub from_fork: Option<ForkName>,
+}
+
+/// How a fork is called: it may have another name than the repository it was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkName {
+    /// Its owner, with every group.
+    pub owner: String,
+    /// Its name.
+    pub name: String,
 }
 
 /// How a check stands.
@@ -448,8 +461,8 @@ pub struct Review {
     pub verdict: ReviewVerdict,
     /// Their words.
     pub body: String,
-    /// When.
-    pub time: SystemTime,
+    /// When. None if the service does not tell; a new one is told by its key.
+    pub time: Option<SystemTime>,
     /// Its page.
     pub page: String,
 }
@@ -487,6 +500,8 @@ pub struct Mention {
     pub name: String,
     /// The address for a line about co-authors, where the service has one that may be used.
     pub email: Option<String>,
+    /// The picture, at the service's own servers only.
+    pub avatar: Option<String>,
 }
 
 /// What a branch asks of those who push to it, as far as the service tells.
@@ -503,6 +518,8 @@ pub struct Rules {
     pub no_force_push: bool,
     /// Rules for messages, names or files, in words.
     pub others: Vec<String>,
+    /// The service does not tell this account all of them, so nothing here says that something is allowed.
+    pub is_partial: bool,
 }
 
 #[cfg(test)]

@@ -30,7 +30,7 @@ pub use repository::{
     Branch, Head, Operation, OperationKind, Remote, RepositoryId, Stash, StashOrigin, Tag, Upstream, Worktree, WorktreeState,
 };
 pub use service::{
-    Account, AccountId, Capabilities, Capability, Check, CheckState, CheckStep, Comment, Host, HostError, Issue, Mention, NewPullRequest,
-    NewRepository, Owner, OwnerKind, PullRequest, PullRequestState, RemoteRepository, Review, ReviewVerdict, Rules, ServiceKind,
-    Visibility, Words,
+    Account, AccountId, Capabilities, Capability, Check, CheckState, CheckStep, Comment, ForkName, Host, HostError, Issue, Mention,
+    NewPullRequest, NewRepository, Owner, OwnerKind, PullRequest, PullRequestState, RemoteRepository, Review, ReviewVerdict, Rules,
+    ServiceKind, Visibility, Words,
 };
