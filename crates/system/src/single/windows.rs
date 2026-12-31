@@ -1,8 +1,11 @@
-//! A named pipe. Without rights of our own, Windows lets only the user, administrators and the system write to it; from other computers nobody.
+//! A named pipe that only this user can open, and nobody from another computer.
 
 use std::io;
 
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
+
+#[path = "windows_rights.rs"]
+mod rights;
 
 /// `ERROR_PIPE_BUSY`: another start is being heard.
 const BUSY: i32 = 231;
@@ -18,7 +21,7 @@ pub(super) struct Listener {
 impl Listener {
     pub(super) fn open() -> io::Result<Self> {
         let address = format!(r"\\.\pipe\{}-{}", crate::APP_NAME, super::random()?);
-        let waiting = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&address)?;
+        let waiting = rights::create(ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true), &address)?;
         Ok(Self { address, waiting })
     }
 
@@ -31,7 +34,7 @@ impl Listener {
             let came = self.waiting.connect().await;
             // An end that somebody came to serves nobody else, also when they left before they were heard. The next one is there before this one
             // is given up, so the name stays ours.
-            let next = ServerOptions::new().reject_remote_clients(true).create(&self.address)?;
+            let next = rights::create(ServerOptions::new().reject_remote_clients(true), &self.address)?;
             let used = std::mem::replace(&mut self.waiting, next);
             match came {
                 Ok(()) => return Ok(used),

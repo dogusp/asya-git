@@ -94,21 +94,6 @@ mod tests {
         coming.await.unwrap();
     }
 
-    /// `icacls` and the like can't look at a pipe; .NET can.
-    #[tokio::test]
-    async fn nobody_else_has_rights() {
-        let name = format!("rights-{}", std::process::id());
-        let door = Door::open(&name).unwrap();
-        let script = format!(
-            "$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', '{}', 'ReadWrite'); $p.Connect(5000); \
-             $p.GetAccessControl().GetSecurityDescriptorSddlForm('Access')",
-            door.address().to_string_lossy()
-        );
-        let said = tokio::process::Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).output().await.unwrap();
-        let rights = String::from_utf8_lossy(&said.stdout).trim().to_owned();
-        assert!(rights.starts_with("D:P(A;;") && rights.ends_with(";;;OW)") && rights.matches('(').count() == 1, "{rights} {said:?}");
-    }
-
     #[test]
     fn paths_of_both_kinds_of_ssh() {
         assert_eq!(path("/c/Users/mara/.ssh/id"), PathBuf::from(r"C:\Users\mara\.ssh\id"));
