@@ -1,0 +1,223 @@
+# Design
+
+How Asya for Git looks and behaves. The layout, flows and shortcuts are GitHub Desktop's, the look is Asya Mail's. The screens are drawn on the
+owner's design canvas; 1 to 18 were approved on 2026-12-31, the others follow the same language. `Theme.qml` holds every token of §2, and a
+test compares the two: change both together.
+
+## 1. Principles
+
+1. **One thing to do next.** The toolbar button, an empty page and a banner each name the one step that makes sense now.
+2. **Nothing is lost, and it says so.** What discards says where the work goes: "to the trash", "put aside on main".
+3. **Words a person uses.** Git's terms where people who use Git know them (commit, branch, stash), never its error text as a headline.
+4. **Every system the same.** Only the menu bar, window buttons and key names follow the system.
+5. **Keyboard, screen reader and pointer reach everything.**
+
+## 2. Tokens
+
+### 2.1 Colours
+
+| Token | Dark | Light | For |
+| --- | --- | --- | --- |
+| `window` | `#323232` | `#ececec` | title bar, toolbar, sidebar, dialogs |
+| `pane` | `#1e1e1e` | `#ffffff` | what is read: diff, lists that drop down, fields |
+| `raised` | `#383838` | `#fafafa` | buttons, notes, hunk headers, menus |
+| `border` | `#464646` | `#d5d5d5` | lines between parts |
+| `borderStrong` | `#656565` | `#b2b2b2` | fields, buttons, what floats |
+| `text` | `#e0e0e0` | `#242424` | |
+| `textSoft` | `#d0d0d0` | `#3b3b3b` | explanations |
+| `muted` | `#b4b4b4` | `#5f5f5f` | second lines, idle icons |
+| `faint` | `#8a8a8a` | `#8a8a8a` | disabled only, never information |
+| `accent` | `#47b0ff` | `#0062b8` | links, marks, focus ring |
+| `accentHover` | `#75c4ff` | `#004c90` | |
+| `accentFill` | `#0161ae` | `#036ac9` | primary button, chosen row |
+| `accentFillHover` | `#136cb4` | `#1574cd` | |
+| `accentFillPress` | `#01569b` | `#035eb3` | |
+| `accentOn` | `#ffffff` | `#ffffff` | on `accentFill` |
+| `controlOn` | `#0091ff` | `#036ac9` | check box, radio, switch |
+| `selection` | `#2a4a62` | `#d1e3f2` | quiet choice, marked text |
+| `selectionInactive` | `#464646` | `#dcdcdc` | pills, disabled primary button |
+| `avatar` | `#3c3c3c` | `#e0e0e0` | |
+| `titleButton` | `#4a4a4a` | `#dadada` | circle of a window button |
+| `positive` | `#55d976` | `#207a37` | added, passed |
+| `warning` | `#ffde33` | `#685200` | modified, conflicted |
+| `negative` | `#ff7577` | `#7d1b1e` | deleted, failed |
+| `danger` | `#a3262a` | `#a3262a` | button that deletes |
+| `diffAdd` | `#1c3524` | `#e2f4e5` | added line |
+| `diffAddGutter` | `#234a2f` | `#c9e9cf` | its numbers, and its changed words |
+| `diffDelete` | `#3f2324` | `#fbe6e6` | deleted line |
+| `diffDeleteGutter` | `#592c2e` | `#f3cfd0` | its numbers, and its changed words |
+| `codeKeyword` | `#d0a8ff` | `#7630a8` | |
+| `codeString` | `#f0c078` | `#7f4600` | |
+| `codeNumber` | `#8fd3c8` | `#00625a` | |
+| `codeType` | `#8cc8ff` | `#0a5a9e` | |
+| `codeComment` | `#b4b4b4` | `#5c5c5c` | |
+| `scrim` | `rgba(0,0,0,0.50)` | `rgba(36,36,36,0.30)` | behind dialogs and foldouts |
+
+The accent is one of Asya's eight or the system's; the values above are Blue, the default. The rule that makes the others is Asya Mail's, in Rust.
+Hover is `text` at 7 % (dark) or 6 % (light) over what is underneath, press 11 % or 10 %. Higher contrast: `border` becomes `borderStrong`, `muted`
+becomes `textSoft`. A contrast theme of Windows takes the place of all colours.
+Text reads at 4.5:1 or better, marks and edges of controls at 3:1; a test works it out for every pair that occurs.
+
+### 2.2 Type
+
+Ubuntu Sans and Ubuntu Sans Mono, bundled. Size / line height in px; all scale with the text size (90 to 200 %).
+
+| Token | Size / line | Weight | For |
+| --- | --- | --- | --- |
+| `textXs` | 11 / 18 | 600 | pills, key hints |
+| `textSm` | 12 / 17 | 400, 600 | second lines, group headings |
+| `textMd` | 13 / 18 | 400, 500 | file names, notes, title bar |
+| `textBase` | 14 / 20 | 400, 500, 600 | everything else |
+| `textHeading` | 16 / 20 | 600 | title of a dialog |
+| `textXl` | 18 / 24 | 600 | title of a settings page |
+| `title` | 20 / 26 | 600 | summary of a commit |
+| `titleLg` | 22 / 28 | 600 | "No local changes" |
+| `display` | 26 / 32 | 600 | first start |
+| `mono` | 13 / 22 | 400 | diff, commit ids, output |
+
+### 2.3 Space, corners, sizes
+
+Space: 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 32, 40. Corners: `radiusSmall` 4 (check box), `radiusControl` 6, `radiusCard` 8, `radiusFloating` 10
+(foldout, menu, window), `radiusLarge` 12 (dialog), `radiusTile` 14.
+
+| Token | px | |
+| --- | --- | --- |
+| `windowWidth` × `windowHeight` | 1280 × 800 | first size; smallest 960 × 660, as in GitHub Desktop |
+| `titleArea` | 44 | |
+| `toolbarHeight` | 52 | plus its line |
+| `toolbarRepository`, `toolbarWorktree`, `toolbarBranch`, `toolbarSync` | 280, 230, 230, 275 | drawn widths; the handles between change the first three |
+| `sidebarWidth` | 280 | 220 to 600 |
+| `fileListWidth` | 250 | files of a commit |
+| `tabHeight` | 36 | underline 2 |
+| `rowFile`, `rowList`, `rowPull`, `rowCommit`, `rowWorktree` | 30, 34, 54, 58, 50 | |
+| `rowDiff` | 22 | number column 44 or wider, choosing column 20, sign column 24 |
+| `control`, `controlSm`, `controlLg` | 32, 28, 36 | |
+| `iconButton` | 28 | its target is 32 |
+| `checkBox`, `icon`, `iconToolbar` | 16, 16, 18 | |
+| `diffHeader` | 41 | |
+| `dialogHeader` | 52 | |
+| `dialogNarrow`, `dialogMiddle`, `dialogWide`, `dialogSettings` | 480, 540, 600, 780 | |
+| `focusRing` | 2 | 1 px outside the control |
+
+### 2.4 Motion and height
+
+`durationFast` 100 ms, `durationNormal` 150 ms, `durationSlow` 200 ms; in `OutCubic`, out `InCubic`. Reduced motion makes movement instant. A spinner only beside
+words that name what is waited for. Only what floats has a shadow: menus and tooltips 0 8 24, foldouts and dialogs 0 16 48.
+
+### 2.5 Icons
+
+Our own, on a 16 px grid, stroke 1.4, round ends, tinted from `Theme`. States of files are a square with a sign, so that colour is never alone:
+dot modified, plus added, minus deleted, arrow renamed, exclamation mark conflicted.
+
+## 3. The window
+
+Top to bottom: title bar with menus (macOS: the system's menu bar), toolbar, at most one banner, then sidebar and content.
+
+**Toolbar.** Repository, worktree, branch, and the button for the remote. The first three open a **foldout** under themselves over a scrim; `Esc`, the button or
+the scrim closes it. The worktree part is always there unless the setting hides it. The last button has the action above and the time below:
+
+| State | Action | Below |
+| --- | --- | --- |
+| nothing to send or get | Fetch origin | Last fetched 4 minutes ago |
+| behind | Pull origin, with ↓ and the count | Last fetched… |
+| ahead | Push origin, with ↑ and the count | Last fetched… |
+| both | Pull origin, with both counts | Last fetched… |
+| rewritten | Force push origin | Last fetched… |
+| branch not there | Publish branch | Publish this branch to GitHub |
+| no remote | Publish repository | Only on this computer |
+| no branch | Publish branch, disabled | Cannot publish without a branch |
+| running | Pushing to origin… | progress as a bar and in words |
+| merge or rebase going on | Merging…, disabled | Solve the conflicts first |
+
+An arrow beside it holds the other choices (fetch, force push).
+
+**Changes** (1, 2, 4). Tabs "Changes" and "History". Filter with options (new, changed, deleted, chosen), "Include all", files with check box, path (folder muted) and state. A half
+check box: some lines. Then "Stashed changes" when there are any, the commit box, and for the last commit not pushed yet "Undo".
+Commit box: avatar and summary, description, co-authors, options (amend, leave out hooks, sign off, empty commit), "Commit 3 files to **main**". The button is disabled with a
+reason that is read out. A warning under the summary past 72 characters, for an author the service does not know, a protected branch or a file over the limit.
+
+**Diff.** Header: path, options (side by side, hide whitespace, whole file, wrap lines), state. Clicking or dragging over numbers chooses lines, the bar left of
+them a hunk. Between hunks: expand up, down or all. Tooltips and screen readers say "line 14, added, included". `Ctrl+F` searches in it.
+Pictures: Side by side, Swipe, Onion skin, Difference. Too big: "This diff is large" with "Show anyway". Binary: size before and after.
+
+**History** (3). "Select branch to compare…", then commits: summary, who and when, tags, arrow for not pushed. Right: summary, description, author, id, files, counts, then
+files and diff. Several chosen: their joint diff with "3 commits chosen". Comparing: tabs "Behind (2)" and "Ahead (1)", at the foot the merge with what it will do.
+
+**Nothing to commit** (4). Cards with the next steps, the most useful first with the primary button: publish, push, pull, stash, pull request, then editor, folder, page at the service.
+
+## 4. Foldouts
+
+- **Repositories** (5): filter, "Add" (clone, create, add), recent, then by service and owner. A missing one is marked and offers find, clone again, remove.
+- **Worktrees** (16): filter, "New worktree", main, linked; missing ones with "Remove".
+- **Branches** (6): tabs "Branches" and "Pull requests"; default, recent, other; at the foot the merge. A branch out in another worktree says where, and going to it is offered.
+- **Pull requests** (7): state, number, author, checks; the checks open beside with their steps and "Run again". Without a sign-in for this service: the button to sign in.
+
+Typing filters at once, arrows move, `Enter` opens, right click or the menu key opens the row's menu.
+
+## 5. Dialogs
+
+One at a time, in the window, over the scrim. Title, content, buttons right with the wanted one last; on macOS the same. `Enter` presses it unless it deletes: then the focus starts on
+Cancel. The wanted button carries the verb of the title. An error appears inside, above the buttons, and what was typed stays.
+
+Drawn and approved: sign-in (9), clone (11), publish (12), switch with changes (13), conflicts (14), settings (15), new worktree (17), delete worktree (18).
+
+The others, in the same form:
+
+| Dialog | What it holds |
+| --- | --- |
+| Create a repository | name, description, folder, README, ignore file, licence; what it will create and where; a folder that is a repository already is offered to be added |
+| Add a repository | folder; not a repository: "create one here"; owner of the folder differs: explains and asks; programs in its configuration: the list and "Trust it" |
+| New, rename, delete branch | name with what it will become if it has to change; from which branch; delete: also at origin, off by default |
+| Merge, squash and merge, rebase | branch with filter; what would happen: "3 commits, no conflicts", "2 files will conflict", "up to date already" |
+| Preview a pull request | into which branch, commits, files, diff, whether it merges; "Create it at GitHub" |
+| Discard | the files (the first ten, then "and 12 more"); "They go to the trash"; no trash: says that they are gone for good |
+| Tag | name, message; which ones exist |
+| Reset, undo, amend a pushed commit | what changes, that others may have it, and that it can be taken back |
+| Force push | how many commits at origin are replaced, by whom |
+| Commit failed, hook output | which hook, its output as it runs, "Commit without hooks" |
+| Unknown SSH host | host, kind of key, fingerprint to compare; Cancel has the focus. A changed key: no way to accept it here, and why |
+| SSH key passphrase | which key; "Remember it" keeps it in the credential store |
+| No rights to push | fork and go on there |
+| Sign in again | who, where, and that nothing here was lost |
+| Git is missing or old | what is needed, how to get it on this system, "Look again" |
+| About, shortcuts, new version | |
+
+**No dialog has a field for a token, password or key of a service.** The passphrase of the user's own SSH key is the only secret ever typed.
+
+## 6. Settings
+
+Accounts (15), Integrations (editor, terminal, own commands), Git (name, email, default branch, which Git), Appearance (system, light, dark; accent; text size; tab size; date
+form; worktrees in the toolbar), Notifications, Prompts (what is asked before discarding, stash, force push, undo…; what to do with changes when switching), Advanced (background fetch,
+state in the list, new version, log), Accessibility (underlined links, marks in the diff, motion). A change counts at once, except name and email, which have "Save".
+Repository settings: remote, ignored files, name and email here, account, fork.
+
+## 7. First start
+
+Welcome (8): the three services, or "Continue without signing in". Then name and email for commits, filled from Git if it knows them. Then "Let's get started" (10).
+GitHub's sign-in shows its 8-character code large, already copied, with "Open the browser": the user confirms it there.
+
+## 8. Banners, errors, offline
+
+- A banner for what just ended, with the way back: "Merged longer-bow into main. **Undo**". It stays until the next action or its ×; screen readers hear it.
+- An error says what happened, what became of the work, and what to do; Git's text is under "Details", which can be copied.
+- Offline: the button says "Offline · last fetched yesterday"; nothing pops up. What runs in the background never shows a dialog.
+
+## 9. Menus and shortcuts
+
+GitHub Desktop's, with `Cmd` for `Ctrl` on macOS and its usual places there.
+
+| Menu | Entries |
+| --- | --- |
+| File | New repository `Ctrl+N` · Add local repository `Ctrl+O` · Clone repository `Ctrl+Shift+O` · Settings `Ctrl+,` · Exit `Ctrl+Q` |
+| Edit | Undo · Redo · Cut · Copy · Paste · Select all · Find `Ctrl+F` |
+| View | Changes `Ctrl+1` · History `Ctrl+2` · Repositories `Ctrl+T` · Worktrees `Ctrl+Alt+W` · Branches `Ctrl+B` · Go to summary `Ctrl+G` · Stashed changes `Ctrl+H` · Filter changes `Ctrl+L` · Full screen `F11` · Text size `Ctrl+0` `Ctrl++` `Ctrl+-` · Pane wider `Ctrl+9`, narrower `Ctrl+8` |
+| Repository | Push `Ctrl+P` · Pull `Ctrl+Shift+P` · Fetch `Ctrl+Shift+T` · Remove `Ctrl+Backspace` · View at the service `Ctrl+Shift+G` · Terminal ``Ctrl+` `` · Show in folder `Ctrl+Shift+F` · Editor `Ctrl+Shift+A` · Other editor `Ctrl+Shift+Alt+A` · Create issue `Ctrl+I` · New worktree `Ctrl+Shift+W` · Settings |
+| Branch | New `Ctrl+Shift+N` · Rename `Ctrl+Shift+R` · Delete `Ctrl+Shift+D` · Discard all `Ctrl+Shift+Backspace` · Stash all `Ctrl+Shift+S` · Update from default `Ctrl+Shift+U` · Compare `Ctrl+Shift+B` · Merge `Ctrl+Shift+M` · Squash and merge `Ctrl+Shift+H` · Rebase `Ctrl+Shift+E` · Compare at the service `Ctrl+Shift+C` · Branch at the service `Ctrl+Alt+B` · Preview pull request `Ctrl+Alt+P` · Create or view pull request `Ctrl+R` |
+| Help | Guide · Shortcuts `F1` · Report a problem · Show logs · About |
+
+What makes no sense now is disabled. Enabling is decided in the core.
+
+## 10. Accessibility
+
+Every control has a role, a name and a state. `F6` goes from part to part, `Tab` inside, arrows in lists. Focus returns to where it came from. Changes that nobody caused by a key are
+announced politely: a finished push, a banner, a failed check. Nothing relies on colour, hover or dragging alone: reordering, squashing and cherry-picking have menu entries.

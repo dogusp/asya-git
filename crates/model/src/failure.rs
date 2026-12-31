@@ -1,0 +1,257 @@
+//! What can go wrong, in terms of what the user can do about it.
+
+use std::{fmt, path::PathBuf};
+
+use crate::{BranchName, RepoPath};
+
+/// What went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The user stopped it.
+    Cancelled,
+    /// There is no `git`.
+    GitMissing,
+    /// `git` is older than what we need: the one found.
+    GitTooOld(String),
+    /// The folder is gone or is no repository any more.
+    RepositoryGone(PathBuf),
+    /// The folder belongs to somebody else and Git does not trust it.
+    OwnedByOther(PathBuf),
+    /// The repository's configuration would start programs and nobody has agreed to that yet.
+    NotTrusted,
+    /// Another program is working in it: its lock.
+    Locked(PathBuf),
+    /// The service wants a sign-in, or the one there is does not count any more.
+    SignIn(String),
+    /// This account may not do that.
+    NoPermission,
+    /// Nothing there under this address, or nothing this account may see.
+    NotFound,
+    /// The host did not answer.
+    Offline,
+    /// Its certificate can't be trusted.
+    Certificate(String),
+    /// Nobody confirmed the SSH host.
+    HostUnknown(String),
+    /// The key of the SSH host is another one than before.
+    HostChanged(String),
+    /// The remote has commits that are not here.
+    BehindRemote,
+    /// The remote moved since it was last looked at, so nothing was replaced there.
+    LeaseLost,
+    /// The branch is protected, or a rule at the service said no: its words.
+    RefusedByRule(String),
+    /// A secret was found in what was sent: the service's words.
+    SecretFound(String),
+    /// Files over the limit of the service.
+    FileTooLarge(Vec<RepoPath>),
+    /// Files have changes that would be written over.
+    WouldOverwrite(Vec<RepoPath>),
+    /// Something stopped and waits for the user to solve it.
+    Conflicts(Vec<RepoPath>),
+    /// There is nothing to commit.
+    NothingToCommit,
+    /// Nobody told Git a name and an address.
+    NoIdentity,
+    /// A hook said no: its name.
+    Hook(String),
+    /// The commit could not be signed.
+    Signing,
+    /// The branch has commits that are nowhere else.
+    NotMerged(BranchName),
+    /// Another worktree has the branch out.
+    BranchElsewhere(PathBuf),
+    /// Something of that name exists.
+    Exists(String),
+    /// Git LFS is needed and not there.
+    LfsMissing,
+    /// The disk is full.
+    DiskFull,
+    /// The system did not allow it.
+    AccessDenied(PathBuf),
+    /// There is no trash for this folder.
+    NoTrash,
+    /// The files changed while this was being done, so it was not finished.
+    ChangedMeanwhile,
+    /// The service asks us to wait: so many seconds.
+    Wait(u64),
+    /// The service itself has trouble.
+    ServiceTrouble(u16),
+    /// Something we don't know. Its text is in the details.
+    Unknown,
+}
+
+/// What the user can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WayOut {
+    /// Try again.
+    Retry,
+    /// Sign in.
+    SignIn,
+    /// Pull first.
+    Pull,
+    /// Fetch and look.
+    Fetch,
+    /// Look at the conflicts.
+    SolveConflicts,
+    /// Put the changes aside.
+    Stash,
+    /// Do it without the hooks.
+    WithoutHooks,
+    /// Type name and address.
+    SetIdentity,
+    /// Say which `git`, or how to get it.
+    GetGit,
+    /// Agree to what the repository would start.
+    Trust,
+    /// Work in a copy of one's own.
+    Fork,
+    /// Find the folder again.
+    Locate,
+    /// Go to the other worktree.
+    OpenWorktree,
+    /// Remove the lock.
+    RemoveLock,
+}
+
+/// Something went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// What.
+    pub kind: FailureKind,
+    /// The full text of the program or service, for "Details". Whoever makes it takes every token out first.
+    pub details: String,
+}
+
+impl Failure {
+    /// Without details.
+    #[must_use]
+    pub fn new(kind: FailureKind) -> Self {
+        Self { kind, details: String::new() }
+    }
+
+    /// With the text of whoever failed.
+    #[must_use]
+    pub fn with_details(kind: FailureKind, details: impl Into<String>) -> Self {
+        Self { kind, details: details.into() }
+    }
+
+    /// What the user can do, the best first.
+    #[must_use]
+    pub fn ways_out(&self) -> &'static [WayOut] {
+        use FailureKind as K;
+        match self.kind {
+            K::GitMissing | K::GitTooOld(_) => &[WayOut::GetGit],
+            K::RepositoryGone(_) => &[WayOut::Locate],
+            K::OwnedByOther(_) | K::NotTrusted => &[WayOut::Trust],
+            K::Locked(_) => &[WayOut::Retry, WayOut::RemoveLock],
+            K::SignIn(_) | K::NotFound => &[WayOut::SignIn],
+            K::NoPermission => &[WayOut::Fork, WayOut::SignIn],
+            K::Offline | K::ServiceTrouble(_) | K::Wait(_) | K::ChangedMeanwhile | K::DiskFull => &[WayOut::Retry],
+            K::BehindRemote => &[WayOut::Pull],
+            K::LeaseLost => &[WayOut::Fetch],
+            K::WouldOverwrite(_) => &[WayOut::Stash],
+            K::Conflicts(_) => &[WayOut::SolveConflicts],
+            K::NoIdentity => &[WayOut::SetIdentity],
+            K::Hook(_) => &[WayOut::Retry, WayOut::WithoutHooks],
+            K::BranchElsewhere(_) => &[WayOut::OpenWorktree],
+            K::Cancelled
+            | K::Certificate(_)
+            | K::HostUnknown(_)
+            | K::HostChanged(_)
+            | K::RefusedByRule(_)
+            | K::SecretFound(_)
+            | K::FileTooLarge(_)
+            | K::NothingToCommit
+            | K::Signing
+            | K::NotMerged(_)
+            | K::Exists(_)
+            | K::LfsMissing
+            | K::AccessDenied(_)
+            | K::NoTrash
+            | K::Unknown => &[],
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use FailureKind as K;
+        match &self.kind {
+            K::Cancelled => write!(f, "It was stopped."),
+            K::GitMissing => write!(f, "Git is not installed on this computer."),
+            K::GitTooOld(found) => write!(f, "Git {found} is too old for Asya for Git."),
+            K::RepositoryGone(folder) => write!(f, "The repository is no longer at {}.", folder.display()),
+            K::OwnedByOther(folder) => write!(f, "{} belongs to another user of this computer.", folder.display()),
+            K::NotTrusted => write!(f, "This repository would start programs, and you have not agreed to that yet."),
+            K::Locked(_) => write!(f, "Another program is working in this repository."),
+            K::SignIn(host) => write!(f, "Sign in to {host} to go on."),
+            K::NoPermission => write!(f, "Your account may not do this here."),
+            K::NotFound => write!(f, "There is no such repository, or your account may not see it."),
+            K::Offline => write!(f, "The server can't be reached."),
+            K::Certificate(host) => write!(f, "The certificate of {host} can't be trusted."),
+            K::HostUnknown(host) => write!(f, "You have not confirmed the server {host}."),
+            K::HostChanged(host) => write!(f, "The server {host} has another key than before. Somebody could be in between."),
+            K::BehindRemote => write!(f, "The remote has commits that you don't have yet."),
+            K::LeaseLost => write!(f, "The remote has changed since you last fetched. Nothing was replaced."),
+            K::RefusedByRule(words) => write!(f, "The service refused it: {words}"),
+            K::SecretFound(_) => write!(f, "The service found a secret in your commits and refused them."),
+            K::FileTooLarge(files) => write!(f, "{} too large for the service.", count(files.len(), "file is", "files are")),
+            K::WouldOverwrite(files) => {
+                write!(f, "{} changes that would be lost. Nothing was done.", count(files.len(), "file has", "files have"))
+            }
+            K::Conflicts(files) => write!(f, "{} conflicts.", count(files.len(), "file has", "files have")),
+            K::NothingToCommit => write!(f, "There is nothing to commit."),
+            K::NoIdentity => write!(f, "Git does not know your name and email address yet."),
+            K::Hook(name) => write!(f, "The hook {name} refused it."),
+            K::Signing => write!(f, "The commit could not be signed. Nothing was committed."),
+            K::NotMerged(branch) => write!(f, "The branch {branch} has commits that are nowhere else."),
+            K::BranchElsewhere(folder) => write!(f, "This branch is checked out in {}.", folder.display()),
+            K::Exists(name) => write!(f, "{name} already exists."),
+            K::LfsMissing => write!(f, "This repository needs Git LFS, which is not installed."),
+            K::DiskFull => write!(f, "The disk is full."),
+            K::AccessDenied(path) => write!(f, "The system does not allow access to {}.", path.display()),
+            K::NoTrash => write!(f, "There is no trash for this folder."),
+            K::ChangedMeanwhile => write!(f, "The files changed in the meantime. Nothing was done."),
+            K::Wait(seconds) => {
+                write!(f, "The service asks to wait for {}.", count(usize::try_from(*seconds).unwrap_or(usize::MAX), "second", "seconds"))
+            }
+            K::ServiceTrouble(status) => write!(f, "The service has trouble (error {status})."),
+            K::Unknown => write!(f, "Something went wrong."),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+fn count(number: usize, one: &str, many: &str) -> String {
+    format!("{number} {}", if number == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_words_agree() {
+        let file = |name: &str| RepoPath::new(name).unwrap();
+        let say = |kind| Failure::new(kind).to_string();
+        assert_eq!(say(FailureKind::Conflicts(vec![file("a")])), "1 file has conflicts.");
+        assert_eq!(say(FailureKind::FileTooLarge(vec![file("a"), file("b")])), "2 files are too large for the service.");
+        assert_eq!(say(FailureKind::Wait(1)), "The service asks to wait for 1 second.");
+    }
+
+    #[test]
+    fn the_best_way_out_comes_first() {
+        assert_eq!(Failure::new(FailureKind::BehindRemote).ways_out(), [WayOut::Pull]);
+        assert_eq!(Failure::new(FailureKind::Hook("pre-commit".into())).ways_out()[0], WayOut::Retry);
+        assert!(Failure::new(FailureKind::HostChanged("git.example".into())).ways_out().is_empty());
+    }
+
+    #[test]
+    fn details_are_kept_apart() {
+        let failure = Failure::with_details(FailureKind::Unknown, "fatal: odd");
+        assert_eq!(failure.to_string(), "Something went wrong.");
+        assert_eq!(failure.details, "fatal: odd");
+    }
+}

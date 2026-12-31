@@ -1,0 +1,74 @@
+[workspace]
+resolver = "3"
+members = ["app", "crates/*"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/dogusp/asya-git"
+publish = false
+
+[workspace.dependencies]
+asya-for-git-auth = { path = "crates/auth" }
+asya-for-git-core = { path = "crates/core" }
+asya-for-git-diff = { path = "crates/diff" }
+asya-for-git-git = { path = "crates/git" }
+asya-for-git-model = { path = "crates/model" }
+asya-for-git-services = { path = "crates/services" }
+asya-for-git-store = { path = "crates/store" }
+asya-for-git-system = { path = "crates/system" }
+asya-for-git-watch = { path = "crates/watch" }
+
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+cxx = "1.0.206"
+cxx-qt = "0.10.0"
+cxx-qt-build = "0.10.0"
+cxx-qt-lib = { version = "0.10.0", default-features = false }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+getrandom = { version = "0.4.4", default-features = false }
+http-body-util = "0.1.5"
+httpdate = "1.0.3"
+hyper = { version = "1.13.1", default-features = false }
+hyper-util = { version = "0.1.22", default-features = false }
+oo7 = { version = "0.7.3", default-features = false }
+proptest = { version = "1.12.0", default-features = false, features = ["std", "bit-set"] }
+reqwest = { version = "0.13.5", default-features = false }
+rustix = { version = "1.1.6", default-features = false, features = ["std"] }
+secrecy = "0.10.3"
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false }
+url = "2.5.9"
+wiremock = "0.6.5"
+zbus = { version = "6.6.0", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Where in the code a test fell, and no more: everything else makes the test programs many times larger.
+[profile.dev]
+debug = "line-tables-only"
