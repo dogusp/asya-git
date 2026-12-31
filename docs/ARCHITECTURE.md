@@ -133,7 +133,9 @@ Read at the services' own documentation on 2026-12-31:
 the registration, so that owner is an account and workspace that hold nothing. `state` and PKCE are sent to both Bitbuckets; their documentation
 names neither for the Cloud, Git Credential Manager does the same. An answer without our `state` is refused.
 
-**The loopback listener** is `http://127.0.0.1:28417/callback`, since Bitbucket takes only the registered address. It binds that address only, takes one
+**The loopback listener** is `http://127.0.0.1:28417/callback`, since Bitbucket takes only the registered address. An own server has a path of its own below it, made
+from its host: with one address for all, a hostile server could pass the browser on to gitlab.com and be handed the answer (mix-up, RFC 9700 §4.4). An `iss` that
+names another server is refused. The listener binds that address only, takes one
 answer with the right `state`, answers with a static page and closes at success, on cancel or after 10 minutes. A taken port is told.
 
 **Own servers** know no application of ours. Their administrator registers one, and the user types the server's address and that application's **id**.

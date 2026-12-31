@@ -199,7 +199,7 @@ Repository settings: remote, ignored files, name and email here, account, fork.
 ## 7. First start
 
 Welcome (8): the three services, or "Continue without signing in". Then name and email for commits, filled from Git if it knows them. Then "Let's get started" (10).
-GitHub's sign-in shows its 8-character code large, already copied, with "Open the browser": the user confirms it there.
+GitHub's sign-in shows its 8-character code large, already copied, with "Open the browser": the user confirms it there. Beside the code stands for which server it is, and that it belongs nowhere else.
 
 ## 8. Banners, errors, offline
 
