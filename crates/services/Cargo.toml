@@ -1,0 +1,41 @@
+[package]
+name = "asya-for-git-services"
+description = "The services of Asya for Git behind one interface: GitHub, GitLab, Bitbucket Cloud and Bitbucket Data Center."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+asya-for-git-auth.workspace = true
+asya-for-git-model.workspace = true
+futures-util.workspace = true
+# Jitter of the back-off, so that many copies of the app don't come back in one moment.
+getrandom.workspace = true
+# `Retry-After` may be a date.
+httpdate.workspace = true
+# rustls with the system's certificates and proxies, as in `asya-for-git-auth`; answers of these APIs shrink to a tenth with gzip.
+reqwest = { workspace = true, features = ["rustls", "http2", "system-proxy", "gzip"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+url.workspace = true
+
+[features]
+# Lets a test put a stand-in on this computer in the place of the services, over plain http. Off in every build of the app.
+test-endpoints = ["asya-for-git-auth/test-endpoints"]
+
+[dev-dependencies]
+# The crate itself with stand-ins allowed, for the tests in `tests/`.
+asya-for-git-services = { path = ".", features = ["test-endpoints"] }
+asya-for-git-system = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
+secrecy.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "net"] }
+wiremock.workspace = true
+
+[lints]
+workspace = true

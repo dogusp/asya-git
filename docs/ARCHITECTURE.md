@@ -199,10 +199,18 @@ Read at the services' own documentation on 2026-12-31; the addresses stand at th
 
 - **Oldest supported:** GitHub Enterprise Server 3.19, GitLab 18.0, Bitbucket Data Center 8.19.
 - **GraphQL** only where it saves many calls: at GitHub for a single repository, owners, pull requests with their checks, checks with steps, talk, issues, people and classic
-  protection; at GitLab for merge requests, whose REST list lacks the pipeline. Everything else is REST.
+  protection; at GitLab for merge requests, whose REST list lacks the pipeline, and for who may push, as REST leaves out groups a project is
+  shared with. Everything else is REST.
 - **Redirects:** a call to an API never follows one; what moved is told as "not found, may have moved". Pictures follow them without a token, and only to the service's own hosts.
-- **Bitbucket Cloud** allows 1,000 calls an hour and needs up to two more for each pull request in a list, so its pages hold 25.
-- **Reviews without a time:** "changes requested" at GitLab and Bitbucket Cloud comes back with the present time at every call. New ones are told by `Review.key`, never by time.
+- **Bitbucket Cloud** allows 1,000 calls an hour and needs up to three more for each pull request in a list, so its pages hold 25.
+- **Reviews without a time:** "changes requested" at GitLab and Bitbucket Cloud, and any verdict whose time isn't told, has no time and comes at every call. New ones are told
+  by `Review.key`.
+- **Not everything told:** a refusal, a list that was cut off or an entry that can't be read is never taken for "none". `Checks.is_partial`, `Rules.is_partial` and
+  `Page.left_out` say it, and the interface shows it.
+- **Limits:** a call takes its turn first and then looks whether the service asked for quiet, so those that waited hear of it. Of two waits the later one holds.
+- **SSH hosts:** an own server's SSH host may differ from its web host. It is learned from the addresses in the server's answers, for SSH only, never one of a public service, and
+  not kept over a restart.
+- **Sign-out** drops the account's kept answers. **Replaced pipelines** don't count: the newest of each kind does.
 
 | What is missing | Where |
 | --- | --- |
@@ -211,7 +219,7 @@ Read at the services' own documentation on 2026-12-31; the addresses stand at th
 | Steps of a check | GitLab, Data Center |
 | Running checks again | Data Center; at GitHub only jobs of Actions can |
 | A ref for each pull request | both Bitbuckets: the branch it comes from is fetched |
-| Rules of a branch | told only to administrators at both Bitbuckets |
+| Rules of a branch | told only to administrators at both Bitbuckets, push rules at GitLab only to maintainers |
 
 ## 9. On disk, and what changes there
 
