@@ -183,7 +183,8 @@ The others, in the same form:
 | Git is missing or old | what is needed, how to get it on this system, "Look again" |
 | About, shortcuts, new version | |
 
-**No dialog has a field for a token, password or key of a service.** The passphrase of the user's own SSH key is the only secret ever typed.
+**No dialog has a field for a token, password or key of a user at a service.** Two secrets can be typed: the passphrase of the user's own SSH key, and for an own Bitbucket
+Data Center the application secret its administrator hands out, beside the application id.
 
 ## 6. Settings
 

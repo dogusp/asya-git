@@ -127,13 +127,15 @@ impl Host {
         format!("https://{}", self.0)
     }
 
-    /// Whether a sign-in for this server may be given to a remote over HTTPS: the same name **and** the same port.
+    /// Whether a sign-in for this server may be given to a remote over HTTPS: the same name, the same port
+    /// and, for a server in a folder of its host, inside that folder.
     #[must_use]
     pub fn owns(&self, address: &RemoteAddress) -> bool {
         let Ok(url) = Url::parse(&self.url()) else { return false };
         address.transport() == crate::Transport::Https
             && address.host().is_some_and(|host| Some(host) == url.host_str())
             && address.port() == url.port()
+            && address.path().strip_prefix(url.path().trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'))
     }
 }
 
@@ -549,6 +551,11 @@ mod tests {
         }
         let port = Host::parse("git.example:8443/gitlab").unwrap();
         assert!(port.owns(&RemoteAddress::parse("https://git.example:8443/gitlab/a/b").unwrap()));
+        for text in
+            ["https://git.example:8443/other/a/b", "https://git.example:8443/gitlab-evil/a", "https://git.example:8443/gitlab/../other/a"]
+        {
+            assert!(!port.owns(&RemoteAddress::parse(text).unwrap()), "{text}");
+        }
     }
 
     #[test]

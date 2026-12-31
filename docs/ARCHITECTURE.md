@@ -120,26 +120,33 @@ out and Git's full text behind "Details". An unknown failure shows the text; it 
 
 Only in the system's browser. No field for a token, password or key exists; a test looks for one.
 
-| Service | Flow | Secret in the app | Source, read 2026-12-31 |
+Read at the services' own documentation on 2026-12-31:
+
+| Service | Flow | Secret | Life of the tokens |
 | --- | --- | --- | --- |
-| GitHub, Enterprise Server | device flow: the browser opens, the user confirms the short code the app shows and has copied | none; the web flow would need one | docs.github.com, Authorizing OAuth apps |
-| GitLab, own servers | authorization code with PKCE (S256), loopback redirect | none | docs.gitlab.com/api/oauth2 |
-| Bitbucket Cloud | authorization code, loopback redirect | yes: every token request in the documentation carries `client_id:secret` | developer.atlassian.com/cloud/bitbucket/oauth-2 |
-| Bitbucket Data Center | to verify | to verify | |
+| GitHub, Enterprise Server (docs.github.com, Authorizing OAuth apps) | device flow: the browser opens, the user confirms the short code the app shows and has copied | none; the web flow would need one | 8 h and 6 months; an Enterprise Server may give one without an end |
+| GitLab, own servers (docs.gitlab.com/api/oauth2, /integration/oauth_provider) | authorization code with PKCE (S256), loopback redirect | none | 2 h |
+| Bitbucket Cloud (developer.atlassian.com/cloud/bitbucket/oauth-2) | authorization code, loopback redirect | in the app: every token request carries one | about 1 h and 3 months unused |
+| Bitbucket Data Center (confluence.atlassian.com/bitbucketserver, 1108483661, 1108483660) | authorization code with PKCE, loopback redirect | the server's own: it is checked by default | 1 h and 90 days |
 
 **Bitbucket's secret is public** and protects nothing, so nothing relies on it. Its client credentials grant gives a token for the *owner* of
-the registration, so that owner is an account and workspace that hold nothing. `state` is random and compared; PKCE is added if Bitbucket
-bears it (to verify).
+the registration, so that owner is an account and workspace that hold nothing. `state` and PKCE are sent to both Bitbuckets; their documentation
+names neither for the Cloud, Git Credential Manager does the same. An answer without our `state` is refused.
 
-**The loopback listener** binds `127.0.0.1` only, takes one answer with the right `state`, answers with a static page and closes at success, on
-cancel or after 10 minutes. The port: any free one where the service allows it (GitHub says so; GitLab to verify), else the registered one.
+**The loopback listener** is `http://127.0.0.1:28417/callback`, since Bitbucket takes only the registered address. It binds that address only, takes one
+answer with the right `state`, answers with a static page and closes at success, on cancel or after 10 minutes. A taken port is told.
 
-**Own servers** know no application of ours. Their administrator registers one, and the user types the server's address and that
-application's **id**, which is public. Whether Data Center needs more than an id: to verify, and then the owner decides.
+**Own servers** know no application of ours. Their administrator registers one, and the user types the server's address and that application's **id**.
+Data Center checks the application's secret too, so its form, and only that, has a second field for it: it belongs to the server's registration, is
+the same for everybody there and is no user's token (decided 2026-12-31). It ends after 90 days unless the administrator chose longer, and the administrator
+has to allow an `http` redirect to the user's own computer; the form says both.
 
-**Scopes**, the smallest that work, each to verify by a call that fails without it: GitHub `repo`, `workflow` (pushing workflow files), `read:org`,
-`user:email`, `offline_access`; GitLab `api`, `write_repository`, `read_user`; Bitbucket `account`, `repository:write`, `pullrequest:write`, `pipeline`, and
-what creating a repository needs.
+**Scopes**, each to be proved by the live tests: GitHub `repo`, `workflow` (pushing workflow files), `read:org`, `user:email`, `offline_access`; GitLab `api`,
+`write_repository`; Bitbucket, set at the registration: account read, repositories write and admin (creating one needs that), pull requests write,
+pipelines write; Data Center: repositories write, projects admin.
+
+**Signing out** deletes the tokens here, always. GitLab takes them back as well. GitHub's way for that needs a secret, and its other one is for tokens that leaked and
+warns the user, so there, and at Bitbucket, the app offers the service's page where the permission is withdrawn.
 
 **Tokens** live in the system's credential store: Secret Service or the portal's secret on Linux, Credential Manager on Windows, Keychain on
 macOS. No store: the sign-in lasts until the app closes and the app says so; never a file. In memory they are a type that prints nothing and
@@ -147,7 +154,7 @@ is wiped. A token's life is what `expires_in` says. Renewing happens once at a t
 token at each use, and the new pair is stored before it is used.
 
 **Git asks us.** `git` starts `asya-for-git-helper` as credential helper and askpass. It talks to the app over a private socket (a named pipe
-on Windows) whose address and one-time key stand in the environment of that one `git` run. It gives a token only when protocol, host and port are
+on Windows) whose address and one-time key stand in the environment of that one `git` run. It gives a token only when protocol, host, port and the server's folder are
 those of the account chosen for the repository; for any other host the user's own helpers are asked, as in the terminal. A redirect to
 another host gets nothing. SSH: the user's keys and agent; an unknown host or a passphrase is asked in our window, with the fingerprint, and
 a **changed** host key is refused.

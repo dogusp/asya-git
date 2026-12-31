@@ -191,6 +191,11 @@ impl RemoteAddress {
         self.port
     }
 
+    /// The path as it stands in the address.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
     /// The user at the host, with SSH only.
     #[must_use]
     pub fn user(&self) -> Option<&str> {

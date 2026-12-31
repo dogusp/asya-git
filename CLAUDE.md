@@ -92,6 +92,7 @@ becomes a task. Nothing from the vault is copied into this repository.
 - **Sign-in in the browser only** (2026-12-31, the owner; see Hard rules). Bitbucket seems to need a client
   secret for it: if its documentation offers no way without one, that value stands in the app, as in Git Credential Manager (the owner agreed,
   2026-12-31). It is then public and protects nothing, so no part of the design relies on it. GitHub and GitLab get none.
+  A company's own Bitbucket Data Center checks the secret of the application its administrator registered: its form alone asks for that, never for a token of a user.
 - **Name: Asya for Git** (2026-12-31, the owner; "Asya Git" for the first hours). "Asya for Git" wherever a person reads it, a form that the Git
   trademark policy (https://git-scm.com/about/trademark) allows without permission; `asya-for-git` for packages, programs and the app id;
   the repository and its folder stay `asya-git`. Never "Asya Git" or "AsyaGit" in the interface, packages or texts.
