@@ -88,8 +88,9 @@ becomes a task. Nothing from the vault is copied into this repository.
 - **The look comes from Asya Mail** (2026-12-31): its Theme and controls are the model, written here again.
 - **The first release has all three services** (2026-12-31): sign-in, the list of repositories, clone, publish, pull requests (merge requests
   at GitLab) and CI state, with GitHub Enterprise and self-hosted GitLab. Bitbucket Data Center comes later.
-- **Sign-in in the browser only** (2026-12-31, the owner; see Hard rules). Open: whether Bitbucket lets a desktop app do that without a
-  client secret. It is checked in its documentation before the architecture is written; a token field is not a way out.
+- **Sign-in in the browser only** (2026-12-31, the owner; see Hard rules). Bitbucket seems to need a client
+  secret for it: if its documentation offers no way without one, that value stands in the app, as in Git Credential Manager (the owner agreed,
+  2026-12-31). It is then public and protects nothing, so no part of the design relies on it. GitHub and GitLab get none.
 - **Name: Asya for Git** (2026-12-31, the owner; "Asya Git" for the first hours). "Asya for Git" wherever a person reads it, a form that the Git
   trademark policy (https://git-scm.com/about/trademark) allows without permission; `asya-for-git` for packages, programs and the app id;
   the repository and its folder stay `asya-git`. Never "Asya Git" or "AsyaGit" in the interface, packages or texts.

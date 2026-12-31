@@ -22,7 +22,7 @@ Read at the service's own documentation, with the date and address noted in ARCH
 | --- | --- |
 | GitHub | device flow or loopback redirect for a public client; OAuth app or GitHub App (organisations, expiry); Enterprise Server |
 | GitLab | PKCE and device flow for public clients; how a self-hosted server gets a client id |
-| Bitbucket Cloud | whether a desktop app can sign in without a client secret; if not, what is acceptable (put to the owner; no token field) |
+| Bitbucket Cloud | whether a desktop app can sign in without a client secret; if not, the secret stands in the app and counts as public (the owner agreed, 2026-12-31) |
 
 ## Every call
 - Paging to its end or to a stated limit; conditional requests where the service has them, for what is polled.
