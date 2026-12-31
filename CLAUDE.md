@@ -87,7 +87,8 @@ becomes a task. Nothing from the vault is copied into this repository.
   the terminal. Shipped with the app on Windows and macOS, a dependency of the package on Linux. Not `libgit2` or `gitoxide`.
 - **The look comes from Asya Mail** (2026-12-31): its Theme and controls are the model, written here again.
 - **The first release has all three services** (2026-12-31): sign-in, the list of repositories, clone, publish, pull requests (merge requests
-  at GitLab) and CI state, with GitHub Enterprise and self-hosted GitLab. Bitbucket Data Center comes later.
+  at GitLab) and CI state, with GitHub Enterprise, self-hosted GitLab and Bitbucket Data Center.
+- **Everything planned is in v1.0.0** (2026-12-31, the owner): every open task of the vault comes out with the first release, nothing is put off.
 - **Sign-in in the browser only** (2026-12-31, the owner; see Hard rules). Bitbucket seems to need a client
   secret for it: if its documentation offers no way without one, that value stands in the app, as in Git Credential Manager (the owner agreed,
   2026-12-31). It is then public and protects nothing, so no part of the design relies on it. GitHub and GitLab get none.
