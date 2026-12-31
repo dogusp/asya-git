@@ -38,8 +38,8 @@ Package names are `asya-for-git-<crate>`; the program is `asya-for-git`.
 | `crates/watch` | watching a working tree and its Git folder, as calm "something changed" events | model |
 | `crates/store` | settings and state on disk (§9) | model |
 | `crates/helper` | the small program `asya-for-git-helper` that `git` and `ssh` ask for a sign-in or an answer (§7) | model |
-| `crates/core` | the facade: commands in, events out; the only crate the app uses | all of them |
-| `app` | window, bridge, QML, fonts, icons | core, model |
+| `crates/core` | the facade: commands in, events out; the only way from the app to a repository or a service | all of them |
+| `app` | window, bridge, QML, fonts, icons | core, model; `store` and `system` for what exists before a repository is open: window, look, start and end |
 
 `crates/` builds and tests without Qt. Only `core` joins `git` and `services`; those two never know each other. A crate reaches another
 only through its public types, and no crate offers a "raw" way around its rules.

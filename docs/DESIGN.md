@@ -87,6 +87,8 @@ Space: 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 32, 40. Corners: `radiusSmall` 4 
 | `titleArea` | 44 | |
 | `toolbarHeight` | 52 | plus its line |
 | `toolbarRepository`, `toolbarWorktree`, `toolbarBranch`, `toolbarSync` | 280, 230, 230, 275 | drawn widths; the handles between change the first three |
+| `toolbarPartMin`, `toolbarPartMax` | 180, 480 | how far the handles go |
+| `resizeBand`, `resizeCorner` | 5, 14 | where our own window is taken to change its size |
 | `sidebarWidth` | 280 | 220 to 600 |
 | `fileListWidth` | 250 | files of a commit |
 | `tabHeight` | 36 | underline 2 |
