@@ -40,12 +40,17 @@ pub(crate) fn shown(bytes: &[u8]) -> String {
     out
 }
 
-/// A character that is not seen or changes how others are seen.
-pub(crate) fn is_hidden(c: char) -> bool {
+/// Whether a character is not seen or changes how others are seen: controls, what turns the direction of writing, and what takes no room. Names, messages
+/// and diffs use this one list. U+FE0F is left out: ordinary emoji carry it. Tabs and line ends count as controls, so whoever shows text handles
+/// them first.
+#[must_use]
+pub fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 #[cfg(test)]
@@ -61,6 +66,8 @@ mod tests {
     fn what_is_hidden_is_shown() {
         assert_eq!(shown("a\u{202e}b\n".as_bytes()), "a\\u{202e}b\\u{a}");
         assert_eq!(shown(b"a\xffb"), "a\\xffb");
+        assert_eq!(shown("a\u{e0101}\u{3164}".as_bytes()), "a\\u{e0101}\\u{3164}");
+        assert_eq!(shown("\u{2764}\u{fe0f}".as_bytes()), "\u{2764}\u{fe0f}");
     }
 
     #[cfg(unix)]

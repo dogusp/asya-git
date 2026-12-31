@@ -116,10 +116,23 @@ pub struct FileDiff {
     pub from: Option<RepoPath>,
     /// What happened.
     pub kind: ChangeKind,
-    /// The modes before and after, as Git writes them (`100644`), if they differ or the file is new or gone.
+    /// The modes before and after, such as `0o100644`; twice the same if it did not change, none for a side without the file. What is no ordinary file
+    /// (a link is `0o120000`, a submodule `0o160000`) can only be chosen as a whole.
     pub modes: (Option<u32>, Option<u32>),
     /// What there is to show.
     pub content: DiffContent,
+}
+
+impl FileDiff {
+    /// Whether single lines of it may be chosen: only of ordinary files that stay ordinary files. A link taken apart by lines would be destroyed.
+    #[must_use]
+    pub fn has_lines_to_choose(&self) -> bool {
+        let ordinary = |mode: Option<u32>| mode.is_none_or(|mode| mode & 0o170_000 == 0o100_000);
+        matches!(self.content, DiffContent::Text { .. })
+            && !matches!(self.kind, ChangeKind::TypeChanged | ChangeKind::Conflicted)
+            && ordinary(self.modes.0)
+            && ordinary(self.modes.1)
+    }
 }
 
 /// What of a file goes into the next commit.
@@ -133,4 +146,30 @@ pub enum Chosen {
     /// Some lines: for each hunk, in order, the places of the changed lines that are chosen. Made for one diff; when the file changed since, it has to be
     /// made again.
     Lines(Vec<Vec<usize>>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ordinary_files_have_lines_to_choose() {
+        let diff = |kind, modes| FileDiff {
+            path: RepoPath::new("a").unwrap(),
+            from: None,
+            kind,
+            modes,
+            content: DiffContent::Text { hunks: Vec::new(), long_lines: false },
+        };
+        let file = Some(0o100_644);
+        let link = Some(0o120_000);
+        assert!(diff(ChangeKind::Modified, (file, Some(0o100_755))).has_lines_to_choose());
+        assert!(diff(ChangeKind::Added, (None, file)).has_lines_to_choose());
+        assert!(!diff(ChangeKind::Modified, (link, link)).has_lines_to_choose());
+        assert!(!diff(ChangeKind::Deleted, (link, None)).has_lines_to_choose());
+        assert!(!diff(ChangeKind::TypeChanged, (file, link)).has_lines_to_choose());
+        assert!(!diff(ChangeKind::Conflicted, (file, file)).has_lines_to_choose());
+        let same = FileDiff { content: DiffContent::Same, ..diff(ChangeKind::Modified, (file, file)) };
+        assert!(!same.has_lines_to_choose());
+    }
 }

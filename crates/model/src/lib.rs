@@ -16,7 +16,7 @@ mod remote;
 mod repository;
 mod service;
 
-pub use bytes::NotOnThisSystem;
+pub use bytes::{NotOnThisSystem, is_hidden};
 pub use change::{Change, ChangeKind, Conflict, ConflictSide, Status, SubmoduleState, Tracking};
 pub use commit::{Commit, CommitText, Person, Signature, SignatureState};
 pub use diff::{Chosen, DiffContent, DiffLine, EndOfLine, FileDiff, Hunk, LineKind, LineNumbers, NotShown, Span};
