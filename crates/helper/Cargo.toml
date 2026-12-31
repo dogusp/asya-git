@@ -1,0 +1,53 @@
+[package]
+name = "asya-for-git-helper"
+description = "The small program git and ssh start to ask Asya for Git for a sign-in or an answer, and the app's side of it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+asya-for-git-model.workspace = true
+# The program itself uses only the standard library, `asya-for-git-model` and `secrecy`; everything else is the app's side.
+base64.workspace = true
+getrandom = { workspace = true, features = ["std"] }
+secrecy.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[target."cfg(windows)".dependencies]
+# The rights of the pipe, in `desk/windows_rights.rs`. MIT or Apache-2.0; `asya-for-git-system` has it too.
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization"] }
+
+[dev-dependencies]
+proptest.workspace = true
+# A certificate for the server of the tests. MIT or Apache-2.0; `asya-for-git-auth` tests with it too.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "rt-multi-thread"] }
+# The server that shows it: a sign-in is given over https only. MIT or Apache-2.0.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
+
+# The workspace's lints, but `unsafe` is refused and not forbidden. One small file allows it, with its reason at the top:
+# `desk/windows_rights.rs`. Nothing of it is in a build for Linux or macOS.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"
