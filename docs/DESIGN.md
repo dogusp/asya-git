@@ -54,9 +54,10 @@ test compares the two: change both together.
 | `scrim` | `rgba(0,0,0,0.50)` | `rgba(36,36,36,0.30)` | behind dialogs and foldouts |
 
 The accent is one of Asya's eight or the system's; the values above are Blue, the default. The rule that makes the others is Asya Mail's, in Rust.
-Hover is `text` at 7 % (dark) or 6 % (light) over what is underneath, press 11 % or 10 %. Higher contrast: `border` becomes `borderStrong`, `muted`
+Hover is `text` at 7 % (dark) or 6 % (light) over what is underneath, press 11 % or 10 %. Higher contrast: `borderStrong` becomes `#969696` (dark) and `#767676` (light), `border` the same, `muted`
 becomes `textSoft`. A contrast theme of Windows takes the place of all colours.
-Text reads at 4.5:1 or better, marks and edges of controls at 3:1; a test works it out for every pair that occurs.
+Text reads at 4.5:1 or better and marks at 3:1; a test works it out. The edges of fields and buttons are quieter, as approved: 2.0 to 2.9 in dark, 1.8 to 2.1 in light; with higher
+contrast they reach 3:1. On `selection` stands only `text`; numbers of changed lines are `textSoft`.
 
 ### 2.2 Type
 
@@ -99,9 +100,11 @@ Space: 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 32, 40. Corners: `radiusSmall` 4 
 | `dialogNarrow`, `dialogMiddle`, `dialogWide`, `dialogSettings` | 480, 540, 600, 780 | |
 | `focusRing` | 2 | 1 px outside the control |
 
+Heights, icons and check boxes grow with the text size; what is clicked never gets smaller than at 100 %; widths, spaces and corners stay.
+
 ### 2.4 Motion and height
 
-`durationFast` 100 ms, `durationNormal` 150 ms, `durationSlow` 200 ms; in `OutCubic`, out `InCubic`. Reduced motion makes movement instant. A spinner only beside
+`durationFast` 100 ms, `durationNormal` 150 ms, `durationSlow` 200 ms; in `OutCubic`, out `InCubic`. Reduced motion makes movement instant. Popups fade in and close at once, so that a key right after `Esc` arrives where it is meant. A spinner only beside
 words that name what is waited for. Only what floats has a shadow: menus and tooltips 0 8 24, foldouts and dialogs 0 16 48.
 
 ### 2.5 Icons
@@ -152,7 +155,7 @@ files and diff. Several chosen: their joint diff with "3 commits chosen". Compar
 - **Branches** (6): tabs "Branches" and "Pull requests"; default, recent, other; at the foot the merge. A branch out in another worktree says where, and going to it is offered.
 - **Pull requests** (7): state, number, author, checks; the checks open beside with their steps and "Run again". Without a sign-in for this service: the button to sign in.
 
-Typing filters at once, arrows move, `Enter` opens, right click or the menu key opens the row's menu.
+While a foldout is open the toolbar still works: one click goes to the next one. Typing filters at once, arrows move, `Enter` opens, right click or the menu key opens the row's menu.
 
 ## 5. Dialogs
 
@@ -217,7 +220,7 @@ GitHub Desktop's, with `Cmd` for `Ctrl` on macOS and its usual places there.
 | Branch | New `Ctrl+Shift+N` · Rename `Ctrl+Shift+R` · Delete `Ctrl+Shift+D` · Discard all `Ctrl+Shift+Backspace` · Stash all `Ctrl+Shift+S` · Update from default `Ctrl+Shift+U` · Compare `Ctrl+Shift+B` · Merge `Ctrl+Shift+M` · Squash and merge `Ctrl+Shift+H` · Rebase `Ctrl+Shift+E` · Compare at the service `Ctrl+Shift+C` · Branch at the service `Ctrl+Alt+B` · Preview pull request `Ctrl+Alt+P` · Create or view pull request `Ctrl+R` |
 | Help | Guide · Shortcuts `F1` · Report a problem · Show logs · About |
 
-What makes no sense now is disabled. Enabling is decided in the core.
+`F10` or `Alt` alone puts the keyboard into the menu bar and out again. What makes no sense now is disabled. Enabling is decided in the core.
 
 ## 10. Accessibility
 
