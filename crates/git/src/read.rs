@@ -1,0 +1,23 @@
+//! Asking a repository. Every parser is a pure function on the bytes git wrote.
+
+mod compare;
+pub(crate) mod config;
+mod content;
+mod diff;
+mod log;
+mod merge;
+mod refs;
+mod remotes;
+mod running;
+mod stashes;
+mod status;
+mod worktrees;
+
+pub use compare::{Compared, FileChange};
+pub use config::{ConfigKey, ConfigKeyError, Identity, Scope, Setting};
+pub use content::{Content, Source};
+pub use diff::{DiffOptions, ReadDiff, Seen, Wanted};
+pub use merge::MergePreview;
+pub use refs::Refs;
+pub use stashes::STASH_MARK;
+pub use status::StatusRead;

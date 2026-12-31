@@ -1,0 +1,571 @@
+//! One run of a program: its input, its output with limits, and its end, which is always awaited.
+
+#[cfg(unix)]
+#[path = "process/unix.rs"]
+pub(crate) mod system;
+#[cfg(windows)]
+#[path = "process/windows.rs"]
+pub(crate) mod system;
+
+use std::{
+    collections::VecDeque,
+    ffi::OsString,
+    io,
+    path::PathBuf,
+    pin::pin,
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
+
+use asya_for_git_model::Progress;
+use process_wrap::tokio::ChildWrapper;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
+    process::{ChildStdin, Command},
+    sync::mpsc::UnboundedSender,
+    time::{sleep, timeout},
+};
+use tokio_util::sync::CancellationToken;
+
+use super::progress;
+
+/// How long git may take to tidy up after it was asked to end.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// Something git left running (a hook's child) can hold the pipes open. All that git itself wrote stands in them when it ended, so after this
+/// long without a byte there is no more to come.
+const QUIET: Duration = Duration::from_millis(500);
+/// Something git left running can also write for ever. It is not listened to longer than this.
+const LINGER: Duration = Duration::from_secs(5);
+/// How much of the error output is kept from its start and from its end.
+const KEPT_START: usize = 64 * 1024;
+const KEPT_END: usize = 192 * 1024;
+/// A longer line of the error output is no progress and is not held together.
+const LINE_MAX: usize = 16 * 1024;
+
+/// What to start.
+pub(crate) struct Launch {
+    pub(crate) program: PathBuf,
+    pub(crate) arguments: Vec<OsString>,
+    /// Changes to our own environment: a value, or none to take the variable out.
+    pub(crate) environment: Vec<(OsString, Option<OsString>)>,
+    pub(crate) folder: Option<PathBuf>,
+    pub(crate) input: Vec<u8>,
+    pub(crate) limit: usize,
+    pub(crate) progress: Option<UnboundedSender<Progress>>,
+    pub(crate) cancel: CancellationToken,
+}
+
+/// Why it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End {
+    /// By itself.
+    Own,
+    /// We stopped it as it wrote more than the limit.
+    Full,
+    /// We stopped it as somebody asked for that.
+    Cancelled,
+}
+
+/// What it said.
+#[derive(Debug)]
+pub(crate) struct Output {
+    /// None if a signal ended it.
+    pub(crate) code: Option<i32>,
+    pub(crate) end: End,
+    /// Never more than the limit.
+    pub(crate) stdout: Vec<u8>,
+    /// Without the lines about progress; the middle is left out if it is very long.
+    pub(crate) stderr: Vec<u8>,
+}
+
+/// Why there is no output.
+#[derive(Debug)]
+pub(crate) enum LaunchError {
+    /// It could not be started.
+    Start(io::Error),
+    /// It ran, but talking to it failed.
+    Talk(io::Error),
+}
+
+/// Runs a program to its end. If this future is dropped, the program is stopped as if it was cancelled, and its end is awaited in the background.
+pub(crate) async fn launch(launch: Launch) -> Result<Output, LaunchError> {
+    let mut command = Command::new(&launch.program);
+    command.args(&launch.arguments).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(if launch.input.is_empty() { Stdio::null() } else { Stdio::piped() });
+    for (name, value) in &launch.environment {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    if let Some(folder) = &launch.folder {
+        command.current_dir(folder);
+    }
+    if launch.cancel.is_cancelled() {
+        return Ok(Output { code: None, end: End::Cancelled, stdout: Vec::new(), stderr: Vec::new() });
+    }
+    let child = system::prepare(command).spawn().map_err(LaunchError::Start)?;
+    let stop = launch.cancel.child_token();
+    let _dropped = stop.clone().drop_guard();
+    // A task of its own, as it has to outlive this future.
+    let attending = tokio::spawn(attend(child, launch.input, launch.limit, launch.progress, stop));
+    attending.await.map_err(|error| LaunchError::Talk(io::Error::other(error)))?.map_err(LaunchError::Talk)
+}
+
+/// Holds a program while it runs. If the app ends, nobody is left to wait for it, so it is asked to end with all it started; where it can't be asked, it is
+/// ended.
+struct Leash {
+    child: Box<dyn ChildWrapper>,
+    ended: bool,
+}
+
+impl Drop for Leash {
+    fn drop(&mut self) {
+        if !self.ended && !system::ask_to_end(self.child.as_ref()) {
+            let _ = self.child.start_kill();
+        }
+    }
+}
+
+async fn attend(
+    child: Box<dyn ChildWrapper>,
+    input: Vec<u8>,
+    limit: usize,
+    progress: Option<UnboundedSender<Progress>>,
+    stop: CancellationToken,
+) -> io::Result<Output> {
+    let mut leash = Leash { child, ended: false };
+    let child = &mut leash.child;
+    let (exited, full) = (CancellationToken::new(), CancellationToken::new());
+    let feeding = child.stdin().take().map(|pipe| tokio::spawn(feed(pipe, input)));
+    let stdout = tokio::spawn(answer(child.stdout().take(), limit, exited.clone(), full.clone()));
+    let stderr = tokio::spawn(errors(child.stderr().take(), progress, exited.clone()));
+
+    let mut end = End::Own;
+    let status = tokio::select! {
+        status = leader(child.as_mut()) => status,
+        () = stop.cancelled() => {
+            end = End::Cancelled;
+            stopped(child.as_mut()).await
+        }
+        () = full.cancelled() => {
+            end = End::Full;
+            stopped(child.as_mut()).await
+        }
+    };
+    exited.cancel();
+    if let Some(feeding) = feeding {
+        feeding.abort();
+    }
+    let mut heard = pin!(async move { (stdout.await, stderr.await) });
+    let (stdout, stderr) = tokio::select! {
+        heard = &mut heard => heard,
+        // Git itself has ended; the wish is for what it left behind.
+        () = stop.cancelled(), if end == End::Own => {
+            let _ = child.start_kill();
+            heard.await
+        }
+    };
+    leash.ended = true;
+    let (stdout, cut) = stdout.map_err(io::Error::other)??;
+    let stderr = stderr.map_err(io::Error::other)??;
+    let status = status?;
+    // It was done before the wish to stop reached it: what happened is told, not what was wished.
+    if end == End::Cancelled && status.success() {
+        end = End::Own;
+    }
+    if cut && end == End::Own {
+        end = End::Full;
+    }
+    Ok(Output { code: status.code(), end, stdout, stderr })
+}
+
+/// The end of git itself. What it leaves running on purpose, such as its own watcher of files, is not waited for.
+async fn leader(child: &mut dyn ChildWrapper) -> io::Result<ExitStatus> {
+    child.inner_mut().wait().await
+}
+
+async fn stopped(child: &mut dyn ChildWrapper) -> io::Result<ExitStatus> {
+    if system::ask_to_end(child)
+        && let Ok(status) = timeout(PATIENCE, leader(child)).await
+    {
+        // What it started may not have heard the wish. Git has tidied up, so nothing is lost.
+        let _ = child.start_kill();
+        return status;
+    }
+    // It fails only if all of them are gone already, and then the wait below ends at once.
+    let _ = child.start_kill();
+    leader(child).await
+}
+
+async fn feed(mut pipe: ChildStdin, input: Vec<u8>) {
+    // A program that ends without reading all of it breaks the pipe. Its exit code tells whether that was wrong.
+    let _ = pipe.write_all(&input).await;
+    let _ = pipe.shutdown().await;
+}
+
+async fn answer(
+    pipe: Option<impl AsyncRead + Unpin>,
+    limit: usize,
+    exited: CancellationToken,
+    full: CancellationToken,
+) -> io::Result<(Vec<u8>, bool)> {
+    let mut kept = Vec::new();
+    let mut cut = false;
+    listen(pipe, &exited, |bytes| {
+        let room = limit - kept.len();
+        kept.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        cut = bytes.len() > room;
+        !cut
+    })
+    .await?;
+    if cut {
+        full.cancel();
+    }
+    Ok((kept, cut))
+}
+
+async fn errors(
+    pipe: Option<impl AsyncRead + Unpin>,
+    progress: Option<UnboundedSender<Progress>>,
+    exited: CancellationToken,
+) -> io::Result<Vec<u8>> {
+    let mut lines = Lines { line: Vec::new(), after_return: false, kept: Kept::default(), progress };
+    listen(pipe, &exited, |bytes| {
+        lines.take(bytes);
+        true
+    })
+    .await?;
+    Ok(lines.finish())
+}
+
+/// Hands on what comes until the pipe ends, `take` has enough, or the program ended and nothing more comes or too much still does.
+async fn listen(pipe: Option<impl AsyncRead + Unpin>, exited: &CancellationToken, mut take: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+    let Some(mut pipe) = pipe else { return Ok(()) };
+    let mut buffer = vec![0; 64 * 1024];
+    let mut over = pin!(async {
+        exited.cancelled().await;
+        sleep(LINGER).await;
+    });
+    loop {
+        let read = tokio::select! {
+            biased;
+            () = &mut over => return Ok(()),
+            read = pipe.read(&mut buffer) => read?,
+            () = async { exited.cancelled().await; sleep(QUIET).await } => return Ok(()),
+        };
+        if read == 0 || !take(&buffer[..read]) {
+            return Ok(());
+        }
+    }
+}
+
+/// The error output in lines. Git writes its progress over and over in one line that ends with `\r`.
+struct Lines {
+    line: Vec<u8>,
+    after_return: bool,
+    kept: Kept,
+    progress: Option<UnboundedSender<Progress>>,
+}
+
+impl Lines {
+    fn take(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match byte {
+                b'\n' if self.after_return && self.line.is_empty() => {}
+                b'\n' | b'\r' => self.end_line(),
+                _ => {
+                    self.line.push(byte);
+                    if self.line.len() >= LINE_MAX {
+                        self.kept.push(&self.line);
+                        self.line.clear();
+                    }
+                }
+            }
+            self.after_return = byte == b'\r';
+        }
+    }
+
+    fn end_line(&mut self) {
+        if let Some(step) = progress::parse(&self.line) {
+            if let Some(progress) = &self.progress {
+                // Nobody listens any more: git goes on all the same.
+                let _ = progress.send(step);
+            }
+        } else {
+            self.line.push(b'\n');
+            self.kept.push(&self.line);
+        }
+        self.line.clear();
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if !self.line.is_empty() {
+            self.end_line();
+        }
+        self.kept.finish()
+    }
+}
+
+/// The start and the end of a text without a limit.
+#[derive(Default)]
+struct Kept {
+    start: Vec<u8>,
+    end: VecDeque<u8>,
+    left_out: bool,
+}
+
+impl Kept {
+    fn push(&mut self, bytes: &[u8]) {
+        let (first, rest) = bytes.split_at(bytes.len().min(KEPT_START - self.start.len()));
+        self.start.extend_from_slice(first);
+        self.end.extend(rest);
+        if self.end.len() > KEPT_END {
+            self.left_out = true;
+            self.end.drain(..self.end.len() - KEPT_END);
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.left_out {
+            self.start.extend_from_slice(b"\n[...]\n");
+        }
+        self.start.extend(self.end);
+        self.start
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    fn lines(parts: &[&[u8]]) -> (Vec<u8>, Vec<Progress>) {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut lines = Lines { line: Vec::new(), after_return: false, kept: Kept::default(), progress: Some(sender) };
+        for part in parts {
+            lines.take(part);
+        }
+        let kept = lines.finish();
+        let mut steps = Vec::new();
+        while let Ok(step) = receiver.try_recv() {
+            steps.push(step);
+        }
+        (kept, steps)
+    }
+
+    #[test]
+    fn progress_is_told_and_not_kept() {
+        let (kept, steps) =
+            lines(&[b"Cloning\nReceiving objects:  50% (1", b"/2)\rReceiving objects: 100% (2/2), done.\nwarning: odd\r", b"\n\nlast"]);
+        assert_eq!(kept, b"Cloning\nwarning: odd\n\nlast\n");
+        assert_eq!(steps.iter().map(|step| step.count).collect::<Vec<_>>(), [Some((1, 2)), Some((2, 2))]);
+    }
+
+    #[test]
+    fn a_long_text_keeps_its_start_and_its_end() {
+        let mut kept = Kept::default();
+        kept.push(b"first");
+        for _ in 0..40 {
+            kept.push(&[b'x'; 10_000]);
+        }
+        kept.push(b"last");
+        let text = kept.finish();
+        assert!(text.starts_with(b"firstx") && text.ends_with(b"xlast"));
+        assert_eq!(text.len(), KEPT_START + KEPT_END + b"\n[...]\n".len());
+    }
+
+    #[cfg(unix)]
+    mod programs {
+        use std::time::Instant;
+
+        use super::*;
+
+        fn shell(script: &str) -> Launch {
+            Launch {
+                program: "/bin/sh".into(),
+                arguments: vec!["-c".into(), script.into()],
+                environment: Vec::new(),
+                folder: None,
+                input: Vec::new(),
+                limit: 1 << 20,
+                progress: None,
+                cancel: CancellationToken::new(),
+            }
+        }
+
+        #[tokio::test]
+        async fn both_outputs_and_the_code_are_kept() {
+            let output = launch(shell("echo out; echo err >&2; exit 3")).await.unwrap();
+            assert_eq!((output.code, output.end), (Some(3), End::Own));
+            assert_eq!((output.stdout, output.stderr), (b"out\n".to_vec(), b"err\n".to_vec()));
+        }
+
+        #[tokio::test]
+        async fn much_input_and_output_do_not_block_each_other() {
+            let input = vec![b'a'; 700_000];
+            let output = launch(Launch { input: input.clone(), ..shell("cat") }).await.unwrap();
+            assert_eq!(output.stdout, input);
+        }
+
+        #[tokio::test]
+        async fn input_that_nobody_reads_is_no_error() {
+            let output = launch(Launch { input: vec![b'a'; 700_000], ..shell("exit 0") }).await.unwrap();
+            assert_eq!(output.code, Some(0));
+        }
+
+        #[tokio::test]
+        async fn too_much_output_is_cut_and_the_program_stopped() {
+            let output = launch(Launch { limit: 10_000, ..shell("while :; do echo aaaaaaaaaaaaaaaa; done") }).await.unwrap();
+            assert_eq!((output.end, output.stdout.len()), (End::Full, 10_000));
+            let whole = launch(Launch { limit: 4, ..shell("echo abc") }).await.unwrap();
+            assert_eq!((whole.end, whole.stdout), (End::Own, b"abc\n".to_vec()));
+        }
+
+        #[tokio::test]
+        async fn the_polite_wish_lets_it_tidy_up() {
+            let folder = tempfile::tempdir().unwrap();
+            let lock = folder.path().join("lock");
+            let script = format!("trap 'rm {0}; exit 1' TERM; touch {0}; while :; do sleep 0.05; done", lock.display());
+            let cancel = CancellationToken::new();
+            let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..shell(&script) }));
+            until(|| lock.exists()).await;
+            cancel.cancel();
+            assert_eq!(running.await.unwrap().unwrap().end, End::Cancelled);
+            assert!(!lock.exists());
+        }
+
+        #[tokio::test]
+        async fn one_that_does_not_listen_is_ended_hard() {
+            let folder = tempfile::tempdir().unwrap();
+            let ready = folder.path().join("ready");
+            let script = format!("trap '' TERM; touch {}; while :; do sleep 0.05; done", ready.display());
+            let cancel = CancellationToken::new();
+            let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..shell(&script) }));
+            until(|| ready.exists()).await;
+            let start = Instant::now();
+            cancel.cancel();
+            let output = running.await.unwrap().unwrap();
+            assert_eq!((output.end, output.code), (End::Cancelled, None));
+            assert!(start.elapsed() >= PATIENCE);
+        }
+
+        #[tokio::test]
+        async fn a_dropped_one_is_stopped_with_its_children() {
+            let folder = tempfile::tempdir().unwrap();
+            let (ready, ended) = (folder.path().join("ready"), folder.path().join("ended"));
+            let script =
+                format!("(trap 'touch {1}; exit' TERM; touch {0}; while :; do sleep 0.05; done) & wait", ready.display(), ended.display());
+            let running = tokio::spawn(launch(shell(&script)));
+            until(|| ready.exists()).await;
+            running.abort();
+            until(|| ended.exists()).await;
+        }
+
+        #[tokio::test]
+        async fn what_was_left_running_is_not_waited_for() {
+            let start = Instant::now();
+            let output = launch(shell("sleep 20 & echo done")).await.unwrap();
+            assert_eq!(output.stdout, b"done\n");
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
+
+        #[tokio::test]
+        async fn what_was_left_writing_is_not_heard_for_ever() {
+            let start = Instant::now();
+            let output = launch(shell("(while :; do echo more; sleep 0.05; done) & echo done")).await.unwrap();
+            assert_eq!((output.code, output.end), (Some(0), End::Own));
+            assert!(output.stdout.windows(5).any(|line| line == b"done\n"));
+            assert!(start.elapsed() < LINGER + Duration::from_secs(5));
+        }
+
+        #[tokio::test]
+        async fn a_wish_is_heard_after_the_program_itself_ended() {
+            let folder = tempfile::tempdir().unwrap();
+            let ready = folder.path().join("ready");
+            let script = format!("(touch {}; while :; do echo more; sleep 0.05; done) & exit 0", ready.display());
+            let cancel = CancellationToken::new();
+            let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..shell(&script) }));
+            until(|| ready.exists()).await;
+            let start = Instant::now();
+            cancel.cancel();
+            running.await.unwrap().unwrap();
+            assert!(start.elapsed() < LINGER);
+        }
+
+        /// The program itself goes at the polite wish, its child does not listen.
+        #[tokio::test]
+        async fn a_child_that_does_not_listen_is_ended_too() {
+            let folder = tempfile::tempdir().unwrap();
+            let alive = folder.path().join("alive");
+            let script = format!(
+                "(trap '' TERM; while :; do touch {}; sleep 0.05; done) & trap 'exit 1' TERM; while :; do sleep 0.05; done",
+                alive.display()
+            );
+            let cancel = CancellationToken::new();
+            let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..shell(&script) }));
+            until(|| alive.exists()).await;
+            cancel.cancel();
+            assert_eq!(running.await.unwrap().unwrap().end, End::Cancelled);
+            sleep(Duration::from_millis(200)).await;
+            std::fs::remove_file(&alive).unwrap();
+            sleep(Duration::from_millis(500)).await;
+            assert!(!alive.exists());
+        }
+
+        /// The app ends: its runtime goes, and with it whoever waits.
+        #[test]
+        fn nothing_goes_on_without_the_app() {
+            let folder = tempfile::tempdir().unwrap();
+            let alive = folder.path().join("alive");
+            // A question that waits for its answer, somewhere below git.
+            let script = format!("(while :; do touch {}; sleep 0.05; done) & wait", alive.display());
+            let app = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+            app.block_on(async {
+                tokio::spawn(launch(shell(&script)));
+                until(|| alive.exists()).await;
+            });
+            drop(app);
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(&alive).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!alive.exists());
+        }
+
+        #[tokio::test]
+        async fn one_that_was_done_already_is_not_called_cancelled() {
+            let cancel = CancellationToken::new();
+            let output = launch(Launch { cancel: cancel.clone(), ..shell("exit 0") }).await.unwrap();
+            cancel.cancel();
+            assert_eq!(output.end, End::Own);
+            let before = launch(Launch { cancel, ..shell("exit 0") }).await.unwrap();
+            assert_eq!((before.end, before.code), (End::Cancelled, None));
+        }
+
+        #[tokio::test]
+        async fn a_missing_program_is_an_error() {
+            let missing = Launch { program: "/nowhere/git".into(), ..shell("") };
+            assert!(matches!(launch(missing).await, Err(LaunchError::Start(error)) if error.kind() == io::ErrorKind::NotFound));
+        }
+
+        async fn until(mut done: impl FnMut() -> bool) {
+            timeout(Duration::from_secs(20), async {
+                while !done() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn where_the_pieces_part_changes_nothing(bytes in proptest::collection::vec(prop_oneof![Just(b'\r'), Just(b'\n'), any::<u8>()], 0..200), at in 0_usize..200) {
+            let (first, second) = bytes.split_at(at.min(bytes.len()));
+            prop_assert_eq!(lines(&[first, second]), lines(&[&bytes]));
+        }
+    }
+}

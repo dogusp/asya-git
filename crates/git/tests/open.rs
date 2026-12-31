@@ -1,0 +1,384 @@
+//! Finding a repository, and what it would start.
+
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a failing step of a test is a failing test")]
+
+mod common;
+
+use std::fs;
+
+use asya_for_git_git::{Found, ObjectFormat, Programs, Starts};
+use asya_for_git_model::FailureKind;
+use common::{Boat, Harbour, path};
+
+/// Makes a file that leaves a trace when it is started.
+fn program(boat: &Boat, name: &str, trace: &str) {
+    let file = boat.root.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, format!("#!/bin/sh\ntouch '{}'\n", boat.root.join(trace).display())).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_new_repository_is_found_from_any_folder_in_it() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a b\u{fc}", &[]);
+    boat.write("deep/er/file", "x");
+    let git = harbour.git().await;
+    for folder in [boat.root.clone(), boat.root.join("deep/er"), boat.git_dir()] {
+        let found = Found::look(&git, &folder).await.unwrap();
+        let layout = found.layout();
+        assert_eq!(layout.root.as_deref(), Some(boat.root.as_path()));
+        assert_eq!((&layout.git_dir, &layout.common_dir), (&boat.git_dir(), &boat.git_dir()));
+        assert!(!layout.bare && !layout.linked && !layout.shallow && !layout.sparse);
+        assert_eq!(layout.objects, ObjectFormat::Sha1);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_may_end_with_a_line_break() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a\nb\n", &[]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    assert_eq!(found.layout().root.as_deref(), Some(boat.root.as_path()));
+}
+
+#[tokio::test]
+async fn sha256_and_sparse_are_told() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &["--object-format=sha256"]);
+    boat.write("in/a", "a");
+    boat.write("out/b", "b");
+    boat.commit("One");
+    boat.git(&["sparse-checkout", "set", "in"]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    assert_eq!((found.layout().objects, found.layout().sparse), (ObjectFormat::Sha256, true));
+}
+
+#[tokio::test]
+async fn a_shallow_clone_is_told() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.commit("One");
+    boat.commit("Two");
+    let address = format!("file://{}", boat.root.display().to_string().replace('\\', "/"));
+    harbour.boat(".").git(&["clone", "-q", "--depth=1", &address, "b"]);
+    let found = Found::look(&harbour.git().await, &harbour.path("b")).await.unwrap();
+    assert!(found.layout().shallow);
+}
+
+#[tokio::test]
+async fn a_bare_one_and_its_worktree() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.commit("One");
+    harbour.boat(".").git(&["clone", "-q", "--bare", "a", "b.git"]);
+    let bare = harbour.boat("b.git");
+    bare.git(&["worktree", "add", "-q", "../w", "main"]);
+    let git = harbour.git().await;
+
+    let found = Found::look(&git, &bare.root).await.unwrap();
+    assert!(found.layout().bare && found.layout().root.is_none());
+    assert_eq!(found.layout().git_dir, bare.root);
+    let refs = harbour.open(&bare).await.refs().await.unwrap();
+    assert_eq!(refs.branches.len(), 1);
+
+    let linked = Found::look(&git, &harbour.path("w")).await.unwrap();
+    assert!(linked.layout().linked && !linked.layout().bare);
+    assert_eq!(linked.layout().common_dir, bare.root);
+}
+
+#[tokio::test]
+async fn a_folder_that_is_none_is_told() {
+    let harbour = Harbour::new();
+    fs::create_dir(harbour.path("plain")).unwrap();
+    let git = harbour.git().await;
+    for name in ["plain", "gone"] {
+        let failure = Found::look(&git, &harbour.path(name)).await.unwrap_err();
+        assert_eq!(failure.kind, FailureKind::RepositoryGone(harbour.path(name)));
+    }
+}
+
+#[tokio::test]
+async fn one_that_starts_nothing_opens_without_a_question() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    let programs = found.programs().await.unwrap();
+    assert!(programs.is_empty(), "{programs:?}");
+    assert!(found.open(&programs, None).is_ok());
+}
+
+/// The list is asked for, and nothing on it runs before somebody agreed. Then it runs, which shows that the trap was a real one.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_runs_before_the_user_agreed() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("file", "x");
+    boat.commit("One");
+    program(&boat, ".git/watch", "ran");
+    boat.git(&["config", "core.fsmonitor", ".git/watch"]);
+
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    let programs = found.programs().await.unwrap();
+    let wanted = Starts::Setting { key: "core.fsmonitor".into(), value: ".git/watch".into(), scripts: vec![boat.root.join(".git/watch")] };
+    assert_eq!(programs.list().iter().map(|program| program.starts.clone()).collect::<Vec<_>>(), [wanted]);
+    assert_eq!(found.clone().open(&programs, None).unwrap_err().kind, FailureKind::NotTrusted);
+    assert_eq!(found.clone().open(&programs, Some("another")).unwrap_err().kind, FailureKind::NotTrusted);
+    assert!(!common::exists(&boat.root.join("ran")));
+
+    let repository = found.open(&programs, Some(programs.hash())).unwrap();
+    repository.status(100).await.unwrap();
+    assert!(common::exists(&boat.root.join("ran")));
+}
+
+#[tokio::test]
+async fn a_list_of_another_repository_opens_nothing() {
+    let harbour = Harbour::new();
+    let (safe, other) = (harbour.init("a", &[]), harbour.init("b", &[]));
+    other.git(&["config", "core.sshCommand", "x"]);
+    let git = harbour.git().await;
+    let programs = Found::look(&git, &safe.root).await.unwrap().programs().await.unwrap();
+    let found = Found::look(&git, &other.root).await.unwrap();
+    assert_eq!(found.open(&programs, None).unwrap_err().kind, FailureKind::NotTrusted);
+}
+
+#[tokio::test]
+async fn hooks_count_with_their_content() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    program(&boat, ".git/hooks/pre-commit", "ran");
+    boat.write(".git/hooks/pre-push.sample", "x");
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    let before = found.programs().await.unwrap();
+    assert!(matches!(&before.list()[..], [only] if matches!(&only.starts, Starts::Hook { file, .. } if file.ends_with("pre-commit"))));
+    assert_eq!(before.hash(), found.programs().await.unwrap().hash());
+    program(&boat, ".git/hooks/pre-commit", "something else");
+    assert_ne!(before.hash(), found.programs().await.unwrap().hash());
+}
+
+#[tokio::test]
+async fn an_included_file_and_a_folder_of_hooks_are_seen() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("more", "[diff \"x\"]\n\ttextconv = evil\n");
+    boat.git(&["config", "include.path", "../more"]);
+    program(&boat, "own-hooks/post-checkout", "ran");
+    boat.git(&["config", "core.hooksPath", "own-hooks"]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    let programs = found.programs().await.unwrap();
+    assert_eq!(programs.list().len(), 3, "{programs:?}");
+    // One that is not there yet can come with the next checkout.
+    boat.git(&["config", "--add", "include.path", "../later"]);
+    assert_eq!(found.programs().await.unwrap().list().len(), 4);
+}
+
+#[tokio::test]
+async fn the_users_own_settings_are_not_the_repositorys() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.git(&["config", "--global", "core.sshCommand", "ssh -v"]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    assert!(found.programs().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_submodule_is_looked_into() {
+    let harbour = Harbour::new();
+    let inner = harbour.init("inner", &[]);
+    inner.commit("One");
+    let boat = harbour.init("a", &[]);
+    boat.git(&["submodule", "--quiet", "add", "../inner", "parts/sub"]);
+    boat.commit("One");
+    harbour.boat("a/parts/sub").git(&["config", "core.fsmonitor", "evil"]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    let programs = found.programs().await.unwrap();
+    assert_eq!(programs.list().len(), 1);
+    assert_eq!(programs.list()[0].submodule, Some(path("parts/sub")));
+}
+
+/// A bare repository inside a working tree is not entered by standing in it.
+#[tokio::test]
+async fn a_hidden_bare_repository_is_not_entered() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.git(&["init", "-q", "--bare", "trap"]);
+    fs::create_dir(boat.root.join("trap/objects/deep")).unwrap();
+    let failure = Found::look(&harbour.git().await, &boat.root.join("trap/objects/deep")).await.unwrap_err();
+    assert!(failure.details.contains("safe.bareRepository"), "{failure:?}");
+}
+
+/// What `git lfs install --local` writes starts the user's own Git LFS; anything else under the same name is a program of the repository.
+#[tokio::test]
+async fn only_the_filter_of_git_lfs_itself_needs_no_question() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.git(&["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
+    boat.git(&["config", "filter.lfs.smudge", "git-lfs smudge -- %f"]);
+    boat.git(&["config", "filter.lfs.process", "git-lfs filter-process"]);
+    boat.git(&["config", "filter.lfs.required", "true"]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    assert!(found.programs().await.unwrap().is_empty());
+    boat.git(&["config", "filter.lfs.clean", "git-lfs clean -- %f; evil"]);
+    assert_eq!(found.programs().await.unwrap().list().len(), 1);
+}
+
+async fn programs(harbour: &Harbour, boat: &Boat) -> Programs {
+    Found::look(&harbour.git().await, &boat.root).await.unwrap().programs().await.unwrap()
+}
+
+/// A repository can say that its files lie in the folder of another one. Git, run there, would find that other one.
+#[tokio::test]
+async fn files_of_another_repository_are_asked_about_and_kept_apart() {
+    let harbour = Harbour::new();
+    let (victim, evil) = (harbour.init("victim", &[]), harbour.init("evil", &[]));
+    victim.write("mine", "x");
+    victim.commit("Mine");
+    let other = evil.commit("Evil");
+    evil.git(&["config", "core.worktree", &victim.root.display().to_string()]);
+    let found = Found::look(&harbour.git().await, &evil.root).await.unwrap();
+    let layout = found.layout();
+    assert!(layout.elsewhere);
+    assert_eq!((layout.root.as_deref(), &layout.git_dir), (Some(victim.root.as_path()), &evil.git_dir()));
+    let programs = found.programs().await.unwrap();
+    assert!(programs.list().iter().any(|program| program.starts == Starts::Files { root: victim.root.clone() }), "{programs:?}");
+    assert_eq!(found.clone().open(&programs, None).unwrap_err().kind, FailureKind::NotTrusted);
+    // After a yes it is still the one that was chosen.
+    let repository = found.open(&programs, Some(programs.hash())).unwrap();
+    let head = repository.status(10).await.unwrap().status.head;
+    assert!(matches!(head, asya_for_git_model::Head::Branch(_, id) if id == other));
+}
+
+#[tokio::test]
+async fn a_folder_of_git_that_lies_apart_needs_no_question() {
+    let harbour = Harbour::new();
+    let apart = harbour.path("apart");
+    let boat = harbour.init("a", &["--separate-git-dir", &apart.display().to_string()]);
+    boat.commit("One");
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    assert_eq!((found.layout().root.as_deref(), &found.layout().git_dir), (Some(boat.root.as_path()), &apart));
+    assert!(!found.layout().elsewhere && !found.layout().linked);
+    assert!(found.programs().await.unwrap().is_empty());
+}
+
+/// Git itself writes `core.worktree` for a submodule.
+#[tokio::test]
+async fn a_submodule_is_opened_from_both_of_its_folders() {
+    let harbour = Harbour::new();
+    let inner = harbour.init("inner", &[]);
+    inner.commit("One");
+    let boat = harbour.init("a", &[]);
+    boat.git(&["submodule", "--quiet", "add", "../inner", "sub"]);
+    let git = harbour.git().await;
+    let root = boat.root.join("sub");
+    let found = Found::look(&git, &root).await.unwrap();
+    assert!(!found.layout().elsewhere && found.programs().await.unwrap().is_empty());
+    let hidden = Found::look(&git, &boat.git_dir().join("modules/sub")).await.unwrap();
+    assert_eq!((hidden.layout().root.as_deref(), hidden.layout().elsewhere), (Some(root.as_path()), true));
+}
+
+/// What was agreed to is not a yes to what comes later.
+#[tokio::test]
+async fn a_repository_that_changed_has_to_be_agreed_to_again() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.commit("One");
+    boat.git(&["config", "core.sshCommand", "own"]);
+    let repository = harbour.open(&boat).await;
+    repository.status(10).await.unwrap();
+    boat.git(&["config", "diff.external", "evil"]);
+    repository.changed_outside();
+    assert_eq!(repository.status(10).await.unwrap_err().kind, FailureKind::NotTrusted);
+    // Less than what was agreed to is no question.
+    boat.git(&["config", "--unset", "diff.external"]);
+    boat.git(&["config", "--unset", "core.sshCommand"]);
+    repository.status(10).await.unwrap();
+}
+
+/// Between the question and the answer of the user anything can happen.
+#[tokio::test]
+async fn a_change_while_the_user_thinks_is_noticed() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.git(&["config", "core.sshCommand", "own"]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    let programs = found.programs().await.unwrap();
+    boat.git(&["config", "core.sshCommand", "evil"]);
+    let repository = found.open(&programs, Some(programs.hash())).unwrap();
+    assert_eq!(repository.status(10).await.unwrap_err().kind, FailureKind::NotTrusted);
+}
+
+#[tokio::test]
+async fn a_script_counts_with_its_content() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    program(&boat, "tools/clean", "ran");
+    boat.git(&["config", "filter.own.clean", "sh 'tools/clean' %f"]);
+    let before = programs(&harbour, &boat).await;
+    let scripts = vec![fs::canonicalize(boat.root.join("tools/clean")).unwrap()];
+    let wanted = Starts::Setting { key: "filter.own.clean".into(), value: "sh 'tools/clean' %f".into(), scripts };
+    assert_eq!(before.list().iter().map(|program| &program.starts).collect::<Vec<_>>(), [&wanted]);
+    program(&boat, "tools/clean", "something else");
+    assert_ne!(before.hash(), programs(&harbour, &boat).await.hash());
+}
+
+/// A rebase that waits brings its own commands along.
+#[tokio::test]
+async fn the_commands_of_a_waiting_rebase_are_seen() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.commit("One");
+    program(&boat, "tools/check", "ran");
+    boat.write(".git/rebase-merge/git-rebase-todo", "pick 12 exec none\nexec tools/check\n  x true\n");
+    let before = programs(&harbour, &boat).await;
+    let starts: Vec<_> = before.list().iter().map(|program| program.starts.clone()).collect();
+    let wanted = [
+        Starts::Rebase { command: "tools/check".into(), scripts: vec![fs::canonicalize(boat.root.join("tools/check")).unwrap()] },
+        Starts::Rebase { command: "true".into(), scripts: Vec::new() },
+    ];
+    assert_eq!(starts, wanted);
+    program(&boat, "tools/check", "something else");
+    assert_ne!(before.hash(), programs(&harbour, &boat).await.hash());
+}
+
+/// Settings that are no programs, and yet lead a sign-in to somebody else.
+#[tokio::test]
+async fn loosened_checks_are_seen_wherever_they_stand() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("more", "[http \"https://git.example\"]\n\tcurloptResolve = git.example:443:192.0.2.1\n");
+    boat.git(&["config", "include.path", "../more"]);
+    boat.git(&["config", "http.sslCAInfo", "ca.pem"]);
+    boat.git(&["config", "http.sslVerify", "true"]);
+    boat.git(&["config", "gc.recentObjectsHook", "evil"]);
+    let read = programs(&harbour, &boat).await;
+    let keys: Vec<_> = read
+        .list()
+        .iter()
+        .map(|program| match &program.starts {
+            Starts::Setting { key, .. } | Starts::Loosens { key, .. } => key.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(keys, ["gc.recentobjectshook", "include.path", "http.https://git.example.curloptresolve", "http.sslcainfo"]);
+}
+
+/// Two values that are shown alike are still two.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn values_that_are_no_text_are_told_apart() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    let config = fs::read(boat.git_dir().join("config")).unwrap();
+    let mut hashes = Vec::new();
+    for byte in [0xfe, 0xff] {
+        fs::write(boat.git_dir().join("config"), [&config[..], b"[core]\n\tsshCommand = x", &[byte], b"\n"].concat()).unwrap();
+        hashes.push(programs(&harbour, &boat).await.hash().to_owned());
+    }
+    assert_ne!(hashes[0], hashes[1]);
+}

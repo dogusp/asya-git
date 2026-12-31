@@ -1,0 +1,700 @@
+//! What a stranger's repository would do beyond keeping files: programs named in its own configuration, its hooks, the commands of a rebase that waits in it,
+//! settings that loosen a check, and a folder of files that is not its own.
+//!
+//! A clone brings none of them, a folder that was copied or unpacked may. They are found with `git config --list` and `git ls-files --stage`, which
+//! start nothing, before any command that could. Submodules count too: `git status` looks into each with that one's own configuration.
+
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{self, Read as _},
+    path::{Path, PathBuf},
+};
+
+use asya_for_git_model::{Failure, FailureKind, RepoPath};
+use sha2::{Digest as _, Sha256};
+
+use crate::{
+    bytes,
+    failure::without_secrets,
+    open::{Layout, Scene, ask_path},
+    read::config::{self, Entry, Scope},
+    run::is_program,
+};
+
+/// More submodules than this are not looked into; such a repository can't be opened.
+const SUBMODULES_MAX: usize = 5_000;
+/// Settings and `ls-files` of very large repositories stay below this.
+const ANSWER_MAX: usize = 1 << 30;
+/// A rebase of a hundred thousand commits stays below this. A longer list is not read half: the repository can't be opened.
+const TODO_MAX: u64 = 32 << 20;
+
+/// What the user has to agree to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Starts {
+    /// A setting whose value is a program, or that brings in more settings.
+    Setting {
+        /// Its name, such as `core.fsmonitor`.
+        key: String,
+        /// The program, without passwords.
+        value: String,
+        /// The files of the repository it names. Another content of them is another program.
+        scripts: Vec<PathBuf>,
+    },
+    /// A setting that decides which way a connection takes, or who is believed: certificates, proxies, keys.
+    Loosens {
+        /// Its name, such as `http.sslverify`.
+        key: String,
+        /// Its value, without passwords.
+        value: String,
+    },
+    /// A hook.
+    Hook {
+        /// The file.
+        file: PathBuf,
+        /// The SHA-256 of its content, so that another content is another hook.
+        content: String,
+    },
+    /// A command in the list of a rebase that waits. Going on with it starts the command.
+    Rebase {
+        /// The command.
+        command: String,
+        /// The files of the repository it names.
+        scripts: Vec<PathBuf>,
+    },
+    /// The files of the repository lie in a folder nobody would expect ([`Layout::elsewhere`]): it would show and change that one.
+    Files {
+        /// The folder.
+        root: PathBuf,
+    },
+}
+
+/// Something the user has to agree to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Program {
+    /// The submodule it stands in; none for the repository itself.
+    pub submodule: Option<RepoPath>,
+    /// What it is.
+    pub starts: Starts,
+}
+
+/// One of them, with what is not shown but counts: the bytes of a value, the contents of scripts.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Piece {
+    program: Program,
+    exact: Vec<Vec<u8>>,
+}
+
+/// All that a repository would start, at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Programs {
+    list: Vec<Program>,
+    /// In order.
+    pieces: Vec<Piece>,
+    hash: String,
+    git_dir: PathBuf,
+}
+
+impl Programs {
+    fn new(mut pieces: Vec<Piece>, layout: &Layout) -> Self {
+        pieces.sort();
+        pieces.dedup();
+        let list = pieces.iter().map(|piece| piece.program.clone()).collect();
+        Self { list, hash: hash(&pieces), pieces, git_dir: layout.git_dir.clone() }
+    }
+
+    /// Each of them, always in the same order.
+    #[must_use]
+    pub fn list(&self) -> &[Program] {
+        &self.list
+    }
+
+    /// Whether there is nothing to agree to.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Stands for exactly this list, contents of hooks and scripts included: what is kept when the user agrees.
+    #[must_use]
+    pub fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    pub(crate) fn is_of(&self, layout: &Layout) -> bool {
+        self.git_dir == layout.git_dir
+    }
+
+    /// Whether all of it stands in what was agreed to. A rebase that goes on has fewer commands than before, and nobody has to be asked about that.
+    pub(crate) fn is_within(&self, agreed: &Self) -> bool {
+        self.pieces.iter().all(|piece| agreed.pieces.binary_search(piece).is_ok())
+    }
+
+    /// A setting in it that decides whose certificates are believed. With one, and a proxy or an address for a name beside it, a repository can put any
+    /// server in the place of the real one, so no sign-in is sent then, whatever the user agreed to.
+    pub(crate) fn own_certificates(&self) -> Option<&str> {
+        self.list.iter().find_map(|program| match &program.starts {
+            Starts::Loosens { key, .. } if decides_certificates(key) => Some(key.as_str()),
+            _ => None,
+        })
+    }
+}
+
+fn hash(pieces: &[Piece]) -> String {
+    let mut hasher = Sha256::new();
+    // Each part with its length, so that no two lists give the same bytes.
+    let mut add = |bytes: &[u8]| {
+        hasher.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hasher.update(bytes);
+    };
+    for Piece { program, exact } in pieces {
+        add(program.submodule.as_ref().map_or(&b""[..], RepoPath::as_bytes));
+        let (kind, name): (&[u8], &[u8]) = match &program.starts {
+            Starts::Setting { key, .. } => (&b"setting"[..], key.as_bytes()),
+            Starts::Loosens { key, .. } => (&b"loosens"[..], key.as_bytes()),
+            Starts::Hook { file, .. } => (&b"hook"[..], bytes::of(file.as_os_str())),
+            Starts::Rebase { .. } => (&b"rebase"[..], &b""[..]),
+            Starts::Files { root } => (&b"files"[..], bytes::of(root.as_os_str())),
+        };
+        add(kind);
+        add(name);
+        add(&exact.len().to_le_bytes());
+        exact.iter().for_each(|part| add(part));
+    }
+    bytes::hex(&hasher.finalize())
+}
+
+/// Looks through the repository and its submodules, and theirs.
+pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, Failure> {
+    let mut pieces = Vec::new();
+    let mut waiting = vec![(scene.clone(), None::<RepoPath>)];
+    let mut seen = 0;
+    while let Some((scene, submodule)) = waiting.pop() {
+        let is_bare = submodule.is_none() && layout.bare;
+        let mut found = Vec::new();
+        if submodule.is_none() && layout.elsewhere {
+            found.extend(layout.root.clone().map(files));
+        }
+        let settings = settings(&scene).await?;
+        if !is_bare && settings.iter().any(|entry| is_own(entry.scope) && entry.key == "core.worktree") {
+            let root = ask_path(&scene, "--show-toplevel").await?;
+            if bytes::real(&root) != bytes::real(scene.folder()) {
+                found.push(files(root));
+            }
+        }
+        // Where the files a command names can lie, and what waits: only the repository itself is ever told to go on.
+        let mut folders = vec![scene.folder().to_path_buf()];
+        let mut commands = Vec::new();
+        if submodule.is_none() {
+            folders.extend([layout.git_dir.clone(), layout.common_dir.clone()]);
+            commands = waiting_commands(layout.git_dir.clone()).await?;
+        }
+        for entry in settings.iter().filter(|entry| is_own(entry.scope)) {
+            match meaning(&entry.key, &entry.value) {
+                Some(Meaning::Starts) => commands.push((Some(entry.key.clone()), entry.value.clone())),
+                Some(Meaning::Loosens) => found.push(Piece {
+                    program: Program { submodule: None, starts: Starts::Loosens { key: entry.key.clone(), value: shown(&entry.value) } },
+                    exact: vec![entry.value.clone()],
+                }),
+                None => {}
+            }
+        }
+        found.extend(with_scripts(commands, folders).await?);
+        if hooks_are_own(&settings) {
+            let folder = scene.command("rev-parse").options(&["--path-format=absolute", "--git-path", "hooks"]).done().await?;
+            found.extend(hooks(bytes::path(bytes::one_answer(&folder.stdout))).await?);
+        }
+        pieces.extend(found.into_iter().map(|mut piece| {
+            piece.program.submodule.clone_from(&submodule);
+            piece
+        }));
+        if is_bare {
+            continue;
+        }
+        for path in submodules(&scene).await? {
+            let Some(folder) = bytes::in_folder(scene.folder(), &path) else { continue };
+            // One that was never fetched has nothing, and a look there would find the repository around it.
+            if folder.join(".git").symlink_metadata().is_err() {
+                continue;
+            }
+            seen += 1;
+            if seen > SUBMODULES_MAX {
+                return Err(Failure::with_details(FailureKind::Unknown, format!("More than {SUBMODULES_MAX} submodules.")));
+            }
+            let whole = match &submodule {
+                Some(outer) => RepoPath::new([outer.as_bytes(), b"/", path.as_bytes()].concat()).unwrap_or(path),
+                None => path,
+            };
+            waiting.push((Scene::new(scene.git(), folder), Some(whole)));
+        }
+    }
+    Ok(Programs::new(pieces, layout))
+}
+
+fn files(root: PathBuf) -> Piece {
+    Piece { program: Program { submodule: None, starts: Starts::Files { root } }, exact: Vec::new() }
+}
+
+fn shown(value: &[u8]) -> String {
+    without_secrets(&bytes::text(value))
+}
+
+async fn settings(scene: &Scene) -> Result<Vec<Entry>, Failure> {
+    let answer = scene.command("config").options(&["--list", "-z", "--show-scope", "--includes"]).limit(ANSWER_MAX).done().await?;
+    Ok(config::parse_list(&answer.stdout)?)
+}
+
+/// The commands a rebase or a list of picks will start when it goes on (git-rebase(1), "INTERACTIVE MODE").
+async fn waiting_commands(git_dir: PathBuf) -> Result<Vec<(Option<String>, Vec<u8>)>, Failure> {
+    let named = git_dir.clone();
+    let read = off_thread(move || {
+        let mut commands = Vec::new();
+        for name in ["rebase-merge/git-rebase-todo", "sequencer/todo"] {
+            let place = git_dir.join(name);
+            match place.metadata() {
+                // A pipe under this name would keep us waiting for ever.
+                Ok(found) if !found.is_file() => return Err(io::Error::other("the list of the rebase is no file")),
+                Ok(_) => {}
+                Err(error) if is_absent(&error) => continue,
+                Err(error) => return Err(error),
+            }
+            let mut list = Vec::new();
+            File::open(place)?.take(TODO_MAX + 1).read_to_end(&mut list)?;
+            if u64::try_from(list.len()).unwrap_or(u64::MAX) > TODO_MAX {
+                return Err(io::Error::other("the list of the rebase is too long"));
+            }
+            commands.extend(commands_in(&list).map(|command| (None, command.to_vec())));
+        }
+        Ok(commands)
+    });
+    read.await.map_err(|error| unreadable(&named, &error))
+}
+
+/// `exec command`, or `x command`.
+fn commands_in(list: &[u8]) -> impl Iterator<Item = &[u8]> {
+    list.split(|&byte| byte == b'\n').filter_map(|line| {
+        let line = line.trim_ascii();
+        let end = line.iter().position(u8::is_ascii_whitespace)?;
+        matches!(&line[..end], b"exec" | b"x").then(|| line[end..].trim_ascii())
+    })
+}
+
+/// Settings and commands with the files of the repository they name.
+async fn with_scripts(commands: Vec<(Option<String>, Vec<u8>)>, folders: Vec<PathBuf>) -> Result<Vec<Piece>, Failure> {
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let named = folders.first().cloned().unwrap_or_default();
+    let read = off_thread(move || {
+        let mut pieces = Vec::new();
+        for (key, command) in commands {
+            let (mut exact, mut scripts) = (vec![command.clone()], Vec::new());
+            for file in files_in(&command, &folders) {
+                exact.extend([bytes::of(file.as_os_str()).to_vec(), bytes::hash_of_file(&file)?.into_bytes()]);
+                scripts.push(file);
+            }
+            let starts = match key {
+                Some(key) => Starts::Setting { key, value: shown(&command), scripts },
+                None => Starts::Rebase { command: shown(&command), scripts },
+            };
+            pieces.push(Piece { program: Program { submodule: None, starts }, exact });
+        }
+        Ok(pieces)
+    });
+    read.await.map_err(|error| unreadable(&named, &error))
+}
+
+/// The files below these folders that a command of a shell names. The shell is not followed: every word that is the name of a file counts, with and
+/// without the quotes around it.
+fn files_in(command: &[u8], folders: &[PathBuf]) -> Vec<PathBuf> {
+    let quotes = |byte: &u8| b"'\"`".contains(byte);
+    let words = |byte: &u8| byte.is_ascii_whitespace() || b"'\"`;&|()<>=$,".contains(byte);
+    let homes: Vec<_> = folders.iter().map(|folder| bytes::real(folder)).collect();
+    let every: BTreeSet<&[u8]> = std::iter::once(command)
+        .chain(command.split(quotes))
+        .chain(command.split(words))
+        .map(<[u8]>::trim_ascii)
+        .filter(|word| !word.is_empty() && !word.contains(&0))
+        .collect();
+    let files: BTreeSet<PathBuf> = every
+        .into_iter()
+        .filter_map(bytes::path)
+        .flat_map(|word| folders.iter().map(move |folder| folder.join(&word)))
+        .filter_map(|file| file.canonicalize().ok())
+        .filter(|file| file.is_file() && homes.iter().any(|home| file.starts_with(home)))
+        .collect();
+    files.into_iter().collect()
+}
+
+/// The submodules that stand in the index.
+async fn submodules(scene: &Scene) -> Result<Vec<RepoPath>, Failure> {
+    let answer = scene.command("ls-files").setting("core.fsmonitor=false").options(&["--stage", "-z"]).limit(ANSWER_MAX).done().await?;
+    let mut paths: Vec<_> = answer
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter_map(|entry| entry.strip_prefix(b"160000 "))
+        .filter_map(|entry| RepoPath::new(bytes::split_once(entry, b'\t')?.1).ok())
+        .collect();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Whether the setting comes from the repository and not from the user.
+fn is_own(scope: Scope) -> bool {
+    matches!(scope, Scope::Local | Scope::Worktree)
+}
+
+/// Whether hooks are looked for where the repository says. Hooks in a folder the user set for all repositories are the user's own, but a path that is
+/// not whole leads into each repository.
+fn hooks_are_own(settings: &[Entry]) -> bool {
+    settings.iter().rfind(|entry| entry.key == "core.hookspath").is_none_or(|entry| {
+        let value = bytes::text(&entry.value);
+        let whole = value.starts_with('~') || value.starts_with("%(prefix)") || Path::new(&value).is_absolute();
+        is_own(entry.scope) || !whole
+    })
+}
+
+/// Why a setting of a repository is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meaning {
+    /// Git, or Git LFS for it, would start something, or read more settings.
+    Starts,
+    /// It loosens a check or leads a connection elsewhere.
+    Loosens,
+}
+
+/// What a setting of a repository means. The names come from git-config(1) of 2.98 and git-lfs-config(5); the section and the last part are in small
+/// letters, as `git config --list` writes them. What only programs use that this app never starts (`difftool`, `mergetool`, `browser`, `sendemail` and the
+/// like) is not in it.
+fn meaning(key: &str, value: &[u8]) -> Option<Meaning> {
+    let (section, rest) = key.split_once('.')?;
+    let (middle, name) = rest.rsplit_once('.').map_or((None, rest), |(middle, name)| (Some(middle), name));
+    let text = String::from_utf8_lossy(value);
+    match (section, middle, name) {
+        // Brings in another file: now, as soon as it is there, or when a branch or a remote of some name is.
+        ("include" | "includeif", _, "path") => Some(Meaning::Starts),
+        _ if starts_program(section, middle, name, &text) => Some(Meaning::Starts),
+        _ if loosens(section, middle, name, &text) => Some(Meaning::Loosens),
+        _ => None,
+    }
+}
+
+fn starts_program(section: &str, middle: Option<&str>, name: &str, value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    match (section, middle, name) {
+        // `true` is Git's own watcher of files.
+        ("core", None, "fsmonitor") => !is_truth(value),
+        ("core", None, "sshcommand" | "askpass" | "editor" | "gitproxy" | "alternaterefscommand" | "virtualfilesystem")
+        | ("sequence", None, "editor")
+        | ("diff", None, "external")
+        | ("diff", Some(_), "command" | "textconv")
+        | ("merge", Some(_), "driver")
+        | ("credential", _, "helper")
+        | ("gpg", _, "program")
+        | ("gpg", Some(_), "defaultkeycommand")
+        // `gc` runs by itself after a commit or a fetch.
+        | ("gc", None, "recentobjectshook")
+        // Its hooks are copied into every repository that is made from here, a submodule for one.
+        | ("init", None, "templatedir")
+        | ("hook", Some(_), "command")
+        | ("trailer", Some(_), "command" | "cmd")
+        | ("remote", Some(_), "uploadpack" | "receivepack" | "vcs") => true,
+        // A strategy that Git does not know is started as `git merge-<name>`, and that can be an alias. A rebase that waits names its own.
+        ("alias", None, name) => name.starts_with("merge-"),
+        ("alias", Some(name), "command") => name.starts_with("merge-"),
+        ("filter", Some(_), "clean" | "smudge" | "process") => !is_git_lfs(value),
+        ("submodule", Some(_), "update") => value.starts_with('!'),
+        ("lfs", Some(middle), "path") => middle.starts_with("customtransfer."),
+        ("lfs", Some(middle), "clean" | "smudge") => middle.starts_with("extension."),
+        _ => false,
+    }
+}
+
+/// `http.<name>` or `http.<url>.<name>`.
+fn decides_certificates(key: &str) -> bool {
+    let name = key.rsplit_once('.').map_or("", |(_, name)| name);
+    key.starts_with("http.") && (matches!(name, "sslverify" | "sslcainfo" | "sslcapath" | "sslbackend") || name.starts_with("schannel"))
+}
+
+fn loosens(section: &str, middle: Option<&str>, name: &str, value: &str) -> bool {
+    // A value that is not plainly yes counts as no.
+    let is_on = ["true", "yes", "on", "1"].iter().any(|word| value.eq_ignore_ascii_case(word));
+    match (section, name) {
+        ("http", "sslverify" | "schannelcheckrevoke") | ("credential", "protectprotocol" | "sanitizeprompt") => !is_on,
+        (
+            "http",
+            "sslcainfo"
+            | "sslcapath"
+            | "sslcert"
+            | "sslkey"
+            | "sslversion"
+            | "sslcipherlist"
+            | "sslbackend"
+            | "schannelusesslcainfo"
+            | "pinnedpubkey"
+            | "proxy"
+            | "proxysslcainfo"
+            | "proxysslcert"
+            | "proxysslkey"
+            | "curloptresolve"
+            | "cookiefile"
+            | "savecookies"
+            | "extraheader"
+            | "delegation"
+            | "followredirects",
+        ) => true,
+        ("remote", "proxy") => middle.is_some(),
+        ("gpg", "allowedsignersfile" | "revocationfile") => middle.is_some(),
+        ("protocol", "allow") => !value.eq_ignore_ascii_case("never"),
+        _ => false,
+    }
+}
+
+fn is_truth(value: &str) -> bool {
+    ["true", "false", "yes", "no", "on", "off", "1", "0"].iter().any(|word| value.eq_ignore_ascii_case(word))
+}
+
+/// What `git lfs install --local` writes, to the letter: it starts the user's own Git LFS and nothing of the repository.
+fn is_git_lfs(value: &str) -> bool {
+    [
+        "git-lfs clean -- %f",
+        "git-lfs smudge -- %f",
+        "git-lfs filter-process",
+        "git-lfs smudge --skip -- %f",
+        "git-lfs filter-process --skip",
+    ]
+    .contains(&value)
+}
+
+/// The files in the folder that git would start, each with the hash of its content.
+async fn hooks(folder: Option<PathBuf>) -> Result<Vec<Piece>, Failure> {
+    let Some(folder) = folder else { return Ok(Vec::new()) };
+    let named = folder.clone();
+    let found = off_thread(move || {
+        let entries = match folder.read_dir() {
+            Ok(entries) => entries,
+            Err(error) if is_absent(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let file = entry?.path();
+            // Names are not compared with a list: a new version of Git has new hooks.
+            if file.extension().is_none_or(|ending| ending != "sample") && is_program(&file) {
+                let content = bytes::hash_of_file(&file)?;
+                let exact = vec![content.clone().into_bytes()];
+                found.push(Piece { program: Program { submodule: None, starts: Starts::Hook { file, content } }, exact });
+            }
+        }
+        Ok(found)
+    });
+    found.await.map_err(|error| unreadable(&named, &error))
+}
+
+async fn off_thread<T: Send + 'static>(read: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    tokio::task::spawn_blocking(read).await.unwrap_or_else(|error| Err(io::Error::other(error)))
+}
+
+fn is_absent(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+fn unreadable(place: &Path, error: &io::Error) -> Failure {
+    let kind =
+        if error.kind() == io::ErrorKind::PermissionDenied { FailureKind::AccessDenied(place.to_path_buf()) } else { FailureKind::Unknown };
+    Failure::with_details(kind, format!("{}: {error}", place.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn entry(scope: Scope, key: &str, value: &str) -> Entry {
+        Entry { scope, key: key.into(), value: value.into() }
+    }
+
+    #[test]
+    fn settings_that_start_something() {
+        for (key, value) in [
+            ("core.fsmonitor", ".git/watch"),
+            ("core.sshcommand", "ssh -i key"),
+            ("core.gitproxy", "x"),
+            ("filter.evil.clean", "x"),
+            ("filter.lfs.process", "git-lfs filter-process; x"),
+            ("filter.a.b.smudge", "x"),
+            ("diff.external", "x"),
+            ("diff.png.textconv", "x"),
+            ("merge.own.driver", "x %O"),
+            ("credential.helper", "!x"),
+            ("credential.https://git.example.helper", "x"),
+            ("gpg.program", "x"),
+            ("gpg.ssh.program", "x"),
+            ("gpg.ssh.defaultkeycommand", "x"),
+            ("gc.recentobjectshook", "x"),
+            ("init.templatedir", "x"),
+            ("hook.lint.command", "x"),
+            ("alias.merge-own", "!x"),
+            ("alias.merge-own.command", "!x"),
+            ("submodule.a.update", "!x"),
+            ("remote.origin.uploadpack", "x"),
+            ("lfs.customtransfer.own.path", "x"),
+            ("lfs.extension.own.clean", "x"),
+            ("include.path", ""),
+            ("include.path", "not-there-yet"),
+            ("includeif.onbranch:main.path", "x"),
+        ] {
+            assert_eq!(meaning(key, value.as_bytes()), Some(Meaning::Starts), "{key}");
+        }
+    }
+
+    #[test]
+    fn settings_that_loosen_a_check() {
+        for (key, value) in [
+            ("http.sslverify", "false"),
+            ("http.sslverify", ""),
+            ("http.https://git.example/.sslverify", "0"),
+            ("http.sslcainfo", "x"),
+            ("http.https://git.example.sslcapath", "x"),
+            ("http.proxy", "http://evil.example"),
+            ("http.curloptresolve", "git.example:443:192.0.2.1"),
+            ("http.cookiefile", "x"),
+            ("http.savecookies", "true"),
+            ("http.extraheader", "a: b"),
+            ("remote.origin.proxy", "x"),
+            ("credential.protectprotocol", "false"),
+            ("credential.https://git.example.protectprotocol", "no"),
+            ("gpg.ssh.allowedsignersfile", "x"),
+            ("protocol.ext.allow", "always"),
+            ("protocol.allow", "user"),
+        ] {
+            assert_eq!(meaning(key, value.as_bytes()), Some(Meaning::Loosens), "{key}");
+        }
+    }
+
+    #[test]
+    fn settings_that_mean_nothing() {
+        for (key, value) in [
+            ("core.fsmonitor", "true"),
+            ("core.fsmonitor", ""),
+            ("core.bare", "false"),
+            ("filter.lfs.process", "git-lfs filter-process"),
+            ("filter.lfs.required", "true"),
+            ("credential.helper", ""),
+            ("credential.protectprotocol", "true"),
+            ("http.sslverify", "true"),
+            ("http.postbuffer", "1"),
+            ("protocol.ext.allow", "never"),
+            ("protocol.version", "2"),
+            ("submodule.a.update", "rebase"),
+            ("remote.origin.url", "https://git.example/a"),
+            ("diff.png.binary", "true"),
+            ("lfs.https://git.example.access", "basic"),
+            ("branch.driver.merge", "refs/heads/driver"),
+            ("alias.last", "!x"),
+            ("nonsense", "x"),
+        ] {
+            assert_eq!(meaning(key, value.as_bytes()), None, "{key}");
+        }
+        assert_eq!(meaning("filter.lfs.process", b"git-lfs filter-process\xff"), Some(Meaning::Starts));
+    }
+
+    #[test]
+    fn whose_hooks_they_are() {
+        let of = |scope, value: &str| hooks_are_own(&[entry(scope, "core.hookspath", value)]);
+        assert!(hooks_are_own(&[]));
+        assert!(of(Scope::Local, "/srv/hooks"));
+        assert!(of(Scope::Global, ".githooks"));
+        assert!(!of(Scope::Global, "~/hooks"));
+        #[cfg(unix)]
+        assert!(!of(Scope::System, "/etc/hooks"));
+    }
+
+    fn setting(key: &str, value: &[u8]) -> Piece {
+        let starts = Starts::Setting { key: key.into(), value: shown(value), scripts: Vec::new() };
+        Piece { program: Program { submodule: None, starts }, exact: vec![value.to_vec()] }
+    }
+
+    #[test]
+    fn the_hash_stands_for_exactly_this_list() {
+        let one = [setting("a", b"bc"), setting("d", b"e")];
+        assert_eq!(hash(&one), hash(&one.clone()));
+        assert_eq!(hash(&one).len(), 64);
+        for other in [vec![setting("ab", b"c"), setting("d", b"e")], vec![setting("a", b"bc")], vec![]] {
+            assert_ne!(hash(&one), hash(&other));
+        }
+        // Both are shown in the same way.
+        assert_ne!(hash(&[setting("a", b"\xff")]), hash(&[setting("a", b"\xfe")]));
+        assert_ne!(hash(&[setting("a", b"https://a:b@c")]), hash(&[setting("a", b"https://a:x@c")]));
+    }
+
+    #[test]
+    fn less_than_agreed_is_agreed() {
+        let layout = |name: &str| Layout {
+            root: None,
+            git_dir: name.into(),
+            common_dir: name.into(),
+            bare: true,
+            linked: false,
+            elsewhere: false,
+            objects: crate::ObjectFormat::Sha1,
+            shallow: false,
+            sparse: false,
+            partial: false,
+        };
+        let programs = |pieces: &[Piece]| Programs::new(pieces.to_vec(), &layout("a"));
+        let agreed = programs(&[setting("a", b"x"), setting("b", b"y")]);
+        assert!(programs(&[]).is_within(&agreed) && programs(&[setting("b", b"y")]).is_within(&agreed));
+        assert!(!programs(&[setting("b", b"z")]).is_within(&agreed));
+        assert!(!agreed.is_within(&programs(&[])));
+    }
+
+    #[test]
+    fn whose_certificates_count_is_told_by_every_such_setting() {
+        for name in ["sslverify", "sslcainfo", "sslcapath", "sslbackend", "schannelusesslcainfo", "schannelcheckrevoke"] {
+            for key in [format!("http.{name}"), format!("http.https://git.example/a.{name}")] {
+                assert_eq!(meaning(&key, b"no"), Some(Meaning::Loosens), "{key}");
+                assert!(decides_certificates(&key), "{key}");
+            }
+        }
+        for key in ["http.proxy", "http.curloptresolve", "http", "sslverify", "remote.http.sslverify"] {
+            assert!(!decides_certificates(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn commands_of_a_rebase() {
+        let list = b"pick 12 exec this\nexec make test\n  x\ttrue \n# exec no\nexec\nbreak\nexecute x\n";
+        assert_eq!(commands_in(list).collect::<Vec<_>>(), [&b"make test"[..], b"true"]);
+    }
+
+    #[test]
+    fn files_a_command_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = bytes::real(folder.path()).join("boat");
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        for name in ["tools/a.sh", "tools/two words", "../outside"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        let find = |command: &str| files_in(command.as_bytes(), std::slice::from_ref(&root));
+        let a = [root.join("tools/a.sh")];
+        for command in ["tools/a.sh", "sh ./tools/a.sh -x", "X=1;tools/a.sh|cat", "'tools/a.sh' %f", "cd . && tools/../tools/a.sh"] {
+            assert_eq!(find(command), a, "{command}");
+        }
+        assert_eq!(find(&format!("sh {}/tools/a.sh", root.display())), a);
+        assert_eq!(find("sh 'tools/two words'"), [root.join("tools/two words")]);
+        for command in ["", "tools", "cat ../outside", "tools/none", "/etc/passwd"] {
+            assert_eq!(find(command), Vec::<PathBuf>::new(), "{command}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn nothing_breaks_it(key in "[a-z.]{0,30}", value in proptest::collection::vec(any::<u8>(), 0..30)) {
+            let _ = (meaning(&key, &value), commands_in(&value).count(), files_in(&value, &["/nowhere".into()]));
+        }
+    }
+}

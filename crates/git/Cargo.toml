@@ -1,0 +1,34 @@
+[package]
+name = "asya-for-git-git"
+description = "The engine of Asya for Git: finding and running the git program, reading its output, every operation on a repository."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+asya-for-git-diff.workspace = true
+asya-for-git-model.workspace = true
+secrecy.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util.workspace = true
+
+# A session of its own on Unix and a job object on Windows, so that git ends together with everything it started. Neither can be had
+# from the standard library without `unsafe`, which this workspace forbids.
+[target."cfg(unix)".dependencies]
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-session"] }
+
+[target."cfg(windows)".dependencies]
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "job-object", "creation-flags"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

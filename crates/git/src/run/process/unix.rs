@@ -1,0 +1,27 @@
+//! Linux and macOS: git in a session of its own.
+//!
+//! A session has no terminal, so nothing git starts can ask for a password in the terminal the app was started from, or stop there. It is
+//! a process group too, so a signal reaches the hooks, `ssh` and whatever else runs for git.
+
+use std::{os::unix::fs::PermissionsExt as _, path::Path};
+
+use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
+use tokio::process::Command;
+
+/// The number POSIX gives it.
+const SIGTERM: i32 = 15;
+
+pub(crate) fn prepare(command: Command) -> CommandWrap {
+    let mut command = CommandWrap::from(command);
+    command.wrap(ProcessSession);
+    command
+}
+
+/// Asks git and all it started to end. Git removes its lock files then. Gives whether waiting for that makes sense.
+pub(crate) fn ask_to_end(child: &dyn ChildWrapper) -> bool {
+    child.signal(SIGTERM).is_ok()
+}
+
+pub(crate) fn is_program(file: &Path) -> bool {
+    file.metadata().is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+}
