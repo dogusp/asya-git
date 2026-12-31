@@ -133,9 +133,10 @@ Read at the services' own documentation on 2026-12-31:
 the registration, so that owner is an account and workspace that hold nothing. `state` and PKCE are sent to both Bitbuckets; their documentation
 names neither for the Cloud, Git Credential Manager does the same. An answer without our `state` is refused.
 
-**The loopback listener** is `http://127.0.0.1:28417/callback`, since Bitbucket takes only the registered address. An own server has a path of its own below it, made
-from its host: with one address for all, a hostile server could pass the browser on to gitlab.com and be handed the answer (mix-up, RFC 9700 §4.4). An `iss` that
-names another server is refused. The listener binds that address only, takes one
+**The loopback listener** is `http://127.0.0.1:28417/callback`, since Bitbucket takes only the registered address. An own server has an address of its own,
+`http://127.0.0.1:28417/server/<host[:port][/folder]>/callback`, which the form shows to its administrator: with one address for all, a hostile server could pass the
+browser on to gitlab.com and be handed the answer (mix-up, RFC 9700 §4.4). It does not lie below `/callback`, as Bitbucket takes every address below the registered one.
+An `iss` that names another server is refused (RFC 9207). One sign-in waits for the browser at a time. The listener binds that address only, takes one
 answer with the right `state`, answers with a static page and closes at success, on cancel or after 10 minutes. A taken port is told.
 
 **Own servers** know no application of ours. Their administrator registers one, and the user types the server's address and that application's **id**.
@@ -147,13 +148,15 @@ has to allow an `http` redirect to the user's own computer; the form says both.
 `write_repository`; Bitbucket, set at the registration: account read, repositories write and admin (creating one needs that), pull requests write,
 pipelines write; Data Center: repositories write, projects admin.
 
-**Signing out** deletes the tokens here, always. GitLab takes them back as well. GitHub's way for that needs a secret, and its other one is for tokens that leaked and
+**Signing out** deletes the tokens here, always. GitLab takes them back as well, also those of a sign-in
+that was stopped or failed, and those a new sign-in replaces. GitHub's way for that needs a secret, and its other one is for tokens that leaked and
 warns the user, so there, and at Bitbucket, the app offers the service's page where the permission is withdrawn.
 
 **Tokens** live in the system's credential store: Secret Service or the portal's secret on Linux, Credential Manager on Windows, Keychain on
 macOS. No store: the sign-in lasts until the app closes and the app says so; never a file. In memory they are a type that prints nothing and
 is wiped. A token's life is what `expires_in` says. Renewing happens once at a time for each account, since all three replace the refresh
-token at each use, and the new pair is stored before it is used.
+token at each use, and the new pair is stored before it is used. A pair the store did not take is tried again later, at the latest when the app
+closes, for which the app waits a few seconds.
 
 **Git asks us.** `git` starts `asya-for-git-helper` as credential helper and askpass. It talks to the app over a private socket (a named pipe
 on Windows) whose address and one-time key stand in the environment of that one `git` run. It gives a token only when protocol, host, port and the server's folder are
@@ -195,8 +198,9 @@ Each stands behind a trait in `crates/system` with one file for each system.
 | Trash | freedesktop trash; portal in Flatpak | Recycle Bin | Trash |
 | Notifications | portal, else the notification service | toast | User Notifications |
 | Opening | portals; desktop files | registry, `App Paths` | bundle ids |
-| One program | D-Bus name | named mutex and pipe | the system's own |
-| Flatpak | `git`, editors and terminals: inside or at the host is to be decided by trying, and written here | | |
+| One program | D-Bus name; without a session bus a locked file and a socket | locked file and a pipe with a key | locked file and a socket |
+| Folder for repositories | `~/Git` | `Git` in the user's folder | `~/Git`: not Documents, whose cloud copies can damage a `.git` |
+| Flatpak | editors and terminals are at the host, started through `flatpak-spawn --host`; that needs `--talk-name=org.freedesktop.Flatpak`. Where `git` runs is decided with the packages | | |
 
 ## 12. Tests
 

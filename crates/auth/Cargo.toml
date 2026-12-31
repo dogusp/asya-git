@@ -1,0 +1,53 @@
+[package]
+name = "asya-for-git-auth"
+description = "Sign-in of Asya for Git: in the system's browser only, for GitHub, GitLab and Bitbucket, and the tokens that come of it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+asya-for-git-model.workspace = true
+asya-for-git-system.workspace = true
+base64.workspace = true
+# `state` and the PKCE verifier come from the operating system's random numbers.
+getrandom = { workspace = true, features = ["std"] }
+http-body-util.workspace = true
+# `Retry-After` may be a date.
+httpdate.workspace = true
+# The listener for the browser's answer: a real HTTP/1.1 reader for whatever else on this computer talks to it.
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+# rustls with the system's certificates, as own servers often have one of their company's; the system's proxies.
+reqwest = { workspace = true, features = ["rustls", "http2", "system-proxy"] }
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "time", "macros", "rt"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+url.workspace = true
+
+[features]
+# Lets a test put a stand-in on this computer in the place of a service, over plain http. Off in every build of the app: there
+# everything goes over https.
+test-endpoints = []
+
+[dev-dependencies]
+# The crate itself with stand-ins allowed, for the tests in `tests/`.
+asya-for-git-auth = { path = ".", features = ["test-endpoints"] }
+proptest.workspace = true
+# A certificate nobody trusts, for the test of what the user is told then. MIT or Apache-2.0.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util"] }
+# The server that shows it; already in the tree through reqwest, with the same cryptography. MIT or Apache-2.0.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tracing-subscriber = { workspace = true, features = ["fmt", "tracing-log"] }
+wiremock.workspace = true
+
+[lints]
+workspace = true
