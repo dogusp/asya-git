@@ -1,7 +1,7 @@
 # Design
 
 How Asya for Git looks and behaves. The layout, flows and shortcuts are GitHub Desktop's, the look is Asya Mail's. The screens are drawn on the
-owner's design canvas; 1 to 18 were approved on 2026-12-31, the others follow the same language. `Theme.qml` holds every token of §2, and a
+owner's design canvas, 1 to 34; 1 to 18 were approved on 2026-12-31, the others follow the same language and are built without waiting. `Theme.qml` holds every token of §2, and a
 test compares the two: change both together.
 
 ## 1. Principles
@@ -161,6 +161,7 @@ Cancel. The wanted button carries the verb of the title. An error appears inside
 
 Drawn and approved: sign-in (9), clone (11), publish (12), switch with changes (13), conflicts (14), settings (15), new worktree (17), delete worktree (18).
 
+Drawn too: GitHub's code (19), create (20), trust (21), merge (24), preview (25), discard (29), hook (30), SSH server (31), push failed (32).
 The others, in the same form:
 
 | Dialog | What it holds |
