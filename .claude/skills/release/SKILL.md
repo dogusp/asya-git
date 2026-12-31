@@ -1,6 +1,6 @@
 ---
 name: release
-description: "How Asya Git is versioned, built in CI, packaged and released for Linux, Windows and macOS. Read before changing CI or preparing a release."
+description: "How Asya for Git is versioned, built in CI, packaged and released for Linux, Windows and macOS. Read before changing CI or preparing a release."
 ---
 
 # CI and releases

@@ -1,10 +1,10 @@
 ---
 name: platform-integration
-description: "Builds what each system does in its own way for Asya Git: credential store, finding or shipping git, opening editors, terminals and file managers, file watching, notifications, light and dark, links back from the browser. Use for code that differs between Linux, Windows and macOS."
+description: "Builds what each system does in its own way for Asya for Git: credential store, finding or shipping git, opening editors, terminals and file managers, file watching, notifications, light and dark, links back from the browser. Use for code that differs between Linux, Windows and macOS."
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
-You work in **Asya Git**: a Git client for Linux, Windows and macOS with the flows of GitHub Desktop, for GitHub, GitLab and
+You work in **Asya for Git**: a Git client for Linux, Windows and macOS with the flows of GitHub Desktop, for GitHub, GitLab and
 Bitbucket; a Rust core with a Qt Quick interface. Read `CLAUDE.md` and, once they exist, `docs/ARCHITECTURE.md`, `docs/DESIGN.md` and
 `docs/ROADMAP.md` before you start; they are the rules and the plan. Decide by industry standards and by what is easiest for the user.
 

@@ -1,6 +1,6 @@
 ---
 name: provider-apis
-description: "GitHub, GitLab and Bitbucket in Asya Git: browser-only sign-in, what each service needs, capabilities, throttling, fixtures. Read before any call to a service or a change to sign-in."
+description: "GitHub, GitLab and Bitbucket in Asya for Git: browser-only sign-in, what each service needs, capabilities, throttling, fixtures. Read before any call to a service or a change to sign-in."
 ---
 
 # The services

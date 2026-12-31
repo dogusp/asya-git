@@ -1,4 +1,4 @@
-# Asya Git
+# Asya for Git
 
 The owner's own Git client for **Linux, Windows and macOS**: Rust core, Qt Quick interface. Its layout, flows, menus and shortcuts are
 those of GitHub Desktop, its look is that of Asya Mail and Asya Drive, and it works with **GitHub, GitLab and Bitbucket** alike.
@@ -40,8 +40,9 @@ It stands on its own: no code is shared with the owner's other projects.
 ## How to work (the owner's standing rules, from Asya Mail and Asya Drive)
 
 - **Decide and continue** by industry standards and by what is easiest for the user, and write the reason down. What the owner decides:
-  the scope, the name, anything that needs their own hands (registering the app at a service, a payment), and **the look**: screens are
-  drawn first, and no interface code is written for a screen until the owner has approved its drawing. Words in the interface are not asked
+  the scope, the name, anything that needs their own hands (registering the app at a service, a payment). **The look**: screens are
+  drawn first, on the design canvas. The first eighteen are approved; the rest are drawn in the same language and built without waiting
+  (the owner, 2026-12-31), and what the owner doesn't like is changed afterwards. Words in the interface are not asked
   about; they follow the voice of `docs/DESIGN.md`.
 - **End to end.** A milestone goes through every layer (core, bridge, interface, tests, docs, CI) to production quality.
 - **Write first, build once.**
@@ -50,7 +51,7 @@ It stands on its own: no code is shared with the owner's other projects.
   2. Agents review every part by reading. The writer mends what is found.
   3. Everybody works in this checkout, each in an area of their own; two parts that need the same file come one after the other. Agents
      never stage, commit, push, stash, reset or check out, and start no agents of their own.
-  4. The build starts only on the owner's word. The main session builds once: `cargo fmt --all --check`, `cargo check`, `cargo clippy
+  4. The build starts when all code is written and reviewed, without asking (the owner, 2026-12-31). The main session builds once: `cargo fmt --all --check`, `cargo check`, `cargo clippy
      --workspace --all-targets -- -D warnings`, all tests, then the app itself. It mends what falls itself, never an agent, and then
      only what fell and what the mend touched runs again. Never two cargo runs in one target folder.
   5. "Not built" is said plainly until that build was green.
@@ -64,7 +65,8 @@ It stands on its own: no code is shared with the owner's other projects.
 - **No stress tests.** A test runs once, and when it passes the work goes on. One that falls now and then is understood and mended.
 - **`main` only.** No feature branches, no worktrees. The main session stages by path, never `git add -A`, and reads
   `git diff --cached` before every commit. No `git stash`, `reset --hard` or `clean` in the shared tree.
-- **Commits and pushes** need the owner's permission each time. No AI attribution trailers.
+- **Commit and push to `main` without asking**: the owner's standing approval for this repository (2026-12-31). Small commits; one of code
+  that was not built yet says so. No AI attribution trailers.
 - **A pull request starts no CI**: no workflow has the trigger `pull_request` or `pull_request_target`.
 - **Every release is installed and tried on Linux, Windows and macOS** before it goes out, and **never without the owner's word**: no tag,
   no GitHub release, no package published.
@@ -88,5 +90,11 @@ becomes a task. Nothing from the vault is copied into this repository.
   at GitLab) and CI state, with GitHub Enterprise and self-hosted GitLab. Bitbucket Data Center comes later.
 - **Sign-in in the browser only** (2026-12-31, the owner; see Hard rules). Open: whether Bitbucket lets a desktop app do that without a
   client secret. It is checked in its documentation before the architecture is written; a token field is not a way out.
-- **Name: Asya Git, provisional** (2026-12-31). The Git trademark policy (https://git-scm.com/about/trademark) allows "[Product Name] for
-  Git" without permission; "Asya Git" is not of that form. The name is settled with the owner before the first release.
+- **Name: Asya for Git** (2026-12-31, the owner; "Asya Git" for the first hours). "Asya for Git" wherever a person reads it, a form that the Git
+  trademark policy (https://git-scm.com/about/trademark) allows without permission; `asya-for-git` for packages, programs and the app id;
+  the repository and its folder stay `asya-git`. Never "Asya Git" or "AsyaGit" in the interface, packages or texts.
+- **Worktrees are in the first release** (2026-12-31, the owner). Their part of the toolbar, between repository and branch, is always shown by
+  default; a setting hides it.
+- **A native Git client** (2026-12-31, the owner): nothing that belongs to one service alone, such as Copilot, and no AI help. What all three
+  services have stays: sign-in, lists of repositories, publishing, pull requests, checks.
+- **Packages** (2026-12-31, the owner): Flatpak, AppImage, `.deb`, `.rpm`, Windows `.exe`, macOS `.dmg`; CI as in Asya Mail and Asya Drive.

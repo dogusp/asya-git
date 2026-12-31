@@ -1,6 +1,6 @@
 ---
 name: qml-controls
-description: "Asya Git's own Qt Quick controls and design tokens: Theme, light and dark, accessibility, keyboard, the diff view. Read before writing any QML."
+description: "Asya for Git's own Qt Quick controls and design tokens: Theme, light and dark, accessibility, keyboard, the diff view. Read before writing any QML."
 ---
 
 # Our controls and the Theme

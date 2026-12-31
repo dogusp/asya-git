@@ -1,6 +1,6 @@
 ---
 name: testing
-description: "How Asya Git is tested: unit, real repositories, recorded fixtures, property and fuzz tests, QML tests, live tests, the running app on three systems. Read before writing tests or claiming that anything works."
+description: "How Asya for Git is tested: unit, real repositories, recorded fixtures, property and fuzz tests, QML tests, live tests, the running app on three systems. Read before writing tests or claiming that anything works."
 ---
 
 # Testing
@@ -22,7 +22,7 @@ Nothing is done until it ran. Report real results, with the output when somethin
 The commands are added here with the code they run.
 
 ## Rules
-- Agents write tests and run none; the main session runs them in the one build, on the owner's word (`CLAUDE.md`).
+- Agents write tests and run none; the main session runs them in the one build, when everything is written (`CLAUDE.md`).
 - Complete: every branch, every error path; empty, huge, malformed, offline, cut off in the middle, disk full, cancelled.
 - A test never touches the user's own repositories, Git configuration, SSH keys, credential store or accounts.
 - Live tests create what they need under a test account, check it at the service and clean up. Without a test account, the part is **not

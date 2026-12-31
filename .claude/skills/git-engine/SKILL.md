@@ -1,6 +1,6 @@
 ---
 name: git-engine
-description: "How Asya Git runs the git program without losing work: commands, output formats, environment, partial staging, undo, locks, tests. Read before writing anything that reads or changes a repository."
+description: "How Asya for Git runs the git program without losing work: commands, output formats, environment, partial staging, undo, locks, tests. Read before writing anything that reads or changes a repository."
 ---
 
 # The Git engine

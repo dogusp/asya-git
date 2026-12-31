@@ -1,6 +1,6 @@
 ---
 name: cxx-qt-bridge
-description: "How Asya Git connects its Rust core to Qt Quick with cxx-qt: QObjects, view modules, list models, threads, the build. Read before touching app/src or adding anything QML calls."
+description: "How Asya for Git connects its Rust core to Qt Quick with cxx-qt: QObjects, view modules, list models, threads, the build. Read before touching app/src or adding anything QML calls."
 ---
 
 # The cxx-qt bridge
