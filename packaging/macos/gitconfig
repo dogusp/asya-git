@@ -1,0 +1,14 @@
+
+# From here on: Asya for Git (packaging/macos/gitconfig).
+[filter "lfs"]
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	process = git-lfs filter-process
+	required = true
+# The settings of the Git that the user has in the terminal: Apple's, which keeps sign-ins in the keychain, or that of Homebrew. One that is
+# not there is passed over. The user's own settings come after all of them.
+[include]
+	path = /Library/Developer/CommandLineTools/usr/share/git-core/gitconfig
+	path = /Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig
+	path = /usr/local/etc/gitconfig
+	path = /opt/homebrew/etc/gitconfig

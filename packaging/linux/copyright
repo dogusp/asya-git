@@ -1,0 +1,34 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Asya for Git
+Upstream-Contact: https://github.com/dogusp/asya-git/issues
+Source: https://github.com/dogusp/asya-git
+Comment:
+ The licence texts of everything in this package are in /opt/asya-for-git/licences,
+ those of the Rust libraries inside the programs in rust-libraries.txt there. Where
+ the source of Qt and of the other libraries is: SOURCES.txt there.
+
+Files: *
+Copyright: 2026 dogusp and the Asya for Git contributors
+License: GPL-3+
+
+Files: opt/asya-for-git/lib/* opt/asya-for-git/plugins/* opt/asya-for-git/qml/*
+Copyright: 2016-2026 The Qt Company Ltd. and others
+License: LGPL-3
+ Qt, unchanged as the Qt Company builds it. Its parts have licences of their own,
+ listed with their authors in /opt/asya-for-git/licences/qt. The libraries that are
+ not Qt's are listed in /opt/asya-for-git/licences/libraries.txt.
+ .
+ The whole text of version 3 is in /usr/share/common-licenses/LGPL-3.
+
+Files: opt/asya-for-git/lib/libicu*
+Copyright: 1995-2023 Unicode, Inc., International Business Machines Corporation and others
+License: ICU
+ The whole text is in /opt/asya-for-git/licences/ICU.txt.
+
+License: GPL-3+
+ Asya for Git is free software: you can redistribute it and/or modify it under the
+ terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+ .
+ The whole text of version 3 is in /usr/share/common-licenses/GPL-3.

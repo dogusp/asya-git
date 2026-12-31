@@ -1,0 +1,181 @@
+# Every push to main, on Linux, Windows and macOS, and by hand. Never for a pull request: nobody else's code runs before the owner has read it.
+#
+# Every action is pinned to a commit and every image to its content; the comment beside each says which release that is. They are updated by hand,
+# after reading what is new. No job has a secret or may write anything.
+
+name: CI
+
+# Until the first build of the whole code it starts by hand only (CLAUDE.md, "Write first, build once"). With that build it gets back
+# `push: branches: [main]`.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push ends the run of the one before.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  look:
+    name: Format, licences, advisories, scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml says which.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: Fetch the tools
+        env:
+          DENY: "0.22.3"
+          DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+          ACTIONLINT: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          fetch() {
+            curl --proto '=https' --tlsv1.2 --retry 5 -fsSL -o "$RUNNER_TEMP/$1" "$2"
+            echo "$3  $RUNNER_TEMP/$1" | sha256sum --check
+          }
+          fetch deny.tar.gz "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY/cargo-deny-$DENY-x86_64-unknown-linux-musl.tar.gz" "$DENY_SHA256"
+          fetch actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT/actionlint_${ACTIONLINT}_linux_amd64.tar.gz" "$ACTIONLINT_SHA256"
+          mkdir "$RUNNER_TEMP/tools"
+          tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP/tools" --strip-components=1
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/tools" actionlint
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+
+      - name: cargo deny
+        run: cargo deny --locked check
+
+      # With shellcheck, which the runner has, over the commands in the workflows too.
+      - name: The workflows and scripts are right
+        run: |
+          actionlint
+          shellcheck --external-sources packaging/*.sh packaging/linux/*.sh packaging/tests/*.sh packaging/macos/git-credential-osxkeychain
+
+      - name: Tests of the packaging and of the hooks
+        run: |
+          python3 -I -m unittest discover -s packaging/tests
+          python3 -I -m unittest discover -s .claude/hooks -p 'test_*.py'
+
+      - name: What the desktop reads is right
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends desktop-file-utils appstream
+          desktop-file-validate packaging/share/*.desktop
+          appstreamcli validate --no-net packaging/share/*.metainfo.xml
+
+  linux:
+    name: Linux (Fedora 45, Qt 6.12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # Fedora has the Qt that the packages carry, and its private headers; Ubuntu's is older. --init: ended processes are collected, as on any system.
+    container:
+      image: registry.fedoraproject.org/fedora:45@sha256:dc4565da9a995282fb0de7fbb78f1d7b6d1c7c50289019a3e4a1a7dc6c8145a0 # 2026-12-15
+      options: --init
+    # Not as root, for whom no file is closed and no folder is read-only. 1001 is the runner's own user, whose files the steps write to.
+    defaults:
+      run:
+        shell: setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci bash --noprofile --norc -eo pipefail {0}
+    env:
+      CARGO_HOME: /home/ci/.cargo
+      RUSTUP_HOME: /home/ci/.rustup
+      LANG: C.UTF-8
+    steps:
+      # dbus-daemon and gnome-keyring: the tests of crates/system start their own. openssh: signed commits in the tests of crates/git.
+      - name: Install what the build and the tests need
+        shell: bash
+        run: |
+          dnf -y --setopt=install_weak_deps=False install \
+            qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel qt6-qtsvg wayland-devel libxcb-devel gcc-c++ \
+            dbus-daemon gnome-keyring git git-lfs openssh-clients gnupg2 tar zstd procps-ng util-linux shadow-utils rustup
+          useradd --create-home --uid 1001 ci
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Hand the checkout to the user of the tests
+        shell: bash
+        run: chown -R ci:ci "$GITHUB_WORKSPACE"
+
+      - name: Install Rust
+        run: |
+          rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          "$CARGO_HOME/bin/rustup" toolchain install
+          qmake6 -query QT_VERSION
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The cache comes back as root's.
+      - name: Hand the cache over too
+        shell: bash
+        run: chown -R ci:ci "$GITHUB_WORKSPACE" /home/ci
+
+      # First: the test `qml` of the app reads the QML module that the build exports.
+      - name: cargo build
+        run: cargo build --workspace --locked
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # With the QML tests, each file in a process of its own without a screen, and qmllint (app/tests/qml.rs).
+      - name: cargo test
+        run: cargo test --workspace --locked --no-fail-fast
+
+  others:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            system: windows-2025
+          - name: macOS
+            system: macos-15
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The assembler code of the TLS library comes ready made for Windows; without this NASM is needed.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+      # That of Qt's own build. The package has it too.
+      MACOSX_DEPLOYMENT_TARGET: "14.4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Install Qt
+        run: packaging/qt.sh "$RUNNER_TEMP/qt"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo build
+        run: cargo build --workspace --locked
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace --locked --no-fail-fast

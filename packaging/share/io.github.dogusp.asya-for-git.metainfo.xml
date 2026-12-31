@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What software centres show of Asya for Git (AppStream). A release adds its entry on top; packaging/tests/test_files.py holds it against
+     Cargo.toml and CHANGELOG.md. -->
+<component type="desktop-application">
+  <id>io.github.dogusp.asya-for-git</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <!-- Our own licence, and that of the Ubuntu Sans fonts inside of the program. -->
+  <project_license>GPL-3.0-or-later AND Ubuntu-font-1.0</project_license>
+
+  <name>Asya for Git</name>
+  <summary>Desktop client for Git repositories</summary>
+  <developer id="io.github.dogusp">
+    <name>dogusp</name>
+  </developer>
+
+  <description>
+    <p>
+      See what you changed, choose what goes into a commit, down to single lines, and find your way through branches,
+      history, pull requests and conflicts.
+    </p>
+    <p>
+      It works with GitHub, GitLab and Bitbucket, on their own servers too, and with every other Git remote. You sign in
+      in your browser; the app never asks for a token.
+    </p>
+    <p>
+      It uses the Git of your computer, so hooks, signing and your settings work as in the terminal. It is free and open
+      source, with no telemetry, no ads and no server of ours.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.dogusp.asya-for-git.desktop</launchable>
+  <provides>
+    <binary>asya-for-git</binary>
+    <mediatype>x-scheme-handler/asya-for-git</mediatype>
+  </provides>
+
+  <url type="homepage">https://github.com/dogusp/asya-git</url>
+  <url type="bugtracker">https://github.com/dogusp/asya-git/issues</url>
+  <url type="vcs-browser">https://github.com/dogusp/asya-git</url>
+
+  <categories>
+    <category>Development</category>
+    <category>RevisionControl</category>
+  </categories>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <releases>
+    <release version="1.0.0" type="stable" date="2026-12-31">
+      <description>
+        <p>The first release.</p>
+      </description>
+    </release>
+  </releases>
+
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-info">mild</content_attribute>
+  </content_rating>
+</component>

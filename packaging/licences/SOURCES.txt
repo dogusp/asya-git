@@ -1,0 +1,31 @@
+The source of Asya for Git and of what comes with it
+====================================================
+
+Asya for Git is free software under the GNU General Public License, version 3 or later (asya-for-git.txt). You may use, study, change and
+share it. Its source, with everything needed to build this package (the folder "packaging"):
+
+    https://github.com/dogusp/asya-git
+
+The page of the release this package is from has the source of that very version. Beside the packages it has the source of what they carry:
+
+    https://github.com/dogusp/asya-git/releases
+
+- Qt, in every package but the Flatpak: qtbase, qtdeclarative and qtsvg (...-everywhere-src-<version>.tar.xz). It is used under the GNU Lesser
+  General Public License, version 3 (qt/LGPL-3.0-only.txt), as shared libraries with nothing changed but, on macOS, the places where they look
+  for each other. You can put your own build of the same version in their place, and Asya for Git will use it. On a Mac, sign it again afterwards:
+  codesign --force --deep --options runtime --preserve-metadata=entitlements --sign - "/Applications/Asya for Git.app"
+
+- Git, in the packages for Windows and macOS only: git-sources-<version>.tar. Git is free software under the GNU General Public License,
+  version 2. The archive has the source of Git, of Git LFS (MIT License), the scripts they were built with, and, for Windows, the source of every
+  part of MinGit under the GNU GPL or LGPL. You can use another Git instead: choose it in the settings.
+
+- The program at the start of the AppImage (type2-runtime, MIT License) and what is linked into it: appimage-*.tar.gz and appimage-*.tar.xz. One
+  of these is libfuse, under the GNU Lesser General Public License, version 2.1 (runtime/libfuse.txt). You may change it, build the program
+  again and pack the AppImage with it: unpack it with --appimage-extract, then use appimagetool --runtime-file. You may also take the program
+  apart to find errors in your changes.
+
+- The libraries from Rocky Linux in the packages for Linux, named in libraries.txt: https://download.rockylinux.org has their source.
+
+The Rust libraries in the programs are in rust-libraries.txt. The packages have a folder or a file for each of the others.
+
+Git is a registered trademark of Software Freedom Conservancy, Inc. Asya for Git is not affiliated with the Git project.

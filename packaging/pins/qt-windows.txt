@@ -1,0 +1,6 @@
+# Qt for Windows, Qt's own build. See qt-linux.txt.
+#
+# <SHA-256> <address> <file>
+7e96dac9569f350c4e328be9f4a53ed18175ebfeec3e997cdd16832582ceb71e https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64/6.12.1-0-202611180427qtbase-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z qtbase.7z
+00e0c3b59893fdb19379a50d695a795ba0264c5038c99b6f291f5b42752ebbe1 https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64/6.12.1-0-202611180427qtdeclarative-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z qtdeclarative.7z
+a45551f4e5876ad1b2cd8d969967f78f5040f3c31cf9991892a3da130b8ee739 https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64/6.12.1-0-202611180427qtsvg-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z qtsvg.7z

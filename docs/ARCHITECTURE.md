@@ -247,6 +247,16 @@ Each stands behind a trait in `crates/system` with one file for each system.
 | Flatpak | editors and terminals are at the host, started through `flatpak-spawn --host`; that needs `--talk-name=org.freedesktop.Flatpak`. Where `git` runs is decided with the packages | | |
 | Started programs | editors and own commands start in the user's home, never in the repository, whose files Windows would find before those of `PATH`; only terminals start in it. The app itself goes to the user's home once it has read its arguments | | |
 
+**Packages** (2026-12-31; Linux written, the others decided and not written yet):
+
+- **Linux:** one folder is built once on Rocky 9 (glibc 2.34) with Qt's own 6.12.1 and wrapped as `.deb`, `.rpm` and AppImage. The app uses private headers of Qt, which tie it to
+  one minor version: a package on the system's Qt would hold up the distribution's updates. The path to our libraries stands in the program and in no variable, so `git`, hooks
+  and editors never see them. Git is the computer's own, 2.39 or newer.
+- **Windows and macOS** bring Git along: MinGit with Git LFS, and dugite-native. Their security releases have to be followed by hand.
+- **Flatpak:** `git` and the helper run at the host through `flatpak-spawn --host`, since only there the user's hooks, signing, SSH agent and settings work. So the sandbox is no
+  real barrier for this app, and its page says so.
+- Every download is pinned with its SHA-256 in `packaging/pins/`. What the GPL asks for, the sources of what we ship, stands on the release page.
+
 ## 12. Tests
 
 The layers are in the `testing` skill. Three things have tests that try to break them and must stay: work is never lost (each writing operation

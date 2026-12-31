@@ -1,0 +1,36 @@
+# The machine that builds what the .deb, the .rpm and the AppImage have in common, and that makes the .rpm (packaging/build-linux.sh).
+# Compatible with RHEL 9, on which Qt's own build for Linux is made: what is built here runs with glibc 2.34 and newer (Debian 12 and everything
+# after it). By its content, so that the libraries it gives are those that were looked at.
+FROM docker.io/rockylinux/rockylinux@sha256:7b2eba7b6bf1c5c93f343c5f03a582e4e32ffd7c19187010c6aa2a848bce295a
+
+# An image leaves the licence texts of its packages out (tsflags); those of the libraries that are carried are needed.
+RUN sed -i '/^tsflags/d' /etc/dnf/dnf.conf \
+ && dnf -y --setopt=install_weak_deps=False install dnf-plugins-core \
+ && dnf config-manager --set-enabled crb \
+ && dnf -y --setopt=install_weak_deps=False install \
+      gcc-toolset-14-gcc-c++ lld make python3.12 git-core bsdtar binutils file findutils rpm-build \
+      wayland-devel libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel mesa-libGL-devel mesa-libEGL-devel vulkan-headers \
+      libwayland-client libwayland-cursor libwayland-egl fontconfig freetype dbus-libs glib2 krb5-libs libbrotli zlib \
+      xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm \
+ && dnf clean all
+
+ARG RUSTUP=1.29.4
+ARG RUSTUP_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+# A numbered one, which stands above rust-toolchain.toml.
+ARG RUST=1.100.1
+ENV LANG=C.UTF-8 RUSTUP_HOME=/opt/rustup RUSTUP_TOOLCHAIN=${RUST} PATH=/opt/rustup/bin:/usr/local/bin:/usr/bin:/usr/sbin
+RUN curl --proto '=https' --tlsv1.2 -fsSLo /tmp/rustup-init \
+      "https://static.rust-lang.org/rustup/archive/${RUSTUP}/x86_64-unknown-linux-gnu/rustup-init" \
+ && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum --check \
+ && chmod +x /tmp/rustup-init \
+ && CARGO_HOME=/opt/rustup /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST}" \
+ && rm /tmp/rustup-init
+
+COPY fetch.sh /opt/pack/
+COPY pins /opt/pack/pins
+RUN /opt/pack/fetch.sh /opt/fetched qt-linux qt-sources \
+ && mkdir /opt/qt \
+ && for archive in /opt/fetched/*.7z; do bsdtar -xf "$archive" -C /opt/qt && rm "$archive" || exit 1; done \
+ && mv /opt/qt/libicu* /opt/qt/lib/ \
+ && chmod -R a+rX /opt/qt /opt/fetched \
+ && /opt/qt/bin/qmake -query

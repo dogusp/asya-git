@@ -1,0 +1,49 @@
+# <system|carry> <library> [<Debian package that has it>]
+# Every library that is not Qt's and that the programs, Qt's parts or the carried ones are linked to. lay_out.py stops at one that is not here and
+# at one here that nothing needs. `|` is for Debian 12, which has the names from before the change to 64-bit time.
+#
+# system: every desktop has it, and its graphics driver or another library of it uses it too: an older one of ours, loaded first, would break that.
+# carry:  not on every computer, and shared with nothing of the system: taken from Rocky Linux.
+system ld-linux-x86-64.so.2 libc6 (>= 2.34)
+system libc.so.6 libc6 (>= 2.34)
+system libdl.so.2 libc6 (>= 2.34)
+system libm.so.6 libc6 (>= 2.34)
+system libpthread.so.0 libc6 (>= 2.34)
+system libresolv.so.2 libc6 (>= 2.34)
+system libgcc_s.so.1 libgcc-s1
+system libstdc++.so.6 libstdc++6 (>= 11)
+system libEGL.so.1 libegl1
+system libGL.so.1 libgl1
+system libX11.so.6 libx11-6
+system libX11-xcb.so.1 libx11-xcb1
+system libxcb.so.1 libxcb1
+system libxcb-glx.so.0 libxcb-glx0
+system libxcb-randr.so.0 libxcb-randr0
+system libxcb-shm.so.0 libxcb-shm0
+system libxcb-sync.so.1 libxcb-sync1
+system libxcb-xfixes.so.0 libxcb-xfixes0
+system libwayland-client.so.0 libwayland-client0
+system libdbus-1.so.3 libdbus-1-3
+system libfontconfig.so.1 libfontconfig1
+system libfreetype.so.6 libfreetype6
+system libglib-2.0.so.0 libglib2.0-0t64 | libglib2.0-0
+system libgthread-2.0.so.0 libglib2.0-0t64 | libglib2.0-0
+system libgssapi_krb5.so.2 libgssapi-krb5-2
+system libbrotlicommon.so.1 libbrotli1
+system libbrotlidec.so.1 libbrotli1
+system libz.so.1 zlib1g
+system libzstd.so.1 libzstd1
+carry libwayland-cursor.so.0
+carry libwayland-egl.so.1
+carry libxcb-cursor.so.0
+carry libxcb-icccm.so.4
+carry libxcb-image.so.0
+carry libxcb-keysyms.so.1
+carry libxcb-render.so.0
+carry libxcb-render-util.so.0
+carry libxcb-shape.so.0
+carry libxcb-util.so.1
+carry libxcb-xkb.so.1
+# These two share their insides, so they come together.
+carry libxkbcommon.so.0
+carry libxkbcommon-x11.so.0

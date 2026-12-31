@@ -1,0 +1,6 @@
+# What packs an AppImage, and the small program at its start, which mounts the rest and needs no library of the computer. A new version of the
+# second: look again at what is linked into it, for appimage-sources.txt and licences/linux/runtime.
+#
+# <SHA-256> <address> <file>
+ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage appimagetool
+2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 appimage-runtime

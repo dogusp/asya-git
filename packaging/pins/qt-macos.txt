@@ -1,0 +1,6 @@
+# Qt for macOS, for both kinds of Mac, Qt's own build. See qt-linux.txt.
+#
+# <SHA-256> <address> <file>
+e62976c77ce878b1aa04eac204a5e77eafe08cba7aae7fbf545f00b7df12978c https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qtbase-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z qtbase.7z
+08f53c1a370e2f86f9bc5f7c6b4987b385069f1573fc20555208b54040415106 https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qtdeclarative-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z qtdeclarative.7z
+ea786535052c13deea2a54124572df363a5c29d4de0908995f13ce2130df3860 https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qtsvg-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z qtsvg.7z

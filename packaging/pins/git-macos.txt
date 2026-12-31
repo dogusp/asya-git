@@ -1,0 +1,10 @@
+# The Git that comes with the package for macOS: dugite-native, the build of Git and Git LFS that GitHub Desktop ships, for each kind of Mac.
+# The Git project publishes no program for macOS. Its Git is the unchanged v2.56.1 (the submodule of the tag); packaging/git.sh takes out Git Credential
+# Manager, which Asya for Git doesn't use. See git-windows.txt.
+#
+# <SHA-256> <address> <file>
+50d3cc0c2370304a137f52083912607b458fd05b2e1fed323379a8d264b5582a https://github.com/desktop/dugite-native/releases/download/v2.56.1-1/dugite-native-v2.56.1-43cd244-macOS-arm64.tar.gz arm64.tar.gz
+4522e2bdcc52c8f205f5fe561d337a24fa0a16d190ac47eb85fcc09a5fdb9da4 https://github.com/desktop/dugite-native/releases/download/v2.56.1-1/dugite-native-v2.56.1-43cd244-macOS-x64.tar.gz x86_64.tar.gz
+f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz git-2.56.1.tar.xz
+1939307bef808580f7c8954ede7072889d7e76721f5d6fdc4ab110bf907330ab https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-v3.8.1.tar.gz git-lfs-3.8.1.tar.gz
+8c25df445c8cb818846d851cceef653333c90eb638f7f2ac4d5ba2db70cd1830 https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-vendor-v3.8.1.tar.gz git-lfs-vendor-3.8.1.tar.gz

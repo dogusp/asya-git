@@ -1,0 +1,10 @@
+# The machine that wraps the finished folder into the .deb and the AppImage (packaging/build-linux.sh). Debian 13, by its content.
+FROM docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      dpkg-dev lintian binutils file squashfs-tools zsync desktop-file-utils appstream ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY fetch.sh /opt/pack/
+COPY pins /opt/pack/pins
+RUN /opt/pack/fetch.sh /opt/fetched appimage-tools && chmod 755 /opt/fetched/*
+ENV LANG=C.UTF-8 APPIMAGE_EXTRACT_AND_RUN=1
