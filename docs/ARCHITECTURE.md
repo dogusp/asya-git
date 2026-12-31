@@ -1,0 +1,196 @@
+# Architecture
+
+The plan the code follows. When the code and this file disagree, one of them is wrong: mend it in the same change. "To verify" marks what
+was not yet read at its source or tried; whoever builds that part verifies it, and replaces the mark with the finding and its address.
+
+## 1. Goals that shape every decision
+
+1. **The user's work is never lost** (§5). This wins over every other goal.
+2. **A native client for Linux, Windows and macOS**, the same product everywhere, all three in 1.0.0.
+3. **Fast.** Targets, measured before the release: the window with the last repository within 1 second; a status of 100 000 files stays usable;
+   100 000 commits and a diff of 50 000 lines scroll at the display's rate; no work at all while nothing changes.
+4. **Safe with strangers' repositories** (§6).
+5. **Works without any account.** Services add to it; nothing local waits for the network.
+
+## 2. Languages and the boundary
+
+| Layer | Language | Owns |
+| --- | --- | --- |
+| Core | Rust, edition 2024, stable | every rule and every piece of state |
+| Bridge | Rust with `cxx-qt` | Qt objects and list models that show the core to QML |
+| Interface | QML (Qt Quick) | drawing and input |
+| Shims | C++ | only what Qt offers no other way to reach: window frame, system menu bar |
+
+QML decides nothing. The core knows nothing of pixels.
+
+## 3. The workspace
+
+Package names are `asya-for-git-<crate>`; the program is `asya-for-git`.
+
+| Path | Owns | May use |
+| --- | --- | --- |
+| `crates/model` | plain types, no I/O: repository, branch, commit, change, diff, stash, worktree, remote address, operation, pull request, check, account id, errors | nothing of ours |
+| `crates/diff` | pure functions: reading patches, changed words, building the patch of chosen lines, hidden characters, language colours | model |
+| `crates/git` | the engine: finding and running `git`, reading its output, every operation on a repository | model, diff |
+| `crates/auth` | the browser flows, renewing, who is signed in where | model, system |
+| `crates/services` | one interface and its clients: GitHub, GitLab, Bitbucket Cloud, Bitbucket Data Center | model, auth |
+| `crates/system` | what each system does its own way: credential store, trash, opening links, editors, terminals, file managers, notifications, light and dark, folders, one running program | model |
+| `crates/watch` | watching a working tree and its Git folder, as calm "something changed" events | model |
+| `crates/store` | settings and state on disk (§9) | model |
+| `crates/helper` | the small program `asya-for-git-helper` that `git` and `ssh` ask for a sign-in or an answer (§7) | model |
+| `crates/core` | the facade: commands in, events out; the only crate the app uses | all of them |
+| `app` | window, bridge, QML, fonts, icons | core, model |
+
+`crates/` builds and tests without Qt. Only `core` joins `git` and `services`; those two never know each other. A crate reaches another
+only through its public types, and no crate offers a "raw" way around its rules.
+
+## 4. Threads, commands and events
+
+- Qt's main thread draws. Tokio runs everything else on its own threads.
+- The interface sends a **command**; the core answers with **events**. Both are enums in `core`, each carrying the id of the repository and,
+  for an answer, the number of the question. An answer for something no longer shown is dropped.
+- Each open repository has one **worker** that runs its writing operations one after the other. Reads run beside it, and a read that began
+  before a write ended is thrown away and asked again.
+- Status, history, diffs, services and watching never wait for each other.
+- Long lists are windows onto the core: the model asks for the rows near the viewport.
+- Leaving a repository cancels its reads, never a write.
+
+## 5. The Git engine
+
+**The program.** `git` 2.39 or newer (`merge-tree --write-tree` needs 2.38; Debian 12 has 2.39). Order: the user's choice in the settings,
+the one shipped with the app on Windows and macOS, `PATH`. An older one is told plainly, with what to do. What each system and package has:
+to verify by `release-engineer`.
+
+**One way to run it.** `git::run` is the only place that starts `git`: an argument list, never a shell; a fixed environment
+(`GIT_TERMINAL_PROMPT=0`, `LC_ALL=C` for output that is read, no pager, no colour, our helper as `GIT_ASKPASS` and `SSH_ASKPASS`), the user's
+own environment otherwise. Values from outside have types of their own (`RefName`, `Revision`, `RepoPath`, `RemoteName`) that can only be made
+by checking them, so an unchecked string can't become an argument. `--` before paths, `--end-of-options` where the command takes it.
+Background reads carry `--no-optional-locks`.
+
+**Paths are bytes.** `RepoPath` holds what Git said; what is shown is made from it, never the other way round.
+
+**Reading.** Only formats made for programs, `-z` wherever it exists: `status --porcelain=v2`, `for-each-ref`, `log --format`, `diff --raw` and
+`--patch`, `cat-file --batch`, `worktree list --porcelain`. Diffs with `--no-ext-diff --no-textconv`.
+
+**Cancelling.** First the polite signal, so that `git` removes its lock files, then after a pause the hard one; the end is always awaited.
+On Windows the process and its children stand in one job object. A lock that is left is told, with its age, and removed only on the user's word.
+
+**Writing: before, during, after.** Every writing operation is one type with the same course:
+
+1. *Look*: what it could overwrite, from a fresh status, not from what the window shows.
+2. *Keep*: what would be lost is put where it can be taken back: files to the trash, commits by a ref `refs/asya-for-git/undo/<number>`, so
+   that `gc` can't take them. The last 20 are kept for each repository.
+3. *Do*, with progress.
+4. *Read again*: the result is what the repository says, not what we expected.
+
+| Operation | How work is kept |
+| --- | --- |
+| Commit chosen lines | the user's index is saved as a tree first; the commit is made from an index of its own (`GIT_INDEX_FILE`); a failing hook leaves everything as it was |
+| Discard | files to the trash first; no trash: asked again, never passed over. Lines and hunks: the whole file goes to the trash as a copy |
+| Switch branch | open changes come along or are stashed, as the user chose; Git's own refusal is never overridden |
+| Undo a commit | `reset --soft` to its parent; the first commit by deleting the branch's ref |
+| Amend, squash, reorder, rebase | the old tip gets an undo ref; undo needs an unchanged branch and a clean tree, else it says so |
+| Merge, cherry-pick, revert | look ahead with `merge-tree`; a conflict is a state that is shown, continued or aborted |
+| Force push | `--force-with-lease=<ref>:<commit we saw>`, only after a question |
+| Stash | ours carry the branch in their message; one for each branch; those made elsewhere are never touched. Replacing one keeps the old by an undo ref |
+| Delete a worktree | says how many files are uncommitted, then the folder goes to the trash and `worktree prune` tidies |
+| Clone | into a new folder beside the wanted one, renamed when whole; cut off: only the folder we made is removed |
+
+**A running operation** (merge, rebase, cherry-pick, revert, bisect) is read from the repository at every refresh, so one that began in a terminal
+or before a restart is taken up. Bisect is shown, not driven.
+
+**Errors.** Each has a kind for the interface (rejected, sign-in needed, conflict, hook failed, disk full, locked, offline…), a sentence, a way
+out and Git's full text behind "Details". An unknown failure shows the text; it is never guessed at.
+
+## 6. Strangers' repositories
+
+- A repository's own configuration can name programs (`core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, filters, `diff.*.command`,
+  credential helpers, `gpg.program`…). A clone brings none; a copied or unpacked folder may. Before the first `status` of an added folder its local
+  configuration is read (`git config --local --list -z`, which runs nothing) and its hooks are listed. If anything there would run a program, the
+  user is asked with the list before anything else happens. The answer is kept with a hash of that list and asked again when it changes.
+- Git's owner check (`safe.directory`) stays on; the app explains it and adds one folder only on the user's word. Bare repositories inside
+  a working tree are not entered (`safe.bareRepository=explicit`).
+- Protocols: `https`, `ssh`, `http` after a warning, and local paths the user chose. `ext::` and the like are refused, for submodules too.
+- Text from a repository is shown as plain text. Bidirectional and invisible characters are made visible in diffs, names and messages.
+- Links in messages open only as `https`, after the address was taken apart; other schemes are not links.
+- Pictures are decoded with limits on bytes and pixels; SVG is shown as text.
+- "Open" never runs a file of a repository without asking: programs and scripts are shown in the file manager instead.
+
+## 7. Sign-in and tokens
+
+Only in the system's browser. No field for a token, password or key exists; a test looks for one.
+
+| Service | Flow | Secret in the app | Source, read 2026-12-31 |
+| --- | --- | --- | --- |
+| GitHub, Enterprise Server | device flow: the browser opens, the user confirms the short code the app shows and has copied | none; the web flow would need one | docs.github.com, Authorizing OAuth apps |
+| GitLab, own servers | authorization code with PKCE (S256), loopback redirect | none | docs.gitlab.com/api/oauth2 |
+| Bitbucket Cloud | authorization code, loopback redirect | yes: every token request in the documentation carries `client_id:secret` | developer.atlassian.com/cloud/bitbucket/oauth-2 |
+| Bitbucket Data Center | to verify | to verify | |
+
+**Bitbucket's secret is public** and protects nothing, so nothing relies on it. Its client credentials grant gives a token for the *owner* of
+the registration, so that owner is an account and workspace that hold nothing. `state` is random and compared; PKCE is added if Bitbucket
+bears it (to verify).
+
+**The loopback listener** binds `127.0.0.1` only, takes one answer with the right `state`, answers with a static page and closes at success, on
+cancel or after 10 minutes. The port: any free one where the service allows it (GitHub says so; GitLab to verify), else the registered one.
+
+**Own servers** know no application of ours. Their administrator registers one, and the user types the server's address and that
+application's **id**, which is public. Whether Data Center needs more than an id: to verify, and then the owner decides.
+
+**Scopes**, the smallest that work, each to verify by a call that fails without it: GitHub `repo`, `workflow` (pushing workflow files), `read:org`,
+`user:email`, `offline_access`; GitLab `api`, `write_repository`, `read_user`; Bitbucket `account`, `repository:write`, `pullrequest:write`, `pipeline`, and
+what creating a repository needs.
+
+**Tokens** live in the system's credential store: Secret Service or the portal's secret on Linux, Credential Manager on Windows, Keychain on
+macOS. No store: the sign-in lasts until the app closes and the app says so; never a file. In memory they are a type that prints nothing and
+is wiped. A token's life is what `expires_in` says. Renewing happens once at a time for each account, since all three replace the refresh
+token at each use, and the new pair is stored before it is used.
+
+**Git asks us.** `git` starts `asya-for-git-helper` as credential helper and askpass. It talks to the app over a private socket (a named pipe
+on Windows) whose address and one-time key stand in the environment of that one `git` run. It gives a token only when protocol, host and port are
+those of the account chosen for the repository; for any other host the user's own helpers are asked, as in the terminal. A redirect to
+another host gets nothing. SSH: the user's keys and agent; an unknown host or a passphrase is asked in our window, with the fingerprint, and
+a **changed** host key is refused.
+
+## 8. The services
+
+`services::Service` is the one interface: who am I, repositories and owners, create, fork, branches' rules, pull requests, checks, comments and
+reviews, issues, people. What a service lacks is a **capability** the interface hides or explains; the core never asks for a service's
+name. Words differ (`merge request` at GitLab) and come with the service.
+
+- `reqwest` with `rustls`; HTTPS only; the system's certificates, for own servers; no redirect to another host with a token.
+- Paging to the end or a stated limit; `ETag` where there is one; `Retry-After` and limit headers obeyed; back-off with jitter; at most 4 calls at a time
+  for each host.
+- Polling, as there is no server of ours: the open repository only, every 5 minutes while the window is seen, 15 otherwise, not offline.
+- Remote addresses are taken apart in one place, `model::RemoteAddress`: HTTPS, SSH and `scp` forms, ports, GitLab's nested groups, Data
+  Center's `/scm/`.
+
+## 9. On disk
+
+`settings.json` and `state.json` in the system's folders for each, with a version number. Written whole to a new file, synced, then renamed over the
+old one, whose last good copy stays as `.bak`. A damaged file is kept under another name, told, and the copy is used. A file of a newer
+version is not written over. Unknown fields survive. Nothing of a repository's content and no token is ever in them or in the log.
+
+## 10. What the app reaches on its own
+
+Remotes of the user's repositories (background fetch, can be switched off), the services signed in to, avatars from those services only, and the
+release page of this project at GitHub for "new version", which can be switched off. Nothing else, and a test keeps the list.
+
+## 11. Differences between the systems
+
+Each stands behind a trait in `crates/system` with one file for each system.
+
+| | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Menus | in the window | in the window | system menu bar |
+| Trash | freedesktop trash; portal in Flatpak | Recycle Bin | Trash |
+| Notifications | portal, else the notification service | toast | User Notifications |
+| Opening | portals; desktop files | registry, `App Paths` | bundle ids |
+| One program | D-Bus name | named mutex and pipe | the system's own |
+| Flatpak | `git`, editors and terminals: inside or at the host is to be decided by trying, and written here | | |
+
+## 12. Tests
+
+The layers are in the `testing` skill. Three things have tests that try to break them and must stay: work is never lost (each writing operation
+is killed at every step, on a full disk and with a file changed meanwhile), a token reaches only its own host, no name from outside becomes an
+option.
