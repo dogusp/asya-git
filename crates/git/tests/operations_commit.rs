@@ -1,0 +1,314 @@
+//! Commits, their undoing, and discarding: nothing gets lost on the way.
+
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a failing step of a test is a failing test")]
+
+mod common;
+
+use std::fs;
+
+use asya_for_git_git::{CommitRequest, Compared, Control, DiffOptions, Gone, Part, Picked, ReadDiff, Repository, UndoState, Wanted};
+use asya_for_git_model::{Change, DiffContent, FailureKind, LineKind};
+use common::{Harbour, changes, commit, contents, kind, no_trash, path, read, request, status, trash};
+
+/// The diff of a file and, for each hunk, the places of the lines with these texts.
+async fn chosen(repository: &Repository, change: &Change, texts: &[&str]) -> (ReadDiff, Vec<Vec<usize>>) {
+    let mut diffs = repository.diff(&Compared::WorkingTree, &Wanted::from(change), &DiffOptions::default()).await.unwrap();
+    let diff = diffs.remove(0);
+    let DiffContent::Text { hunks, .. } = &diff.file().content else { panic!("{diff:?}") };
+    let is_chosen =
+        |line: &asya_for_git_model::DiffLine| line.kind != LineKind::Context && texts.iter().any(|text| line.bytes == text.as_bytes());
+    let places = |hunk: &asya_for_git_model::Hunk| (0..hunk.lines.len()).filter(|&place| is_chosen(&hunk.lines[place])).collect();
+    let lines = hunks.iter().map(places).collect();
+    (diff, lines)
+}
+
+#[tokio::test]
+async fn only_what_was_chosen_goes_in() {
+    for format in ["sha1", "sha256"] {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[&format!("--object-format={format}")]);
+        for name in ["one", "two", "gone", "old name"] {
+            boat.write(name, format!("{name}\n1\n2\n3\n"));
+        }
+        let first = boat.commit("One");
+        boat.write("one", "changed\n");
+        boat.write("two", "staged\n");
+        boat.git(&["add", "two"]);
+        boat.write("two", "staged and more\n");
+        fs::remove_file(boat.root.join("gone")).unwrap();
+        fs::rename(boat.root.join("old name"), boat.root.join("-new *")).unwrap();
+        boat.git(&["add", "-A", "--", "old name", "./-new *"]);
+        let repository = harbour.open(&boat).await;
+        let done = commit(&repository, "Two\nlines", &["one", "gone", "-new *"]).await.unwrap();
+        assert_eq!((boat.id("HEAD"), done.index_behind), (done.id, None));
+        assert_eq!(boat.git(&["log", "-1", "--format=%s"]), "Two lines");
+        assert_eq!(boat.git(&["show", "--no-renames", "--name-status", "--format="]), "A\t-new *\nD\tgone\nD\told name\nM\tone");
+        // What was staged of another file is as it was.
+        assert_eq!((boat.git(&["show", ":two"]), read(&boat, "two").as_str()), ("staged".into(), "staged and more\n"));
+        assert_eq!(status(&repository).await.changes.len(), 1);
+
+        repository.take_back(done.undo, &Control::default()).await.unwrap();
+        assert_eq!((boat.id("HEAD"), read(&boat, "one").as_str()), (first, "changed\n"));
+        assert_eq!(boat.git(&["diff", "--cached", "--name-only", "--no-renames"]), "-new *\nold name\ntwo");
+    }
+}
+
+#[tokio::test]
+async fn chosen_lines_go_in_alone_and_only_as_they_were_seen() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n2\n3\n");
+    boat.commit("One");
+    boat.write("a", "1\nx\n2\n3\ny\n");
+    let repository = harbour.open(&boat).await;
+    let change = changes(&repository, &["a"]).await.remove(0);
+    let part = chosen(&repository, &change, &["x"]).await;
+    let mut wanted = request(&repository, "Two", &[]).await;
+    wanted.files = vec![Picked { file: Wanted::from(&change), part: Part::Lines(vec![part]) }];
+
+    boat.write("a", "1\nx\n2\n3\ny\nz\n");
+    assert_eq!(kind(repository.commit(&wanted, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    assert_eq!(read(&boat, "a"), "1\nx\n2\n3\ny\nz\n");
+
+    boat.write("a", "1\nx\n2\n3\ny\n");
+    repository.commit(&wanted, &Control::default()).await.unwrap();
+    assert_eq!((boat.git(&["show", "HEAD:a"]), read(&boat, "a").as_str()), ("1\nx\n2\n3".into(), "1\nx\n2\n3\ny\n"));
+    assert_eq!(boat.git(&["diff", "--cached", "--name-only"]), "");
+}
+
+#[tokio::test]
+async fn the_first_commit_amend_and_empty_ones() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let repository = harbour.open(&boat).await;
+    assert_eq!(kind(commit(&repository, "Nothing", &[]).await), FailureKind::NothingToCommit);
+    let first = commit(&repository, "One", &["a"]).await.unwrap();
+    let mut wanted = CommitRequest { amend: true, sign_off: true, ..request(&repository, "One, again", &[]).await };
+    let amended = repository.commit(&wanted, &Control::default()).await.unwrap();
+    assert_eq!(boat.git(&["log", "--format=%B"]), "One, again\n\nSigned-off-by: Mara <mara@boats.example>");
+    // Somebody who saw the old one does not change the new one.
+    assert_eq!(kind(repository.commit(&wanted, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    repository.take_back(amended.undo, &Control::default()).await.unwrap();
+    assert_eq!(boat.id("HEAD"), first.id);
+
+    wanted = CommitRequest { empty: true, ..request(&repository, "Empty", &[]).await };
+    let empty = repository.commit(&wanted, &Control::default()).await.unwrap();
+    repository.undo_commit(&empty.id, &Control::default()).await.unwrap();
+    let undo = repository.undo_commit(&first.id, &Control::default()).await.unwrap();
+    assert!(status(&repository).await.head.commit().is_none());
+    assert_eq!(read(&boat, "a"), "1\n");
+    repository.take_back(undo, &Control::default()).await.unwrap();
+    assert_eq!(boat.id("HEAD"), first.id);
+}
+
+#[tokio::test]
+async fn a_commit_without_a_name_is_refused() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.git(&["config", "user.name", ""]);
+    boat.write("a", "1\n");
+    let repository = harbour.open(&boat).await;
+    assert_eq!(kind(commit(&repository, "One", &["a"]).await), FailureKind::NoIdentity);
+    assert!(status(&repository).await.head.commit().is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_says_no_leaves_everything_as_it_was() {
+    for name in ["pre-commit", "commit-msg"] {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[]);
+        boat.write("a", "1\n");
+        boat.write("b", "1\n");
+        let first = boat.commit("One");
+        boat.write("a", "2\n");
+        boat.write("b", "staged\n");
+        boat.git(&["add", "b"]);
+        common::hook(&boat, name, "echo not today >&2; exit 1");
+        let index = boat.git(&["ls-files", "--stage"]);
+        let repository = harbour.open(&boat).await;
+        let wanted = request(&repository, "Two", &["a"]).await;
+        let failure = repository.commit(&wanted, &Control::default()).await.unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Hook(name.into()));
+        assert!(failure.details.contains("not today"));
+        assert_eq!((boat.id("HEAD"), boat.git(&["ls-files", "--stage"])), (first, index));
+        assert_eq!(repository.undos().await.unwrap(), []);
+        repository.commit(&CommitRequest { hooks: false, ..wanted }, &Control::default()).await.unwrap();
+        assert_eq!(boat.git(&["show", ":b"]), "staged");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_may_change_files_and_one_that_waits_is_stopped() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    common::hook(&boat, "pre-commit", "if [ -e wait ]; then touch waits; sleep 60; fi; echo formatted > a; git add a");
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    commit(&repository, "Two", &["a"]).await.unwrap();
+    assert_eq!((boat.git(&["show", "HEAD:a"]), read(&boat, "a").as_str()), ("formatted".into(), "formatted\n"));
+    assert_eq!(status(&repository).await.changes, []);
+
+    let second = boat.id("HEAD");
+    assert_ne!(first, second);
+    boat.write("a", "3\n");
+    boat.write("wait", "");
+    let control = Control::default();
+    let wanted = request(&repository, "Three", &["a"]).await;
+    let stop = async {
+        while !boat.root.join("waits").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        control.cancel.cancel();
+    };
+    let (ended, ()) = tokio::join!(repository.commit(&wanted, &control), stop);
+    assert_eq!(kind(ended), FailureKind::Cancelled);
+    assert_eq!((boat.id("HEAD"), read(&boat, "a").as_str()), (second, "3\n"));
+    assert!(!common::exists(&boat.git_dir().join("index.lock")));
+}
+
+#[tokio::test]
+async fn an_index_that_is_locked_does_not_undo_the_commit() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    let lock = boat.git_dir().join("index.lock");
+    fs::write(&lock, "").unwrap();
+    let done = commit(&repository, "Two", &["a"]).await.unwrap();
+    assert_eq!((boat.id("HEAD"), done.index_behind.unwrap().kind), (done.id, FailureKind::Locked(lock.clone())));
+    let seen = repository.look_at_lock(&lock).unwrap();
+    fs::write(&lock, "somebody works").unwrap();
+    assert_eq!(kind(repository.remove_lock(&seen, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    let seen = repository.look_at_lock(&lock).unwrap();
+    repository.remove_lock(&seen, &Control::default()).await.unwrap();
+    assert!(!lock.exists());
+    assert_eq!(repository.look_at_lock(&boat.root.join("a")), None);
+    repository.unstage(&[path("a")], &Control::default()).await.unwrap();
+    assert_eq!(status(&repository).await.changes, []);
+}
+
+#[tokio::test]
+async fn discarded_files_are_in_the_trash() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    for name in ["changed", "gone", "old", "staged"] {
+        boat.write(name, format!("{name}\n1\n2\n3\n"));
+    }
+    boat.write("folder/kept", "kept\n");
+    boat.commit("One");
+    boat.write("changed", "work\n");
+    boat.write("new/deep/file", "new\n");
+    boat.write("folder/kept", "not chosen\n");
+    fs::remove_file(boat.root.join("gone")).unwrap();
+    boat.git(&["mv", "old", "renamed"]);
+    boat.write("staged", "in the index\n");
+    boat.git(&["add", "staged"]);
+    boat.write("staged", "on the disk\n");
+    let index = boat.git(&["ls-files", "--stage"]);
+    let repository = harbour.open(&boat).await;
+    let files = changes(&repository, &["changed", "new/deep/file", "gone", "renamed", "staged"]).await;
+
+    let none = repository.discard(&files, Gone::Trash(&no_trash), &Control::default()).await.unwrap();
+    assert_eq!(none.no_trash, ["changed", "new/deep/file", "renamed", "staged"].map(path));
+    assert_eq!((read(&boat, "changed").as_str(), read(&boat, "staged").as_str()), ("work\n", "on the disk\n"));
+    fs::remove_file(boat.root.join("gone")).unwrap();
+
+    let to_trash = trash(harbour.path("trash"));
+    let files = changes(&repository, &["changed", "new/deep/file", "gone", "renamed", "staged"]).await;
+    let done = repository.discard(&files, Gone::Trash(&to_trash), &Control::default()).await.unwrap();
+    assert_eq!(done.no_trash, []);
+    let left: Vec<_> = status(&repository).await.changes.into_iter().map(|change| change.path).collect();
+    assert_eq!(left, [path("folder/kept")]);
+    assert!(!boat.root.join("new").exists() && boat.root.join("old").exists());
+    let thrown = contents(&harbour.path("trash"));
+    for content in ["work\n", "new\n", "old\n1\n2\n3\n", "on the disk\n"] {
+        assert!(thrown.contains(&content.as_bytes().to_vec()), "{content:?}");
+    }
+    repository.take_back(done.undo.unwrap(), &Control::default()).await.unwrap();
+    assert_eq!(boat.git(&["ls-files", "--stage"]), index);
+}
+
+#[tokio::test]
+async fn what_changed_since_it_was_shown_is_not_discarded() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n2\n3\n4\n");
+    boat.commit("One");
+    boat.git(&["mv", "a", "b"]);
+    let repository = harbour.open(&boat).await;
+    let renamed = changes(&repository, &["b"]).await;
+    // The old name is somebody else's file now.
+    boat.write("a", "other\n");
+    let to_trash = trash(harbour.path("trash"));
+    let failure = repository.discard(&renamed, Gone::Trash(&to_trash), &Control::default()).await.unwrap_err();
+    assert!(matches!(failure.kind, FailureKind::ChangedMeanwhile | FailureKind::WouldOverwrite(_)));
+    assert_eq!((read(&boat, "a").as_str(), read(&boat, "b").as_str()), ("other\n", "1\n2\n3\n4\n"));
+    assert_eq!(contents(&harbour.path("trash")), Vec::<Vec<u8>>::new());
+}
+
+#[tokio::test]
+async fn chosen_lines_are_discarded_and_the_file_is_in_the_trash() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n2\n3\n");
+    boat.commit("One");
+    boat.write("a", "1\nx\n2\n3\ny\n");
+    let repository = harbour.open(&boat).await;
+    let change = changes(&repository, &["a"]).await.remove(0);
+    let (diff, lines) = chosen(&repository, &change, &["x"]).await;
+    let none = repository.discard_lines(&diff, &lines, Gone::Trash(&no_trash), &Control::default()).await.unwrap();
+    assert_eq!((none.no_trash, read(&boat, "a").as_str()), (vec![path("a")], "1\nx\n2\n3\ny\n"));
+    let to_trash = trash(harbour.path("trash"));
+    repository.discard_lines(&diff, &lines, Gone::Trash(&to_trash), &Control::default()).await.unwrap();
+    assert_eq!(read(&boat, "a"), "1\n2\n3\ny\n");
+    assert_eq!(contents(&harbour.path("trash")), [b"1\nx\n2\n3\ny\n"]);
+    // It is another file by now.
+    assert_eq!(kind(repository.discard_lines(&diff, &lines, Gone::ForGood, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    assert_eq!(read(&boat, "a"), "1\n2\n3\ny\n");
+}
+
+#[tokio::test]
+async fn twenty_are_kept_and_newer_work_is_never_taken_back() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    let repository = harbour.open(&boat).await;
+    let mut numbers = Vec::new();
+    for number in 0..22 {
+        boat.write("a", number.to_string());
+        numbers.push(commit(&repository, "More", &["a"]).await.unwrap().undo);
+    }
+    let undos = repository.undos().await.unwrap();
+    assert_eq!((undos.len(), undos[0].number, undos[0].state), (20, numbers[21], UndoState::Ready));
+    assert_eq!(kind(repository.take_back(numbers[20], &Control::default()).await), FailureKind::ChangedMeanwhile);
+    boat.git(&["commit", "-q", "--allow-empty", "-m", "In a terminal"]);
+    assert_eq!(kind(repository.take_back(numbers[21], &Control::default()).await), FailureKind::ChangedMeanwhile);
+    repository.forget(numbers[21]).await.unwrap();
+    assert_eq!(repository.undos().await.unwrap().len(), 19);
+}
+
+#[tokio::test]
+async fn a_linked_worktree_and_no_branch() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.git(&["worktree", "add", "-q", "--detach", "../b"]);
+    let linked = harbour.boat("b");
+    linked.write("a", "2\n");
+    boat.write("a", "main\n");
+    let repository = harbour.open(&linked).await;
+    let done = commit(&repository, "Two", &["a"]).await.unwrap();
+    assert_eq!((linked.id("HEAD"), boat.id("HEAD"), read(&boat, "a").as_str()), (done.id, first.clone(), "main\n"));
+    // It belongs to that folder and not to this one.
+    let main = harbour.open(&boat).await;
+    assert_eq!(kind(main.take_back(done.undo, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    repository.take_back(done.undo, &Control::default()).await.unwrap();
+    assert_eq!((linked.id("HEAD"), read(&linked, "a").as_str()), (first, "2\n"));
+}

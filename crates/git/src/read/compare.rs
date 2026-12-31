@@ -2,13 +2,12 @@
 
 use std::collections::HashMap;
 
-use asya_for_git_model::{ChangeKind, Failure, ObjectId, RepoPath, Revision};
+use asya_for_git_model::{ChangeKind, Failure, FailureKind, ObjectId, RepoPath, Revision};
 
 use super::diff::Wanted;
 use crate::{
     Repository,
     bytes::{self, Malformed},
-    failure::content_is_missing,
     run::Command,
 };
 
@@ -88,11 +87,11 @@ impl Repository {
     }
 
     /// The files that differ, or only one of them.
-    pub(super) async fn changed(&self, revisions: &[Revision], only: Option<&Wanted>) -> Result<Vec<FileChange>, Failure> {
+    pub(crate) async fn changed(&self, revisions: &[Revision], only: Option<&Wanted>) -> Result<Vec<FileChange>, Failure> {
         let command = || self.command("diff").options(&["--raw", "--no-abbrev", "-z"]).options(PLAIN);
         let answer = match narrowed(command().option("--numstat").end_of_options(), revisions, only).done().await {
             // A partial clone has no content to count lines in. The files are known all the same.
-            Err(failure) if content_is_missing(&failure) => {
+            Err(failure) if failure.kind == FailureKind::ContentMissing => {
                 narrowed(command().option(ONLY_EXACT_RENAMES).end_of_options(), revisions, only).done().await?
             }
             answer => answer?,

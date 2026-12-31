@@ -37,8 +37,10 @@ pub(crate) struct Named {
 pub(crate) struct Access {
     /// It changes something, so it may start hooks and may fetch what a partial clone left out.
     pub(crate) writes: bool,
-    /// It asks for sign-ins, so it reaches another computer.
-    pub(crate) asks: bool,
+    /// It reaches another computer.
+    pub(crate) reaches: bool,
+    /// Folders of this computer count as other computers: the user chose one as a remote.
+    pub(crate) folders: bool,
 }
 
 /// Where the helper finds the app.
@@ -102,10 +104,16 @@ pub(crate) fn fixed(install: &Install, named: Option<&Named>, access: Access) ->
         // the same fetch.
         set("GIT_NO_LAZY_FETCH", "1".as_ref());
     }
-    if access.asks {
+    if access.writes {
+        // Nobody could type into an editor. A message that Git proposes is taken as it is; `:` is what Git knows as no editor.
+        for name in ["GIT_EDITOR", "GIT_SEQUENCE_EDITOR"] {
+            set(name, ":".as_ref());
+        }
+    }
+    if access.reaches {
         // `ext::` and every other helper could start a program. This stands above all configuration, and it holds for submodules too. Folders of
-        // this computer are not in it: a repository could name one of the user's as its submodule (CVE-2022-39253).
-        set("GIT_ALLOW_PROTOCOL", "http:https:ssh".as_ref());
+        // this computer are in it only if the user chose one: a repository could name one as its submodule (CVE-2022-39253).
+        set("GIT_ALLOW_PROTOCOL", if access.folders { "file:http:https:ssh" } else { "http:https:ssh" }.as_ref());
     } else if !access.writes {
         set("GIT_ALLOW_PROTOCOL", NO_PROTOCOL.as_ref());
     }
@@ -169,7 +177,7 @@ pub(crate) fn own_askpass(variable: impl Fn(&str) -> Option<OsString>, configure
 mod tests {
     use super::*;
 
-    const READ: Access = Access { writes: false, asks: false };
+    const READ: Access = Access { writes: false, reaches: false, folders: false };
 
     fn find<'a>(variables: &'a [(OsString, Option<OsString>)], name: &str) -> Option<&'a str> {
         variables.iter().rfind(|(key, _)| key == name)?.1.as_deref()?.to_str()
@@ -193,13 +201,17 @@ mod tests {
     #[test]
     fn only_what_asks_reaches_other_computers() {
         let protocols = |writes, asks| {
-            let variables = fixed(&Install::default(), None, Access { writes, asks });
+            let variables = fixed(&Install::default(), None, Access { writes, reaches: asks, folders: false });
             (find(&variables, "GIT_ALLOW_PROTOCOL").map(str::to_owned), find(&variables, "GIT_NO_LAZY_FETCH").is_some())
         };
         assert_eq!(protocols(false, false), (Some("none".into()), true));
         assert_eq!(protocols(true, true), (Some("http:https:ssh".into()), false));
         // A hook has the user's own.
         assert_eq!(protocols(true, false), (None, false));
+        let chosen = fixed(&Install::default(), None, Access { writes: true, reaches: true, folders: true });
+        assert_eq!(find(&chosen, "GIT_ALLOW_PROTOCOL"), Some("file:http:https:ssh"));
+        // Nobody would see an editor.
+        assert_eq!((find(&chosen, "GIT_EDITOR"), find(&chosen, "GIT_SEQUENCE_EDITOR")), (Some(":"), Some(":")));
     }
 
     #[test]

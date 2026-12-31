@@ -19,6 +19,7 @@ use super::{
 use crate::{
     Repository,
     bytes::{self, Malformed},
+    failure::of_system,
     run::{Argument, End},
 };
 
@@ -58,8 +59,7 @@ impl Repository {
     /// A whole file; of a link, where it leads. None if there is no file of this name, or if it is a submodule.
     ///
     /// # Errors
-    /// If there is no such revision or the file can't be read, and if a partial clone left its content out
-    /// ([`content_is_missing`](crate::content_is_missing)).
+    /// If there is no such revision or the file can't be read; `ContentMissing` if a partial clone left its content out.
     pub async fn file(&self, source: &Source, path: &RepoPath, limit: usize) -> Result<Option<Content>, Failure> {
         let before = match source {
             Source::WorkingTree => return self.file_on_disk(path, limit).await,
@@ -138,7 +138,7 @@ impl Repository {
         let Some(place) = self.layout().root.as_deref().and_then(|root| bytes::in_folder(root, path)) else { return Ok(None) };
         let named = place.clone();
         let read = tokio::task::spawn_blocking(move || read(&place, limit)).await.unwrap_or_else(|error| Err(io::Error::other(error)));
-        read.map_err(|error| not_read(&named, &error))
+        read.map_err(|error| of_system(&named, &error))
     }
 
     /// What Git made of the file on the disk: the old side with the changes of the diff.
@@ -212,12 +212,6 @@ fn with_changes(old: &[u8], hunks: &[Hunk]) -> Option<Vec<u8>> {
     }
     lines.for_each(|line| new.extend_from_slice(line));
     Some(new)
-}
-
-fn not_read(place: &Path, error: &io::Error) -> Failure {
-    let kind =
-        if error.kind() == io::ErrorKind::PermissionDenied { FailureKind::AccessDenied(place.to_path_buf()) } else { FailureKind::Unknown };
-    Failure::with_details(kind, format!("{}: {error}", place.display()))
 }
 
 fn read(place: &Path, limit: usize) -> io::Result<Option<Content>> {

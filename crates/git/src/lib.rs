@@ -1,4 +1,4 @@
-//! The engine of Asya for Git. It runs the real `git` program and reads what it says; it never touches the files under `.git` itself.
+//! The engine of Asya for Git. It runs the real `git` program and reads what it says; it never writes the files under `.git` itself, but for a lock that the user wants to be rid of.
 //!
 //! # From a folder to a repository
 //! 1. [`Git::find`] finds the program.
@@ -16,16 +16,27 @@
 //!
 //! Every read may be dropped at any time: git is then stopped and its end is awaited in the background. The oldest Git that is
 //! supported is 2.39.
+//!
+//! # Changing a repository
+//! Every change is a method of [`Repository`] or [`Git`] that takes a [`Control`], which stops it. Its future has to be awaited to the end, so that it
+//! can tidy up. One runs at a time in a repository. What could get lost is kept first, and [`Repository::undos`] lists what can be taken back.
+//! What the user has to decide comes back as an answer or a failure.
 
 mod bytes;
 mod failure;
 mod open;
+mod operation;
 mod read;
 mod run;
 mod trust;
 
-pub use failure::{content_is_missing, without_secrets};
+pub use failure::without_secrets;
 pub use open::{Found, Layout, ObjectFormat, Repository};
+pub use operation::{
+    Ahead, Carry, Checkout, CloneRequest, CommitRequest, Committed, Control, Created, Delete, Discarded, Fetched, Gone, Ignored, Joined,
+    Lease, Leaving, LockFile, MergeKind, NewRepository, Part, Picked, Pull, PullBranch, Pulled, Push, Removed, ResetKind, Side, Solved,
+    Step, Switch, Switched, Takes, ToTrash, Trashed, Undo, UndoState,
+};
 pub use read::{
     Compared, ConfigKey, ConfigKeyError, Content, DiffOptions, FileChange, Identity, MergePreview, ReadDiff, Refs, STASH_MARK, Scope, Seen,
     Setting, Source, StatusRead, Wanted,

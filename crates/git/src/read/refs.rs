@@ -48,7 +48,7 @@ impl Repository {
     }
 
     /// The branch of this full name, and those in a folder of this name.
-    pub(super) async fn branches_named(&self, name: &RefName) -> Result<Vec<Branch>, Failure> {
+    pub(crate) async fn branches_named(&self, name: &RefName) -> Result<Vec<Branch>, Failure> {
         let answer = self.command("for-each-ref").option(BRANCH).value(name).done().await?;
         Ok(parse_branches(&answer.stdout)?.0)
     }

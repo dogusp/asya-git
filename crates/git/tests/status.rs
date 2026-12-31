@@ -4,8 +4,8 @@
 
 mod common;
 
-use asya_for_git_git::{Compared, DiffOptions, Repository, Source, Wanted, content_is_missing};
-use asya_for_git_model::{Change, ChangeKind, Conflict, ConflictSide, Head, OperationKind, Revision, Tracking};
+use asya_for_git_git::{Compared, DiffOptions, Repository, Source, Wanted};
+use asya_for_git_model::{Change, ChangeKind, Conflict, ConflictSide, FailureKind, Head, OperationKind, Revision, Tracking};
 use common::{Boat, Harbour, path};
 
 async fn changes(repository: &Repository) -> Vec<Change> {
@@ -213,9 +213,9 @@ async fn a_damaged_branch_is_not_a_new_one() {
     for damaged in [String::new(), "\0".repeat(41), "nonsense\n".to_owned()] {
         boat.write(".git/refs/heads/main", &damaged);
         let repository = harbour.open(&boat).await;
-        assert!(repository.status(10).await.is_err(), "{damaged:?}");
-        assert!(repository.log(&Revision::Head, 0, 10).await.is_err(), "{damaged:?}");
-        assert!(repository.files(&Compared::WorkingTree).await.is_err(), "{damaged:?}");
+        assert_eq!(repository.status(10).await.unwrap_err().kind, FailureKind::BranchDamaged, "{damaged:?}");
+        assert_eq!(repository.log(&Revision::Head, 0, 10).await.unwrap_err().kind, FailureKind::BranchDamaged, "{damaged:?}");
+        assert_eq!(repository.files(&Compared::WorkingTree).await.unwrap_err().kind, FailureKind::BranchDamaged, "{damaged:?}");
     }
 }
 
@@ -241,10 +241,10 @@ async fn a_partial_clone_is_read_without_fetching() {
 
     let old = Source::At(Revision::Parent(clone.id("HEAD"), 1));
     let missing = repository.file(&old, &path("a"), 100).await.unwrap_err();
-    assert!(content_is_missing(&missing), "{missing:?}");
+    assert_eq!(missing.kind, FailureKind::ContentMissing);
     assert_eq!(repository.file(&old, &path("none"), 100).await.unwrap(), None);
     let files = repository.files(&Compared::Commit(clone.id("HEAD"))).await.unwrap();
     assert_eq!((files.len(), files[0].kind, files[0].lines), (1, ChangeKind::Modified, None));
     let diff = repository.diff(&Compared::Commit(clone.id("HEAD")), &Wanted::from(&files[0]), &DiffOptions::default()).await.unwrap_err();
-    assert!(content_is_missing(&diff), "{diff:?}");
+    assert_eq!(diff.kind, FailureKind::ContentMissing);
 }

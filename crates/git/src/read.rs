@@ -20,4 +20,5 @@ pub use diff::{DiffOptions, ReadDiff, Seen, Wanted};
 pub use merge::MergePreview;
 pub use refs::Refs;
 pub use stashes::STASH_MARK;
+pub(crate) use stashes::parse_paths;
 pub use status::StatusRead;

@@ -12,7 +12,9 @@ publish.workspace = true
 asya-for-git-diff.workspace = true
 asya-for-git-model.workspace = true
 secrecy.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 tokio-util.workspace = true
@@ -27,7 +29,6 @@ process-wrap = { version = "11.1.0", default-features = false, features = ["toki
 
 [dev-dependencies]
 proptest.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

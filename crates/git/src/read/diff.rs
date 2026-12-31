@@ -19,6 +19,7 @@ use super::compare::{Compared, FileChange, PLAIN, narrowed};
 use crate::{
     Repository,
     bytes::{self, Malformed},
+    failure::of_system,
     run::{Argument, End, Output},
 };
 
@@ -214,7 +215,7 @@ impl Repository {
         });
         match read.await.unwrap_or_else(|error| Err(io::Error::other(error))) {
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
-            Err(error) => Err(unreadable(&named, &error)),
+            Err(error) => Err(of_system(&named, &error)),
             Ok(raw) => Ok(raw),
         }
     }
@@ -344,7 +345,7 @@ impl Repository {
             return match readable(&place) {
                 Ok(()) => Ok(vec![new(Some(bytes::mode_on_disk(&found)), DiffContent::Same)]),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-                Err(error) => Err(unreadable(&place, &error)),
+                Err(error) => Err(of_system(&place, &error)),
             };
         }
         for part in &mut parts {
@@ -367,12 +368,6 @@ fn parse_filtered(answer: &[u8]) -> Result<bool, Malformed> {
     let records = bytes::records(answer, 3)?;
     let [record] = &records[..] else { return Err(Malformed("the attributes of a file")) };
     Ok(record[2] != b"unspecified" && record[2] != b"unset")
-}
-
-fn unreadable(place: &Path, error: &io::Error) -> Failure {
-    let kind =
-        if error.kind() == io::ErrorKind::PermissionDenied { FailureKind::AccessDenied(place.to_path_buf()) } else { FailureKind::Unknown };
-    Failure::with_details(kind, format!("{}: {error}", place.display()))
 }
 
 fn readable(place: &Path) -> io::Result<()> {

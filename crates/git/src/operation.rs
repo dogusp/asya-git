@@ -1,0 +1,380 @@
+//! Changing a repository.
+//!
+//! # The course of every operation
+//! 1. *Look*: what it could overwrite, from the repository itself and not from what a window shows.
+//! 2. *Keep*: what would be lost is put where it can be taken back: files to the trash, commits and what is staged by a ref ([`Undo`]).
+//! 3. *Do*: git does it, with progress.
+//! 4. *Read again*: what is told in the end is what the repository says.
+//!
+//! What the user has to decide is given back, as a [`FailureKind`] or as the outcome of the operation, and never decided here.
+//!
+//! # While one runs
+//! In one repository, all its worktrees together, only one operation runs at a time; the next one waits. A program in a terminal does not wait: what it
+//! changed between the look and the end is noticed, and the operation says `ChangedMeanwhile`.
+//!
+//! The future of an operation has to be awaited to its end. It is stopped with [`Control::cancel`], and then it tidies up before it ends. If the app is
+//! killed in the middle, everything is still there: in the repository, in the trash, or behind an [`Undo`].
+
+mod branch;
+mod clone;
+mod commit;
+mod conflict;
+mod discard;
+mod index;
+mod join;
+mod keep;
+mod remote;
+mod reset;
+mod rewrite;
+mod stash;
+mod tag;
+mod trace;
+mod upkeep;
+mod waiting;
+mod worktree;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex as Lock, PoisonError, Weak},
+    time::Duration,
+};
+
+use asya_for_git_model::{
+    Failure, FailureKind, Head, ObjectId, Operation, OperationKind, Progress, RefName, RepoPath, Revision, Status, Tracking,
+};
+use tempfile::TempDir;
+use tokio::sync::{Mutex, OwnedMutexGuard, mpsc::UnboundedSender};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    Repository, bytes,
+    failure::of_system,
+    run::{Asking, Command, Output},
+};
+
+pub use branch::{Carry, Delete, PullBranch, Switch, Switched};
+pub use clone::{CloneRequest, Created, NewRepository};
+pub use commit::{Commit as CommitRequest, Committed, Part, Picked};
+pub use conflict::{Side, Solved};
+pub use discard::{Discarded, Gone, ToTrash, Trashed};
+pub use join::{Ahead, Joined, MergeKind};
+pub use keep::{Takes, Undo, UndoState};
+pub use remote::{Fetched, Lease, Pull, Pulled, Push};
+pub use reset::ResetKind;
+pub use rewrite::Step;
+pub use upkeep::{Ignored, LockFile};
+pub use worktree::{Checkout, Leaving, Removed};
+
+/// Folders of ours below the folder of git start with this.
+const SPACE: &str = "asya-for-git-";
+/// One that is older was left by an app that was killed.
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+/// So many bytes of names go into one command. Windows takes 32 KB.
+const ARGUMENTS: usize = 16 * 1024;
+/// Another program holds a lock for a moment, as every `git status` in a terminal does.
+const LOCK_WAITS: [Duration; 5] =
+    [Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(250), Duration::from_millis(600), Duration::from_secs(1)];
+
+/// How an operation is watched and stopped, and what it may ask.
+#[derive(Debug, Clone, Default)]
+pub struct Control {
+    /// Stops it. It still tidies up, so its future has to be awaited.
+    pub cancel: CancellationToken,
+    /// Hears how far it is.
+    pub progress: Option<UnboundedSender<Progress>>,
+    /// Lets git ask for a sign-in or a passphrase.
+    pub asking: Option<Asking>,
+    /// The user chose a folder of this computer as the remote. Without it none is opened, since the configuration of a stranger's repository can name one.
+    pub folders: bool,
+}
+
+impl Control {
+    fn over(&self, command: Command) -> Command {
+        let command = command.writes().cancelled_by(self.cancel.clone());
+        let command = match &self.progress {
+            Some(progress) => command.tells(progress.clone()),
+            None => command,
+        };
+        match &self.asking {
+            Some(asking) => command.may_ask(asking.clone()),
+            None => command,
+        }
+    }
+}
+
+/// Whose turn it is, for each repository that is open: by the folder all its worktrees share.
+static TURNS: LazyLock<Lock<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(Lock::default);
+
+/// The common course: whoever holds it is the only one who changes this repository.
+pub(crate) struct Course<'a> {
+    pub(crate) repository: &'a Repository,
+    pub(crate) control: &'a Control,
+    _turn: Option<OwnedMutexGuard<()>>,
+}
+
+impl<'a> Course<'a> {
+    /// Waits for its turn.
+    pub(crate) async fn begin(repository: &'a Repository, control: &'a Control) -> Result<Self, Failure> {
+        let turn = {
+            let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+            turns.retain(|_, turn| turn.strong_count() > 0);
+            let place = bytes::real(&repository.layout().common_dir);
+            let known = turns.get(&place).and_then(Weak::upgrade);
+            known.unwrap_or_else(|| {
+                let turn = Arc::new(Mutex::new(()));
+                turns.insert(place, Arc::downgrade(&turn));
+                turn
+            })
+        };
+        let turn = tokio::select! {
+            biased;
+            () = control.cancel.cancelled() => return Err(Failure::new(FailureKind::Cancelled)),
+            turn = turn.lock_owned() => turn,
+        };
+        sweep(&repository.layout().git_dir);
+        Ok(Self { repository, control, _turn: Some(turn) })
+    }
+
+    /// The same course in another worktree of the repository. It is its turn already.
+    pub(crate) fn over<'b>(&'b self, repository: &'b Repository) -> Course<'b> {
+        Course { repository, control: self.control, _turn: None }
+    }
+
+    /// A command that may be stopped and that tells how far it is.
+    pub(crate) fn command(&self, name: &'static str) -> Command {
+        self.control.over(self.repository.command(name))
+    }
+
+    /// A short command that puts something in order. It is not stopped, since a half order is none.
+    pub(crate) fn tidy(&self, name: &'static str) -> Command {
+        self.repository.command(name).writes_inside()
+    }
+
+    /// Between two steps.
+    pub(crate) fn go_on(&self) -> Result<(), Failure> {
+        if self.control.cancel.is_cancelled() { Err(Failure::new(FailureKind::Cancelled)) } else { Ok(()) }
+    }
+
+    /// Runs a command that may start hooks. A failure of a hook is told as one, with its name.
+    pub(crate) async fn hooked(&self, command: Command) -> Result<Output, Failure> {
+        let space = self.space()?;
+        let events = space.path().join("events");
+        let output = command.variable("GIT_TRACE2_EVENT", &events).run().await?;
+        if output.code == Some(0) {
+            return Ok(output);
+        }
+        let failure = self.repository.explained(&output.stdout, &output.stderr);
+        let hook = std::fs::read(&events).ok().and_then(|events| trace::failed_hook(&events));
+        Err(match hook {
+            Some(hook) if failure.kind == FailureKind::Unknown => Failure { kind: FailureKind::Hook(hook), ..failure },
+            _ => failure,
+        })
+    }
+
+    /// Runs a command that needs a lock for a moment, again if another program has it.
+    pub(crate) async fn unlocked(&self, command: impl Fn() -> Command) -> Result<Output, Failure> {
+        for wait in LOCK_WAITS {
+            match command().done().await {
+                Err(Failure { kind: FailureKind::Locked(_), .. }) => tokio::time::sleep(wait).await,
+                answer => return answer,
+            }
+        }
+        command().done().await
+    }
+
+    /// A folder for a moment, next to git's own files, where the disk is the same.
+    pub(crate) fn space(&self) -> Result<TempDir, Failure> {
+        let git_dir = &self.repository.layout().git_dir;
+        tempfile::Builder::new().prefix(SPACE).tempdir_in(git_dir).map_err(|error| of_system(git_dir, &error))
+    }
+
+    /// The state of the working tree now, all of it.
+    pub(crate) async fn status(&self) -> Result<Status, Failure> {
+        Ok(self.repository.status(usize::MAX).await?.status)
+    }
+
+    /// The object a ref stands at, or `HEAD`. None if there is none.
+    pub(crate) async fn at(&self, name: Option<&RefName>) -> Result<Option<ObjectId>, Failure> {
+        let revision = name.map_or(Revision::Head, |name| Revision::Ref(name.clone()));
+        let answer = self.repository.command("rev-parse").options(&["--verify", "--quiet"]).value(&revision).done_with(&[0, 1]).await?;
+        Ok(if answer.code == Some(0) { bytes::id(bytes::one_answer(&answer.stdout)) } else { None })
+    }
+
+    /// The commit a revision means.
+    pub(crate) async fn commit_of(&self, revision: &Revision) -> Result<ObjectId, Failure> {
+        let answer = self.repository.command("rev-list").options(&["--no-walk", "--max-count=1"]).end_of_options().value(revision);
+        let answer = answer.no_paths().done().await?;
+        bytes::id(bytes::one_answer(&answer.stdout)).ok_or_else(|| Failure::new(FailureKind::NotFound))
+    }
+
+    /// What `HEAD` stands at, as the user saw it, or `ChangedMeanwhile`.
+    pub(crate) async fn head_as_seen(&self, seen: Option<&ObjectId>) -> Result<Status, Failure> {
+        let status = self.status().await?;
+        if status.head.commit() == seen { Ok(status) } else { Err(Failure::new(FailureKind::ChangedMeanwhile)) }
+    }
+
+    /// Files that would be written over or taken away although Git does not know them, if the working tree goes from one commit to another. Git itself
+    /// spares only those that no `.gitignore` names, and `.env` is often named there and nowhere else kept.
+    pub(crate) async fn in_the_way(&self, from: Option<&ObjectId>, to: &ObjectId) -> Result<Vec<RepoPath>, Failure> {
+        let empty = self.repository.layout().objects.empty_tree();
+        let revisions = [from.map_or(empty, |id| Revision::Object(id.clone())), Revision::Object(to.clone())];
+        let command = self.repository.command("diff").options(&["--name-only", "--diff-filter=A", "--no-renames", "-z", "--no-ext-diff"]);
+        let command = revisions.iter().fold(command.option("--ignore-submodules=none").end_of_options(), Command::value);
+        self.unknown(crate::read::parse_paths(&command.no_paths().done().await?.stdout)?).await
+    }
+
+    /// The same for commits that are made again one by one: a file that one adds and a later one deletes stands on the disk between the two. `reverted`: they are
+    /// taken back, so what they deleted comes.
+    pub(crate) async fn in_the_way_of_steps(&self, commits: &[ObjectId], reverted: bool) -> Result<Vec<RepoPath>, Failure> {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let filter = if reverted { "--diff-filter=D" } else { "--diff-filter=A" };
+        let command = self.repository.command("log").options(&["--stdin", "--no-walk=unsorted", "--format=", "--name-only", "-z", filter]);
+        let command = command.options(&["--no-renames", "--diff-merges=first-parent", "--root", "--no-ext-diff", "--no-show-signature"]);
+        let input = commits.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
+        self.unknown(crate::read::parse_paths(&command.input(input).done().await?.stdout)?).await
+    }
+
+    /// Those of these files that stand on the disk and that Git does not know.
+    async fn unknown(&self, mut files: Vec<RepoPath>) -> Result<Vec<RepoPath>, Failure> {
+        let Some(root) = self.repository.layout().root.clone() else { return Ok(Vec::new()) };
+        files.sort();
+        files.dedup();
+        let found = tokio::task::spawn_blocking(move || files.iter().filter_map(|path| met(&root, path)).collect::<Vec<_>>());
+        let found = found.await.map_err(|error| Failure::with_details(FailureKind::Unknown, error.to_string()))?;
+        let mut unknown = Vec::new();
+        for names in portions(&found) {
+            // Without an `--exclude` it lists the ignored ones too.
+            let command = self.repository.command("ls-files").options(&["--others", "-z"]);
+            let answer = names.iter().fold(command, Command::path).done().await?;
+            unknown.extend(crate::read::parse_paths(&answer.stdout)?);
+        }
+        unknown.sort();
+        unknown.dedup();
+        Ok(unknown)
+    }
+
+    /// A rebase needs the files as they were committed, unless the user lets git put changes aside for it (`rebase.autoStash`).
+    pub(crate) async fn clean_enough(&self, status: &Status) -> Result<(), Failure> {
+        let changed =
+            status.changes.iter().filter(|change| change.tracking == Tracking::Tracked && (change.submodule.is_none() || change.staged));
+        let files: Vec<_> = changed.map(|change| change.path.clone()).collect();
+        if files.is_empty() {
+            return Ok(());
+        }
+        let command = self.repository.command("config").options(&["--type=bool", "--get", "rebase.autoStash"]);
+        let answer = command.done_with(&[0, 1]).await?;
+        if bytes::one_answer(&answer.stdout) == b"true" { Ok(()) } else { Err(Failure::new(FailureKind::WouldOverwrite(files))) }
+    }
+
+    /// The same as a failure.
+    pub(crate) async fn nothing_in_the_way(&self, from: Option<&ObjectId>, to: &ObjectId) -> Result<(), Failure> {
+        let files = self.in_the_way(from, to).await?;
+        if files.is_empty() { Ok(()) } else { Err(Failure::new(FailureKind::WouldOverwrite(files))) }
+    }
+}
+
+/// Files with changes that Git knows.
+pub(crate) fn dirty(status: &Status) -> Vec<RepoPath> {
+    status.changes.iter().filter(|change| change.tracking == Tracking::Tracked).map(|change| change.path.clone()).collect()
+}
+
+/// The same with the old names of renamed files, in order: what a change of the working tree that was cut off leaves alone.
+pub(crate) fn busy(status: &Status) -> Vec<RepoPath> {
+    let mut files = dirty(status);
+    files.extend(status.changes.iter().filter_map(|change| change.from.clone()));
+    files.sort();
+    files
+}
+
+/// A merge and the like waits for the user, or files are still in conflict: nothing else begins before that is solved or given up. A bisect goes on beside.
+pub(crate) fn nothing_waits(status: &Status) -> Result<(), Failure> {
+    let conflicts: Vec<_> = status.conflicts().map(|change| change.path.clone()).collect();
+    let waits = status.operation.as_ref().is_some_and(|operation| !beside(operation));
+    if waits || !conflicts.is_empty() { Err(Failure::new(FailureKind::Conflicts(conflicts))) } else { Ok(()) }
+}
+
+/// A squash that waits for its commit is an ordinary set of changes once nothing is in conflict.
+fn beside(operation: &Operation) -> bool {
+    matches!(operation.kind, OperationKind::Bisect | OperationKind::Squash)
+}
+
+/// The branch that is checked out, by its full name. None if there is none.
+pub(crate) fn branch_of(head: &Head) -> Option<RefName> {
+    head.branch().map(asya_for_git_model::BranchName::to_ref)
+}
+
+/// What stands on the disk at this path or on the way to it: the path of the file that is there.
+fn met(root: &Path, path: &RepoPath) -> Option<RepoPath> {
+    let parts: Vec<_> = path.as_bytes().split(|&byte| byte == b'/').collect();
+    (1..=parts.len()).find_map(|count| {
+        let name = RepoPath::new(parts[..count].join(&b'/')).ok()?;
+        let found = bytes::in_folder(root, &name)?.symlink_metadata().ok()?;
+        (count == parts.len() || !found.is_dir()).then_some(name)
+    })
+}
+
+/// As many names as one command takes.
+pub(crate) fn portions(paths: &[RepoPath]) -> impl Iterator<Item = &[RepoPath]> {
+    let mut rest = paths;
+    std::iter::from_fn(move || {
+        let mut size = 0;
+        let fits = rest.iter().take_while(|path| {
+            size += path.as_bytes().len() + 16;
+            size < ARGUMENTS
+        });
+        let count = fits.count().max(1).min(rest.len());
+        let (now, later) = rest.split_at(count);
+        rest = later;
+        (!now.is_empty()).then_some(now)
+    })
+}
+
+/// Paths for `-z --stdin`.
+pub(crate) fn listed<'a>(paths: impl IntoIterator<Item = &'a RepoPath>) -> Vec<u8> {
+    paths.into_iter().flat_map(|path| [path.as_bytes(), b"\0"].concat()).collect()
+}
+
+/// Takes away what an app that was killed left behind. Nothing in it is anybody's: only copies of an index and notes.
+fn sweep(git_dir: &Path) {
+    let Ok(entries) = git_dir.read_dir() else { return };
+    for entry in entries.flatten() {
+        let old = || entry.metadata().ok()?.modified().ok()?.elapsed().ok().filter(|age| *age > LEFT_BEHIND);
+        if entry.file_name().to_string_lossy().starts_with(SPACE) && old().is_some() {
+            // If it can't be taken away now, it can the next time.
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lists_go_in_portions() {
+        let paths: Vec<_> = (0..3_000).map(|number| RepoPath::new(format!("a/file/{number}")).unwrap()).collect();
+        let parts: Vec<_> = portions(&paths).collect();
+        assert!(parts.len() > 1);
+        assert_eq!(parts.concat(), paths);
+        assert_eq!(portions(&[]).count(), 0);
+        let long = [RepoPath::new("x".repeat(ARGUMENTS * 2)).unwrap()];
+        assert_eq!(portions(&long).count(), 1);
+    }
+
+    #[test]
+    fn what_stands_in_the_way() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| RepoPath::new(name).unwrap();
+        std::fs::write(folder.path().join("file"), "x").unwrap();
+        std::fs::create_dir(folder.path().join("folder")).unwrap();
+        let meet = |name: &str| met(folder.path(), &path(name));
+        assert_eq!(meet("file"), Some(path("file")));
+        assert_eq!(meet("file/below"), Some(path("file")));
+        assert_eq!(meet("folder"), Some(path("folder")));
+        assert_eq!(meet("folder/new"), None);
+        assert_eq!(meet("none"), None);
+    }
+}

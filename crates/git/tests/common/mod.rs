@@ -7,11 +7,13 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
+    pin::Pin,
     process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
-use asya_for_git_git::{Found, Git, Install, Repository};
-use asya_for_git_model::{ObjectId, RepoPath, Revision};
+use asya_for_git_git::{CommitRequest, Committed, Control, Found, Git, Install, Part, Picked, Repository, Trashed, Wanted};
+use asya_for_git_model::{BranchName, Change, CommitText, Failure, FailureKind, ObjectId, RepoPath, Revision, Status};
 use tempfile::TempDir;
 
 /// A folder with a configuration of its own, and repositories in it.
@@ -127,4 +129,86 @@ pub(crate) fn object(id: &ObjectId) -> Revision {
 
 pub(crate) fn exists(file: &Path) -> bool {
     file.symlink_metadata().is_ok()
+}
+
+pub(crate) fn branch(name: &str) -> BranchName {
+    BranchName::new(name).unwrap()
+}
+
+pub(crate) fn text(summary: &str) -> CommitText {
+    CommitText { summary: summary.into(), description: String::new(), co_authors: Vec::new() }
+}
+
+pub(crate) fn read(boat: &Boat, name: &str) -> String {
+    String::from_utf8(fs::read(boat.root.join(name)).unwrap()).unwrap()
+}
+
+/// A trash like that of a system: a folder where things get other names.
+pub(crate) fn trash(folder: PathBuf) -> impl Fn(Vec<PathBuf>) -> Pin<Box<dyn Future<Output = Trashed> + Send>> + Send + Sync + 'static {
+    fs::create_dir_all(&folder).unwrap();
+    let count = AtomicUsize::new(0);
+    move |files| {
+        for file in files {
+            let number = count.fetch_add(1, Ordering::Relaxed);
+            fs::rename(&file, folder.join(format!("{number}-{}", file.file_name().unwrap().to_string_lossy()))).unwrap();
+        }
+        Box::pin(async { Trashed::default() })
+    }
+}
+
+/// A system without a trash.
+pub(crate) fn no_trash(files: Vec<PathBuf>) -> Pin<Box<dyn Future<Output = Trashed> + Send>> {
+    Box::pin(async { Trashed { stayed: files } })
+}
+
+/// The contents of all files below a folder, git's own left out.
+pub(crate) fn contents(folder: &Path) -> Vec<Vec<u8>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let kind = entry.file_type().unwrap();
+        if kind.is_file() {
+            found.push(fs::read(entry.path()).unwrap());
+        } else if kind.is_dir() && entry.file_name() != ".git" {
+            found.extend(contents(&entry.path()));
+        }
+    }
+    found
+}
+
+pub(crate) async fn status(repository: &Repository) -> Status {
+    repository.status(usize::MAX).await.unwrap().status
+}
+
+pub(crate) async fn changes(repository: &Repository, names: &[&str]) -> Vec<Change> {
+    let status = status(repository).await;
+    let find = |name: &&str| {
+        status.changes.iter().find(|change| change.path == path(name)).unwrap_or_else(|| panic!("{name} has no change")).clone()
+    };
+    names.iter().map(find).collect()
+}
+
+/// A commit of whole files.
+pub(crate) async fn request(repository: &Repository, summary: &str, names: &[&str]) -> CommitRequest {
+    let files = changes(repository, names).await.iter().map(|change| Picked { file: Wanted::from(change), part: Part::Whole }).collect();
+    let seen = status(repository).await.head.commit().cloned();
+    CommitRequest { text: text(summary), files, seen, amend: false, sign_off: false, hooks: true, empty: false }
+}
+
+pub(crate) async fn commit(repository: &Repository, summary: &str, names: &[&str]) -> Result<Committed, Failure> {
+    let request = request(repository, summary, names).await;
+    repository.commit(&request, &Control::default()).await
+}
+
+pub(crate) fn kind<T: std::fmt::Debug>(answer: Result<T, Failure>) -> FailureKind {
+    answer.unwrap_err().kind
+}
+
+/// A hook of the repository. It has to be there before the repository is opened.
+#[cfg(unix)]
+pub(crate) fn hook(boat: &Boat, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let file = boat.git_dir().join("hooks").join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
 }

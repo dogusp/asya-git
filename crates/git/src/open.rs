@@ -29,6 +29,14 @@ pub enum ObjectFormat {
 }
 
 impl ObjectFormat {
+    /// How long an id is.
+    pub(crate) fn digits(self) -> usize {
+        match self {
+            Self::Sha1 => 40,
+            Self::Sha256 => 64,
+        }
+    }
+
     /// The tree without a file. Git knows it in every repository, also where nobody ever wrote it.
     pub(crate) fn empty_tree(self) -> Revision {
         let id = match self {
@@ -63,7 +71,7 @@ pub struct Layout {
     pub shallow: bool,
     /// Only a part of the files is checked out.
     pub sparse: bool,
-    /// It was cloned without some contents. Reading does not fetch them; see [`content_is_missing`](crate::content_is_missing).
+    /// It was cloned without some contents. Reading does not fetch them: it fails with `ContentMissing`.
     pub partial: bool,
 }
 
@@ -239,8 +247,30 @@ impl Repository {
 
     /// What it means that a command of this repository failed with these words.
     pub(crate) fn refused(&self, stderr: &[u8]) -> Failure {
+        self.explained(b"", stderr)
+    }
+
+    pub(crate) fn explained(&self, stdout: &[u8], stderr: &[u8]) -> Failure {
         let scene = &self.guard.scene;
-        failure::explain(&Said { stdout: b"", stderr, folder: &scene.folder, git_dirs: &scene.git_dirs })
+        failure::explain(&Said { stdout, stderr, folder: &scene.folder, git_dirs: &scene.git_dirs })
+    }
+
+    pub(crate) fn git(&self) -> &Git {
+        &self.guard.scene.git
+    }
+
+    /// The same repository from another of its worktrees, if nothing there needs a new agreement.
+    pub(crate) async fn worktree_at(&self, folder: &Path) -> Result<Self, Failure> {
+        let found = Found::look(self.git(), folder).await?;
+        if found.layout.common_dir != self.guard.layout.common_dir {
+            return Err(Failure::new(FailureKind::RepositoryGone(folder.to_path_buf())));
+        }
+        let programs = found.programs().await?;
+        if !programs.is_empty() && !programs.is_within(&self.guard.agreed) {
+            return Err(Failure::new(FailureKind::NotTrusted));
+        }
+        let hash = programs.hash().to_owned();
+        found.open(&programs, Some(&hash))
     }
 }
 

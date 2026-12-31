@@ -62,6 +62,37 @@ impl Argument for RemoteAddress {
     }
 }
 
+/// A folder of this computer, with its whole path.
+pub(crate) struct Folder<'a>(pub(crate) &'a Path);
+
+impl Argument for Folder<'_> {
+    fn argument(&self) -> Result<OsString, NotOnThisSystem> {
+        // A whole path starts with a slash or a drive, never with a hyphen.
+        if self.0.is_absolute() { Ok(self.0.as_os_str().to_owned()) } else { Err(NotOnThisSystem) }
+    }
+}
+
+/// Words of somebody, for places where they can't be taken for an option: glued to one, or right behind one that takes a value.
+pub(crate) struct Words<'a>(pub(crate) &'a str);
+
+impl Argument for Words<'_> {
+    fn argument(&self) -> Result<OsString, NotOnThisSystem> {
+        if self.0.contains('\0') { Err(NotOnThisSystem) } else { Ok(self.0.into()) }
+    }
+}
+
+/// Bytes that Git gave or takes, for the same places as [`Words`].
+pub(crate) struct Raw<'a>(pub(crate) &'a [u8]);
+
+impl Argument for Raw<'_> {
+    fn argument(&self) -> Result<OsString, NotOnThisSystem> {
+        if self.0.contains(&0) {
+            return Err(NotOnThisSystem);
+        }
+        bytes::path(self.0).map(PathBuf::into_os_string).ok_or(NotOnThisSystem)
+    }
+}
+
 /// What stands behind `--`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Place {
@@ -83,12 +114,14 @@ pub(crate) struct Command {
     named: Option<Named>,
     git_dirs: Vec<PathBuf>,
     guard: Option<Arc<Guard>>,
+    changes_programs: bool,
     access: Access,
     input: Vec<u8>,
     limit: usize,
     progress: Option<UnboundedSender<Progress>>,
     cancel: CancellationToken,
     asking: Option<Asking>,
+    variables: Vec<(&'static str, OsString)>,
     wrong: Option<NotOnThisSystem>,
 }
 
@@ -105,12 +138,14 @@ impl Command {
             named: None,
             git_dirs: Vec::new(),
             guard: None,
+            changes_programs: false,
             access: Access::default(),
             input: Vec::new(),
             limit: LIMIT,
             progress: None,
             cancel: CancellationToken::new(),
             asking: None,
+            variables: Vec::new(),
             wrong: None,
         }
     }
@@ -137,10 +172,28 @@ impl Command {
     /// It changes the repository. What it starts, hooks above all, sees what it would see in a terminal: none of the options that make reading safe
     /// and quiet. A path is a pathspec then and is written as `:(literal)`, so this is for commands that take pathspecs. Afterwards the repository is looked
     /// through again before anything else runs in it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the operations that write"))]
     pub(crate) fn writes(mut self) -> Self {
+        self.changes_programs = true;
+        self.writes_inside()
+    }
+
+    /// Like [`writes`](Self::writes), for what changes only objects, refs or an index: nothing that could start something comes with it, so the repository
+    /// need not be looked through again.
+    pub(crate) fn writes_inside(mut self) -> Self {
         self.access.writes = true;
         self.settings.retain(|setting| *setting != NO_FOUND_BARE);
+        self
+    }
+
+    /// It reaches another computer, or a folder of this one if the user chose that as a remote.
+    pub(crate) fn reaches(mut self, folders: bool) -> Self {
+        (self.access.reaches, self.access.folders) = (true, folders);
+        self
+    }
+
+    /// A variable for it and what it starts.
+    pub(crate) fn variable(mut self, name: &'static str, value: impl Into<OsString>) -> Self {
+        self.variables.push((name, value.into()));
         self
     }
 
@@ -163,6 +216,19 @@ impl Command {
     /// A number glued to its option: `--skip=` and 20.
     pub(crate) fn number(mut self, option: &'static str, number: usize) -> Self {
         self.options.push(format!("{option}{number}").into());
+        self
+    }
+
+    /// Something checked glued to its option: `--initial-branch=` and a name.
+    pub(crate) fn glued(mut self, option: &'static str, value: &impl Argument) -> Self {
+        match value.argument() {
+            Ok(value) => {
+                let mut glued = OsString::from(option);
+                glued.push(value);
+                self.options.push(glued);
+            }
+            Err(wrong) => self.wrong = Some(wrong),
+        }
         self
     }
 
@@ -211,24 +277,21 @@ impl Command {
     }
 
     /// Stops git when the token is cancelled. The caller stays until git has ended. Dropping the future stops it too, but then nobody waits.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the operations that write; a read is dropped"))]
     pub(crate) fn cancelled_by(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
         self
     }
 
     /// Who hears how far it is.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the operations that write or reach a remote"))]
     pub(crate) fn tells(mut self, progress: UnboundedSender<Progress>) -> Self {
         self.progress = Some(progress);
         self
     }
 
     /// Lets git ask the app for a sign-in or a passphrase, and reach other computers.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the operations that reach a remote"))]
     pub(crate) fn may_ask(mut self, asking: Asking) -> Self {
         self.asking = Some(asking);
-        self.access.asks = true;
+        self.access.reaches = true;
         self
     }
 
@@ -254,7 +317,7 @@ impl Command {
             more = environment::asking(&asking, self.own_askpass().await?, count);
             key = Some(asking.key);
         }
-        let _changing = guard.filter(|_| self.access.writes).map(Changing::new);
+        let _changing = guard.filter(|_| self.changes_programs).map(Changing::new);
         self.start(more, key).await
     }
 
@@ -298,6 +361,7 @@ impl Command {
         let program = self.git.program().to_path_buf();
         let mut environment = environment::fixed(self.git.install(), self.named.as_ref(), self.access);
         environment.extend(more);
+        environment.extend(self.variables.into_iter().map(|(name, value)| (name.into(), Some(value))));
         let mut output = process::launch(Launch {
             arguments: arguments(self.name, &self.settings, self.options, self.values, self.paths, self.access.writes),
             program: program.clone(),

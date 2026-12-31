@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     bytes,
-    failure::without_secrets,
+    failure::{of_system, without_secrets},
     open::{Layout, Scene, ask_path},
     read::config::{self, Entry, Scope},
     run::is_program,
@@ -267,7 +267,7 @@ async fn waiting_commands(git_dir: PathBuf) -> Result<Vec<(Option<String>, Vec<u
         }
         Ok(commands)
     });
-    read.await.map_err(|error| unreadable(&named, &error))
+    read.await.map_err(|error| of_system(&named, &error))
 }
 
 /// `exec command`, or `x command`.
@@ -301,7 +301,7 @@ async fn with_scripts(commands: Vec<(Option<String>, Vec<u8>)>, folders: Vec<Pat
         }
         Ok(pieces)
     });
-    read.await.map_err(|error| unreadable(&named, &error))
+    read.await.map_err(|error| of_system(&named, &error))
 }
 
 /// The files below these folders that a command of a shell names. The shell is not followed: every word that is the name of a file counts, with and
@@ -490,7 +490,7 @@ async fn hooks(folder: Option<PathBuf>) -> Result<Vec<Piece>, Failure> {
         }
         Ok(found)
     });
-    found.await.map_err(|error| unreadable(&named, &error))
+    found.await.map_err(|error| of_system(&named, &error))
 }
 
 async fn off_thread<T: Send + 'static>(read: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
@@ -499,12 +499,6 @@ async fn off_thread<T: Send + 'static>(read: impl FnOnce() -> io::Result<T> + Se
 
 fn is_absent(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
-}
-
-fn unreadable(place: &Path, error: &io::Error) -> Failure {
-    let kind =
-        if error.kind() == io::ErrorKind::PermissionDenied { FailureKind::AccessDenied(place.to_path_buf()) } else { FailureKind::Unknown };
-    Failure::with_details(kind, format!("{}: {error}", place.display()))
 }
 
 #[cfg(test)]

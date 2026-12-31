@@ -11,13 +11,14 @@ use asya_for_git_model::{
     Upstream,
 };
 
-use super::compare::ONLY_EXACT_RENAMES;
+use super::{compare::ONLY_EXACT_RENAMES, log::damaged};
 use crate::{
     Repository,
     bytes::{self, Malformed},
-    failure::content_is_missing,
 };
 
+/// What stands there if `HEAD` names a branch whose ref can't be read.
+const UNKNOWN_BRANCH: &[u8] = b"# branch.head (unknown)";
 /// A file with a NUL in its first bytes has no lines, as Git itself decides (`buffer_is_binary`).
 const BINARY_LOOK: usize = 8000;
 
@@ -42,9 +43,12 @@ impl Repository {
         };
         let answer = match command("--find-renames").done().await {
             // To find a file that was renamed and changed, contents are compared, and a partial clone may not have them.
-            Err(failure) if content_is_missing(&failure) => command(ONLY_EXACT_RENAMES).done().await?,
+            Err(failure) if failure.kind == FailureKind::ContentMissing => command(ONLY_EXACT_RENAMES).done().await?,
             answer => answer?,
         };
+        if answer.stdout.split(|&byte| byte == 0).any(|line| line == UNKNOWN_BRANCH) {
+            return Err(damaged(&answer.stderr));
+        }
         let read = parse(&answer.stdout)?;
         // A branch without a commit is new or damaged. If it has one by now, somebody made it between the two questions.
         if matches!(read.head, Head::Unborn(_)) && !self.is_unborn().await? {

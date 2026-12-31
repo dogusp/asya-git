@@ -7,7 +7,10 @@ mod remote;
 mod secrets;
 mod words;
 
-use std::path::{Path, PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use asya_for_git_model::{BranchName, Failure, FailureKind, RepoPath};
 
@@ -26,6 +29,16 @@ pub(crate) struct Said<'a> {
     pub(crate) git_dirs: &'a [PathBuf],
 }
 
+/// What the system says about a file or folder of this computer.
+pub(crate) fn of_system(place: &Path, error: &io::Error) -> Failure {
+    let kind = match error.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => FailureKind::AccessDenied(place.to_path_buf()),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => FailureKind::DiskFull,
+        _ => FailureKind::Unknown,
+    };
+    Failure::with_details(kind, format!("{}: {error}", place.display()))
+}
+
 /// Only so much of the answer is searched: what matters stands at its end.
 const SEARCHED: usize = 256 * 1024;
 
@@ -38,13 +51,8 @@ pub(crate) fn explain(said: &Said<'_>) -> Failure {
     Failure::with_details(kind, details)
 }
 
-/// Whether this failed since a clone left out some contents ([`Layout::partial`](crate::Layout::partial)). Reading never fetches them by itself: that
-/// takes time and a sign-in, so it is offered to the user.
-#[must_use]
-pub fn content_is_missing(failure: &Failure) -> bool {
-    failure.kind == FailureKind::Unknown && is_missing(&failure.details)
-}
-
+/// A clone left out some contents ([`Layout::partial`](crate::Layout::partial)). Reading never fetches them by itself: that takes time and a sign-in,
+/// so it is offered to the user.
 fn is_missing(text: &str) -> bool {
     text.contains("lazy fetching disabled")
         || text.lines().any(|line| line.contains("could not fetch ") && line.contains(" from promisor remote"))
@@ -56,7 +64,7 @@ fn kind(text: &str, said: &Said<'_>) -> FailureKind {
     // compared with this repository too.
     let here: String = text.lines().filter(|line| !line.trim_start().starts_with("remote:")).flat_map(|line| [line, "\n"]).collect();
     if is_missing(&here) {
-        return FailureKind::Unknown;
+        return FailureKind::ContentMissing;
     }
     let first = [disk, identity, signing, large_files];
     let then = [state, hook, names, access];
@@ -389,10 +397,10 @@ mod tests {
             "warning: lazy fetching disabled; some objects may not be available\nfatal: could not fetch 12 from promisor remote",
             "fatal: transport 'https' not allowed\nfatal: could not fetch 12 from promisor remote",
         ] {
-            assert!(content_is_missing(&explained(text)), "{text}");
+            assert_eq!(explained(text).kind, FailureKind::ContentMissing, "{text}");
         }
-        assert!(!content_is_missing(&explained("fatal: bad object 12")));
-        assert!(!content_is_missing(&explained("remote: lazy fetching disabled")));
+        assert_eq!(explained("fatal: bad object 12").kind, FailureKind::Unknown);
+        assert_eq!(explained("remote: lazy fetching disabled").kind, FailureKind::Unknown);
     }
 
     #[test]

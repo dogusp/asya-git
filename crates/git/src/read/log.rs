@@ -81,7 +81,7 @@ impl Repository {
     }
 
     /// The commits before one, as Git sees them: at the end of a shallow history there are none.
-    pub(super) async fn parents(&self, commit: &ObjectId) -> Result<Vec<ObjectId>, Failure> {
+    pub(crate) async fn parents(&self, commit: &ObjectId) -> Result<Vec<ObjectId>, Failure> {
         let command = self.command("rev-list").options(&["--parents", "--max-count=1"]).end_of_options();
         let answer = command.value(commit).no_paths().done().await?;
         let line = bytes::one_answer(&answer.stdout);
@@ -90,7 +90,7 @@ impl Repository {
 
     /// Whether nothing was committed yet on the branch that is checked out: `HEAD` names a branch, and nothing at all stands under that name. A ref that
     /// is damaged, as after a power cut, has no commit either, but there the history is not empty, only its end is lost.
-    pub(super) async fn is_unborn(&self) -> Result<bool, Failure> {
+    pub(crate) async fn is_unborn(&self) -> Result<bool, Failure> {
         let head = self.command("rev-parse").options(&["--verify", "--quiet", "HEAD"]).done_with(&[0, 1]).await?;
         if head.code == Some(0) {
             return Ok(false);
@@ -119,9 +119,8 @@ impl Repository {
 }
 
 /// What is checked out can't be read.
-fn damaged(said: &[u8]) -> Failure {
-    let details = format!("The branch that is checked out is damaged: Git can't read its newest commit.\n{}", bytes::text(said).trim());
-    Failure::with_details(FailureKind::Unknown, details.trim_end())
+pub(super) fn damaged(said: &[u8]) -> Failure {
+    Failure::with_details(FailureKind::BranchDamaged, bytes::text(said).trim())
 }
 
 fn parse(answer: &[u8]) -> Result<Vec<Commit>, Malformed> {

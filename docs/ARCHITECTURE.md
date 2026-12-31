@@ -112,6 +112,14 @@ The whole group ends, a waiting askpass included; on Windows it stands in one jo
 | Delete a worktree | says how many files are uncommitted, then the folder goes to the trash and `worktree prune` tidies |
 | Clone | into a new folder beside the wanted one, renamed when whole; cut off: only the folder we made is removed |
 
+**Ignored files** that stand in the way of a switch, merge, rebase, pick or reset are never written over, though Git itself does that silently: the operation is refused and names
+them.
+
+**Undo records** are commits below `refs/asya-for-git/undo/`; tag objects are held below `refs/asya-for-git/kept/`. Taking back is refused if the branch or the index has moved
+since. After a forced push, a solved conflict, an operation given up and a removed worktree the old contents are only kept: there is no way back in one step.
+
+**One writing operation at a time** for each repository, across all its worktrees.
+
 **A running operation** (merge, rebase, cherry-pick, revert, bisect) is read from the repository at every refresh, so one that began in a terminal
 or before a restart is taken up. Bisect is shown, not driven.
 

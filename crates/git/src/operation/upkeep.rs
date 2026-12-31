@@ -1,0 +1,244 @@
+//! Small things around a repository: `.gitignore`, settings, submodules, Git LFS, and locks that were left.
+
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use asya_for_git_model::{Failure, FailureKind, RepoPath};
+
+use super::{Control, Course};
+use crate::{
+    ConfigKey, Git, Repository,
+    failure::of_system,
+    run::{Command, Raw, Words},
+};
+
+/// What Git is to pass over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ignored {
+    /// This file.
+    File(RepoPath),
+    /// This folder with all in it.
+    Folder(RepoPath),
+    /// All files with this ending, written without its dot.
+    Ending(String),
+}
+
+/// A lock that another program left, or still holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockFile {
+    /// The file.
+    pub path: PathBuf,
+    /// When it was written. A fresh one is mostly held by somebody who works.
+    pub written: SystemTime,
+    size: u64,
+}
+
+impl Repository {
+    /// Adds lines to the `.gitignore` at the root. What Git knows already stays known to it.
+    ///
+    /// # Errors
+    /// `AccessDenied` if it can't be written or is a link.
+    pub async fn ignore(&self, what: &[Ignored], control: &Control) -> Result<(), Failure> {
+        let _course = Course::begin(self, control).await?;
+        let root = self.layout().root.clone().ok_or_else(|| Failure::new(FailureKind::NotFound))?;
+        let file = root.join(".gitignore");
+        let old = match file.symlink_metadata() {
+            // It could lead anywhere, and what is there is not of this repository.
+            Ok(found) if !found.is_file() => return Err(Failure::new(FailureKind::AccessDenied(file))),
+            Ok(_) => fs::read(&file).map_err(|error| of_system(&file, &error))?,
+            Err(_) => Vec::new(),
+        };
+        let lines: Vec<_> = what
+            .iter()
+            .map(pattern)
+            .collect::<Option<_>>()
+            .ok_or_else(|| Failure::with_details(FailureKind::Unknown, "A name with a line break can't stand in a .gitignore."))?;
+        let added = added(&old, &lines);
+        // Only the end is written, so nothing that stands there can get lost.
+        let write = || fs::File::options().append(true).create(true).open(&file)?.write_all(&added);
+        write().map_err(|error| of_system(&file, &error))
+    }
+
+    /// Sets a setting of this repository, or takes it out.
+    ///
+    /// # Errors
+    /// If git does not take the value or another program holds the lock.
+    pub async fn set_setting(&self, key: &ConfigKey, value: Option<&str>, control: &Control) -> Result<(), Failure> {
+        let course = Course::begin(self, control).await?;
+        set(course.changing("config").option("--local"), key, value).await
+    }
+
+    /// Brings the submodules to the commits this repository names, and fetches those that are not here yet. One with changes in the way is left as it is.
+    ///
+    /// # Errors
+    /// Those of fetching.
+    pub async fn update_submodules(&self, control: &Control) -> Result<(), Failure> {
+        let course = Course::begin(self, control).await?;
+        let command = course.command("submodule").options(&["update", "--init", "--recursive", "--progress"]);
+        command.reaches(control.folders).done().await?;
+        Ok(())
+    }
+
+    /// Fetches the large files (Git LFS) of what is checked out.
+    ///
+    /// # Errors
+    /// `LfsMissing` if Git LFS is not installed, and those of fetching.
+    pub async fn pull_large_files(&self, control: &Control) -> Result<(), Failure> {
+        let course = Course::begin(self, control).await?;
+        course.command("lfs").option("pull").reaches(false).done().await?;
+        Ok(())
+    }
+
+    /// Lets Git LFS keep files from now on: writes it into `.gitattributes` and sets up its hooks here.
+    ///
+    /// # Errors
+    /// `LfsMissing` if Git LFS is not installed.
+    pub async fn track_large_files(&self, what: &Ignored, control: &Control) -> Result<(), Failure> {
+        let course = Course::begin(self, control).await?;
+        course.changing("lfs").options(&["install", "--local"]).done().await?;
+        let command = course.changing("lfs").option("track");
+        let command = match what {
+            Ignored::Ending(ending) => command.value(&Words("--")).value(&Raw(format!("*.{ending}").as_bytes())),
+            // A name, not a pattern.
+            Ignored::File(path) => command.option("--filename").value(&Words("--")).value(&Raw(path.as_bytes())),
+            Ignored::Folder(path) => command.value(&Words("--")).value(&Raw(&[&escaped(path.as_bytes())[..], b"/**"].concat())),
+        };
+        command.done().await?;
+        Ok(())
+    }
+
+    /// Looks at a lock that a failure named. None if it is gone or not one of this repository.
+    #[must_use]
+    pub fn look_at_lock(&self, path: &Path) -> Option<LockFile> {
+        let layout = self.layout();
+        let ours = [&layout.git_dir, &layout.common_dir].iter().any(|folder| path.starts_with(folder));
+        let plain = path.components().all(|part| !matches!(part, std::path::Component::ParentDir));
+        if !ours || !plain || path.extension().is_none_or(|ending| ending != "lock") {
+            return None;
+        }
+        let found = path.symlink_metadata().ok().filter(fs::Metadata::is_file)?;
+        Some(LockFile { path: path.to_path_buf(), written: found.modified().ok()?, size: found.len() })
+    }
+
+    /// Removes a lock on the user's word. If it is not the one that was looked at, somebody is at work, and it stays.
+    ///
+    /// # Errors
+    /// `ChangedMeanwhile` then, `AccessDenied` if the system refuses.
+    pub async fn remove_lock(&self, lock: &LockFile, control: &Control) -> Result<(), Failure> {
+        // None of ours is held while it is our turn.
+        let _course = Course::begin(self, control).await?;
+        if self.look_at_lock(&lock.path).as_ref() != Some(lock) {
+            return Err(Failure::new(FailureKind::ChangedMeanwhile));
+        }
+        fs::remove_file(&lock.path).map_err(|error| of_system(&lock.path, &error))
+    }
+}
+
+impl Git {
+    /// Sets a setting of the user for all repositories, or takes it out.
+    ///
+    /// # Errors
+    /// If git does not take the value or the file can't be written.
+    pub async fn set_global_setting(&self, key: &ConfigKey, value: Option<&str>) -> Result<(), Failure> {
+        set(self.command("config").writes().option("--global"), key, value).await
+    }
+}
+
+async fn set(command: Command, key: &ConfigKey, value: Option<&str>) -> Result<(), Failure> {
+    let key = Words(key.as_str());
+    match value {
+        Some(value) => command.option("--replace-all").value(&key).value(&Words(value)).done().await?,
+        // 5: it was not set.
+        None => command.option("--unset-all").value(&key).done_with(&[0, 5]).await?,
+    };
+    Ok(())
+}
+
+/// The line for `.gitignore` (gitignore(5)). None if there is none for it.
+fn pattern(what: &Ignored) -> Option<Vec<u8>> {
+    let line = match what {
+        // The slash in front ties it to the root, and what follows is neither a comment nor an exception.
+        Ignored::File(path) => [&b"/"[..], &escaped(path.as_bytes())[..]].concat(),
+        Ignored::Folder(path) => [&b"/"[..], &escaped(path.as_bytes())[..], b"/"].concat(),
+        Ignored::Ending(ending) => [&b"*."[..], &escaped(ending.as_bytes())[..]].concat(),
+    };
+    (!line.contains(&b'\n')).then_some(line)
+}
+
+/// A name that is not taken for a pattern. Spaces at the end would be cut off.
+fn escaped(name: &[u8]) -> Vec<u8> {
+    let kept = name.iter().rposition(|&byte| byte != b' ').map_or(0, |last| last + 1);
+    let mut out = Vec::with_capacity(name.len());
+    for (place, &byte) in name.iter().enumerate() {
+        if matches!(byte, b'\\' | b'*' | b'?' | b'[') || (byte == b' ' && place >= kept) {
+            out.push(b'\\');
+        }
+        out.push(byte);
+    }
+    out
+}
+
+/// What has to be written at the end of a file so that these lines stand in it, with its own ends of lines.
+fn added(old: &[u8], lines: &[Vec<u8>]) -> Vec<u8> {
+    let end: &[u8] = if old.windows(2).any(|pair| pair == b"\r\n") { b"\r\n" } else { b"\n" };
+    let there: Vec<_> = old.split(|&byte| byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line)).collect();
+    let new: Vec<_> = lines.iter().filter(|line| !there.contains(&&line[..])).collect();
+    let mut out = Vec::new();
+    if !new.is_empty() && !old.is_empty() && !old.ends_with(b"\n") {
+        out.extend_from_slice(end);
+    }
+    for line in new {
+        out.extend_from_slice(line);
+        out.extend_from_slice(end);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn file(name: &str) -> Ignored {
+        Ignored::File(RepoPath::new(name).unwrap())
+    }
+
+    #[test]
+    fn names_are_no_patterns() {
+        for (what, line) in [
+            (file("#a"), Some("/#a")),
+            (file("a*[b]?\\ "), Some("/a\\*\\[b]\\?\\\\\\ ")),
+            (file("a b"), Some("/a b")),
+            (file("a\nb"), None),
+            (Ignored::Folder(RepoPath::new("a/b").unwrap()), Some("/a/b/")),
+            (Ignored::Ending("log".into()), Some("*.log")),
+        ] {
+            assert_eq!(pattern(&what).map(|line| String::from_utf8(line).unwrap()).as_deref(), line);
+        }
+    }
+
+    #[test]
+    fn lines_are_added_once() {
+        let lines = [b"/a".to_vec(), b"/b".to_vec()];
+        assert_eq!(added(b"", &lines), b"/a\n/b\n");
+        assert_eq!(added(b"/a", &lines), b"\n/b\n");
+        assert_eq!(added(b"/a\r\n", &lines), b"/b\r\n");
+        assert_eq!(added(b"/a\n/b\n", &lines), b"");
+    }
+
+    proptest! {
+        #[test]
+        fn what_was_there_stays(old in proptest::collection::vec(any::<u8>(), 0..40), name in "[a-z*# ]{1,8}") {
+            let line = pattern(&file(&name)).unwrap();
+            let new = [&old[..], &added(&old, std::slice::from_ref(&line))].concat();
+            prop_assert!(new.starts_with(&old));
+            let is_there = new.split(|&byte| byte == b'\n').any(|found| found.strip_suffix(b"\r").unwrap_or(found) == line);
+            prop_assert!(is_there);
+        }
+    }
+}

@@ -35,7 +35,7 @@ impl Repository {
         Ok(stashes)
     }
 
-    async fn stashed_files(&self, stash: &ObjectId, new_files: bool) -> Result<Vec<RepoPath>, Failure> {
+    pub(crate) async fn stashed_files(&self, stash: &ObjectId, new_files: bool) -> Result<Vec<RepoPath>, Failure> {
         let changed = self
             .command("diff-tree")
             .options(&["-r", "-z", "--name-only", "--no-renames", "--no-ext-diff"])
@@ -83,7 +83,7 @@ fn origin(message: &[u8]) -> StashOrigin {
         .map_or(StashOrigin::Elsewhere, StashOrigin::Ours)
 }
 
-pub(super) fn parse_paths(answer: &[u8]) -> Result<Vec<RepoPath>, Malformed> {
+pub(crate) fn parse_paths(answer: &[u8]) -> Result<Vec<RepoPath>, Malformed> {
     let Some(answer) = answer.strip_suffix(b"\0") else {
         return if answer.is_empty() { Ok(Vec::new()) } else { Err(Malformed("a list of files was cut off")) };
     };

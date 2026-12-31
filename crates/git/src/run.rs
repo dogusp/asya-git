@@ -14,7 +14,7 @@ use std::{
 
 use asya_for_git_model::{Failure, FailureKind};
 
-pub(crate) use command::{Argument, Command, NO_FOUND_BARE};
+pub(crate) use command::{Argument, Command, Folder, NO_FOUND_BARE, Raw, Words};
 pub use environment::Asking;
 pub(crate) use environment::Named;
 use process::system;

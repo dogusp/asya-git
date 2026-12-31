@@ -1,0 +1,734 @@
+//! What can be taken back.
+//!
+//! Before an operation changes something, a commit of our own is made and `refs/asya-for-git/undo/<number>` set to it. Its parents are the commits that would
+//! be lost, so that `gc` can't take them; its message says in lines for programs what was done and what stood where. The last twenty are kept.
+//!
+//! Something is taken back only if it still stands as the operation left it. Whatever came after it is newer work, and nothing newer is ever given up
+//! for something older.
+
+use std::{path::PathBuf, time::SystemTime};
+
+use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, RefName, Revision, Status};
+
+use super::{Control, Course, branch_of, busy, dirty, nothing_waits};
+use crate::{
+    Repository,
+    bytes::{self, Malformed},
+    read::ConfigKey,
+    run::{Raw, Words},
+};
+
+const UNDO: &str = "refs/asya-for-git/undo/";
+/// Tags have objects of their own, and a commit can't have one as its parent.
+const KEPT: &str = "refs/asya-for-git/kept/";
+/// So many are kept for each repository.
+const MOST: usize = 20;
+/// The first line of our commits.
+const TITLE: &str = "asya-for-git: something that can be taken back";
+/// Git reads a commit with thousands of parents slowly.
+const PARENTS: usize = 200;
+
+/// What an [`Undo`] takes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Takes {
+    /// A commit.
+    Commit,
+    /// A commit that took the place of the last one.
+    Amend,
+    /// The undoing of a commit, or of anything else: it is done again.
+    Undo,
+    /// A merge.
+    Merge,
+    /// A merge that became one commit.
+    SquashMerge,
+    /// What a pull brought.
+    Pull,
+    /// A rebase.
+    Rebase,
+    /// Commits that were joined, renamed or put in another order.
+    Rewrite,
+    /// Commits copied from elsewhere.
+    CherryPick,
+    /// Commits that take back others.
+    Revert,
+    /// A reset.
+    Reset,
+    /// What was staged of discarded files. The files themselves are in the trash.
+    Discard,
+    /// A stash that was dropped, replaced or brought back.
+    DropStash,
+    /// A branch that was deleted here or at a remote.
+    DeleteBranch,
+    /// A tag that was deleted.
+    DeleteTag,
+    /// A remote that was removed, with what was fetched from it.
+    RemoveRemote,
+    /// The commits a forced push replaced at the remote.
+    ForcePush,
+    /// What was checked out and staged in a worktree that was removed.
+    RemoveWorktree,
+    /// The solutions in a merge or the like that was given up.
+    Abort,
+    /// The file as it was before a conflict in it was solved.
+    Solve,
+}
+
+const TAKES: &[(Takes, &str)] = &[
+    (Takes::Commit, "commit"),
+    (Takes::Amend, "amend"),
+    (Takes::Undo, "undo"),
+    (Takes::Merge, "merge"),
+    (Takes::SquashMerge, "squash-merge"),
+    (Takes::Pull, "pull"),
+    (Takes::Rebase, "rebase"),
+    (Takes::Rewrite, "rewrite"),
+    (Takes::CherryPick, "cherry-pick"),
+    (Takes::Revert, "revert"),
+    (Takes::Reset, "reset"),
+    (Takes::Discard, "discard"),
+    (Takes::DropStash, "drop-stash"),
+    (Takes::DeleteBranch, "delete-branch"),
+    (Takes::DeleteTag, "delete-tag"),
+    (Takes::RemoveRemote, "remove-remote"),
+    (Takes::ForcePush, "force-push"),
+    (Takes::RemoveWorktree, "remove-worktree"),
+    (Takes::Abort, "abort"),
+    (Takes::Solve, "solve"),
+];
+
+/// Whether it can be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UndoState {
+    /// Yes, as long as nothing newer came after it.
+    Ready,
+    /// The operation still waits for the user, or it was cut off.
+    Unfinished,
+    /// Not by one step: the contents are kept, in [`Undo::kept`], and can be looked at.
+    OnlyKept,
+}
+
+/// Something that can be taken back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undo {
+    /// Its number. Later ones have higher ones.
+    pub number: u64,
+    /// What it takes back.
+    pub takes: Takes,
+    /// Whether it can be.
+    pub state: UndoState,
+    /// When it was done.
+    pub made: SystemTime,
+    /// The branch or tag it is about, if it is only one.
+    pub reference: Option<RefName>,
+    /// Where that or `HEAD` stood before.
+    pub before: Option<ObjectId>,
+    /// And after it.
+    pub after: Option<ObjectId>,
+    /// Commits that hold contents nothing else may hold.
+    pub kept: Vec<ObjectId>,
+}
+
+/// A ref, or `HEAD` without a branch, that stood somewhere else before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Move {
+    pub(super) name: Option<RefName>,
+    pub(super) before: Option<ObjectId>,
+    pub(super) after: Option<ObjectId>,
+}
+
+/// What stands in the message of our commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Record {
+    pub(super) takes: Takes,
+    pub(super) finished: bool,
+    /// Whether the files go along with the commit, or stay as they are.
+    pub(super) follow: bool,
+    /// Where it was done, by the folder of git for that worktree.
+    pub(super) worktree: PathBuf,
+    pub(super) moves: Vec<Move>,
+    /// The trees of the user's index before and after.
+    pub(super) index: Option<(ObjectId, Option<ObjectId>)>,
+    /// Changes that were put away on the way and come back with it.
+    pub(super) away: Option<ObjectId>,
+    /// A stash and its message.
+    pub(super) stash: Option<(ObjectId, Vec<u8>)>,
+    pub(super) settings: Vec<(String, Vec<u8>)>,
+    /// The message for a commit that is only made when the user goes on.
+    pub(super) message: Option<String>,
+    /// Commits or trees that are only kept.
+    pub(super) kept: Vec<ObjectId>,
+}
+
+/// A record that has its ref.
+#[derive(Debug, Clone)]
+pub(super) struct Kept {
+    pub(super) number: u64,
+    pub(super) record: Record,
+    made: SystemTime,
+    id: ObjectId,
+}
+
+impl Record {
+    pub(super) fn new(course: &Course<'_>, takes: Takes) -> Self {
+        Self {
+            takes,
+            finished: false,
+            follow: false,
+            worktree: course.repository.layout().git_dir.clone(),
+            moves: Vec::new(),
+            index: None,
+            away: None,
+            stash: None,
+            settings: Vec::new(),
+            message: None,
+            kept: Vec::new(),
+        }
+    }
+
+    /// `HEAD` moves, with its branch if it has one.
+    pub(super) fn moving(mut self, name: Option<RefName>, before: Option<ObjectId>, after: Option<ObjectId>) -> Self {
+        self.moves.push(Move { name, before, after });
+        self
+    }
+
+    fn state(&self) -> UndoState {
+        if self.moves.is_empty() && self.stash.is_none() && self.index.is_none() && self.settings.is_empty() {
+            UndoState::OnlyKept
+        } else if self.finished {
+            UndoState::Ready
+        } else {
+            UndoState::Unfinished
+        }
+    }
+
+    fn write(&self) -> String {
+        let hex = |bytes: &[u8]| if bytes.is_empty() { "-".to_owned() } else { bytes::hex(bytes) };
+        let id = |id: &Option<ObjectId>| id.as_ref().map_or_else(|| "-".to_owned(), ToString::to_string);
+        let takes = TAKES.iter().find(|(takes, _)| *takes == self.takes).map_or("", |(_, word)| word);
+        let mut lines = vec![TITLE.to_owned(), String::new(), format!("takes {takes}")];
+        if self.finished {
+            lines.push("finished".to_owned());
+        }
+        if self.follow {
+            lines.push("follow".to_owned());
+        }
+        lines.push(format!("worktree {}", hex(bytes::of(self.worktree.as_os_str()))));
+        for Move { name, before, after } in &self.moves {
+            let name = name.as_ref().map_or_else(|| "HEAD".to_owned(), |name| hex(name.as_bytes()));
+            lines.push(format!("move {name} {} {}", id(before), id(after)));
+        }
+        if let Some((before, after)) = &self.index {
+            lines.push(format!("index {before} {}", id(after)));
+        }
+        lines.extend(self.away.iter().map(|away| format!("away {away}")));
+        lines.extend(self.stash.iter().map(|(stash, message)| format!("stash {stash} {}", hex(message))));
+        lines.extend(self.settings.iter().map(|(key, value)| format!("setting {} {}", hex(key.as_bytes()), hex(value))));
+        lines.extend(self.message.iter().map(|message| format!("message {}", hex(message.as_bytes()))));
+        lines.extend(self.kept.iter().map(|kept| format!("kept {kept}")));
+        lines.push(String::new());
+        lines.join("\n")
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let mut lines = text.strip_prefix(TITLE)?.lines().filter(|line| !line.is_empty());
+        let takes = lines.next()?.strip_prefix("takes ")?;
+        let takes = TAKES.iter().find(|(_, word)| *word == takes)?.0;
+        let mut record = Self {
+            takes,
+            finished: false,
+            follow: false,
+            worktree: PathBuf::new(),
+            moves: Vec::new(),
+            index: None,
+            away: None,
+            stash: None,
+            settings: Vec::new(),
+            message: None,
+            kept: Vec::new(),
+        };
+        let id = |word: &str| bytes::id(word.as_bytes());
+        let maybe = |word: &str| if word == "-" { Some(None) } else { id(word).map(Some) };
+        for line in lines {
+            let words: Vec<_> = line.split(' ').collect();
+            match words[..] {
+                ["finished"] => record.finished = true,
+                ["follow"] => record.follow = true,
+                ["worktree", folder] => record.worktree = bytes::path(&unhex(folder)?)?,
+                ["move", name, before, after] => {
+                    let name = if name == "HEAD" { None } else { Some(RefName::new(unhex(name)?).ok()?) };
+                    record.moves.push(Move { name, before: maybe(before)?, after: maybe(after)? });
+                }
+                ["index", before, after] => record.index = Some((id(before)?, maybe(after)?)),
+                ["away", away] => record.away = Some(id(away)?),
+                ["stash", stash, message] => record.stash = Some((id(stash)?, unhex(message)?)),
+                ["setting", key, value] => record.settings.push((String::from_utf8(unhex(key)?).ok()?, unhex(value)?)),
+                ["message", message] => record.message = Some(String::from_utf8(unhex(message)?).ok()?),
+                ["kept", kept] => record.kept.push(id(kept)?),
+                _ => return None,
+            }
+        }
+        Some(record)
+    }
+
+    /// All that must not get lost: commits, trees and tags.
+    fn holds(&self) -> Vec<&ObjectId> {
+        let moves = self.moves.iter().filter_map(|moved| moved.before.as_ref());
+        let index = self.index.iter().map(|(before, _)| before);
+        let stash = self.stash.iter().map(|(stash, _)| stash);
+        moves.chain(index).chain(&self.away).chain(stash).chain(&self.kept).collect()
+    }
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text == "-" {
+        return Some(Vec::new());
+    }
+    let digits: Vec<_> = text.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
+    digits.chunks(2).map(|pair| u8::try_from(pair.first()? * 16 + pair.get(1)?).ok()).collect()
+}
+
+fn undo_ref(number: u64) -> Result<RefName, Failure> {
+    Ok(RefName::new(format!("{UNDO}{number}")).map_err(|_| Malformed("a number"))?)
+}
+
+impl Repository {
+    /// What can be taken back, the newest first.
+    ///
+    /// # Errors
+    /// If git fails.
+    pub async fn undos(&self) -> Result<Vec<Undo>, Failure> {
+        Ok(self.records().await?.into_iter().map(shown).collect())
+    }
+
+    /// The records, the newest first. One that can't be read was made by a later version of this app and is left alone.
+    pub(super) async fn records(&self) -> Result<Vec<Kept>, Failure> {
+        let format = "--format=%(refname)%00%(objectname)%00%(committerdate:raw)%00%(contents)%00";
+        let answer = self.command("for-each-ref").option(format).value(&Words(UNDO)).done().await?;
+        let mut records: Vec<_> = bytes::records(&answer.stdout, 4)?.into_iter().filter_map(|record| parse(&record)).collect();
+        records.sort_by_key(|kept| std::cmp::Reverse(kept.number));
+        Ok(records)
+    }
+
+    /// Takes something back. That can mostly be taken back again: it is an [`Undo`] itself then, and its number is the answer. A branch, a tag, a remote or a
+    /// stash that came back is simply deleted again.
+    ///
+    /// # Errors
+    /// `ChangedMeanwhile` if something newer came after it, `WouldOverwrite` if files have changes that would be lost, `Conflicts` while a merge or
+    /// the like waits, `BranchElsewhere` if another worktree has the branch out, `Exists` if a setting is there again. Nothing was changed then.
+    pub async fn take_back(&self, number: u64, control: &Control) -> Result<Option<u64>, Failure> {
+        let course = Course::begin(self, control).await?;
+        let kept = self.records().await?.into_iter().find(|kept| kept.number == number);
+        let kept = kept.ok_or_else(|| Failure::new(FailureKind::ChangedMeanwhile))?;
+        course.take_back(&kept).await
+    }
+
+    /// Forgets that something could be taken back.
+    ///
+    /// # Errors
+    /// If git fails.
+    pub async fn forget(&self, number: u64) -> Result<(), Failure> {
+        let control = Control::default();
+        let course = Course::begin(self, &control).await?;
+        match self.records().await?.iter().find(|kept| kept.number == number) {
+            Some(kept) => course.forget(kept).await,
+            None => Ok(()),
+        }
+    }
+}
+
+fn parse(record: &[&[u8]]) -> Option<Kept> {
+    let [name, id, made, text] = record[..] else { return None };
+    let number = bytes::number(name.strip_prefix(UNDO.as_bytes())?)?;
+    Some(Kept { number, id: bytes::id(id)?, made: bytes::moment(made).0, record: Record::read(std::str::from_utf8(text).ok()?)? })
+}
+
+fn shown(kept: Kept) -> Undo {
+    let Kept { number, record, made, .. } = kept;
+    let state = record.state();
+    let only = if let [only] = &record.moves[..] { Some(only.clone()) } else { None };
+    let (reference, before, after) = only.map_or((None, None, None), |only| (only.name, only.before, only.after));
+    let kept = record.kept.into_iter().chain(record.stash.map(|(stash, _)| stash)).chain(record.away).collect();
+    Undo { number, takes: record.takes, state, made, reference, before, after, kept }
+}
+
+impl Course<'_> {
+    /// Keeps what an operation is about to change.
+    pub(super) async fn keep(&self, record: Record) -> Result<Kept, Failure> {
+        let id = self.write_record(&record).await?;
+        let records = self.repository.records().await?;
+        let mut number = records.first().map_or(1, |newest| newest.number + 1);
+        // Another program, a second app for one, may take the same number.
+        loop {
+            let name = undo_ref(number)?;
+            let order = [&b"create "[..], name.as_bytes(), b"\0", id.as_str().as_bytes(), b"\0"].concat();
+            match self.tidy("update-ref").options(&["--stdin", "-z"]).input(order).done().await {
+                Ok(_) => break,
+                Err(_) if self.at(Some(&name)).await?.is_some() => number += 1,
+                Err(failure) => return Err(failure),
+            }
+        }
+        let kept = Kept { number, record, made: SystemTime::now(), id };
+        self.keep_tags(&kept).await?;
+        for old in records.iter().skip(MOST - 1) {
+            self.forget(old).await?;
+        }
+        Ok(kept)
+    }
+
+    /// The operation is done: from now on it can be taken back. Where the refs stand now is read, not guessed.
+    pub(super) async fn finish(&self, mut kept: Kept) -> Result<u64, Failure> {
+        for moved in &mut kept.record.moves {
+            moved.after = self.at(moved.name.as_ref()).await?;
+        }
+        if let Some((_, after)) = &mut kept.record.index {
+            *after = Some(self.staged_tree().await?);
+        }
+        kept.record.finished = true;
+        kept.record.message = None;
+        self.rewrite_record(&mut kept).await?;
+        Ok(kept.number)
+    }
+
+    /// Writes a record again after something in it changed.
+    pub(super) async fn rewrite_record(&self, kept: &mut Kept) -> Result<(), Failure> {
+        let id = self.write_record(&kept.record).await?;
+        let name = undo_ref(kept.number)?;
+        let order = [&b"update "[..], name.as_bytes(), b"\0", id.as_str().as_bytes(), b"\0", kept.id.as_str().as_bytes(), b"\0"].concat();
+        self.tidy("update-ref").options(&["--stdin", "-z"]).input(order).done().await?;
+        kept.id = id;
+        Ok(())
+    }
+
+    /// Nothing was changed after all, or it is too old.
+    pub(super) async fn forget(&self, kept: &Kept) -> Result<(), Failure> {
+        let mut order = Vec::new();
+        for name in std::iter::once(undo_ref(kept.number)?).chain(self.kept_tags(kept.number).await?) {
+            order.extend([&b"delete "[..], name.as_bytes(), b"\0\0"].concat());
+        }
+        self.tidy("update-ref").options(&["--stdin", "-z"]).input(order).done().await?;
+        Ok(())
+    }
+
+    /// The record of an operation that waits in this worktree.
+    pub(super) async fn unfinished(&self) -> Result<Option<Kept>, Failure> {
+        let here = &self.repository.layout().git_dir;
+        let records = self.repository.records().await?;
+        Ok(records.into_iter().find(|kept| kept.record.state() == UndoState::Unfinished && kept.record.worktree == *here))
+    }
+
+    async fn write_record(&self, record: &Record) -> Result<ObjectId, Failure> {
+        let mut parents = Vec::new();
+        for (id, kind) in self.kinds(&record.holds()).await? {
+            match kind.as_str() {
+                "commit" => parents.push(id),
+                "tree" => parents.push(self.own_commit(&Revision::Object(id), &[], "asya-for-git: files that are kept\n").await?),
+                // A tag gets a ref of its own; a file never stands here.
+                _ => {}
+            }
+        }
+        parents.sort();
+        parents.dedup();
+        let empty = self.repository.layout().objects.empty_tree();
+        while parents.len() > PARENTS {
+            let mut joined = Vec::new();
+            for some in parents.chunks(PARENTS) {
+                joined.push(self.own_commit(&empty, some, "asya-for-git: commits that are kept\n").await?);
+            }
+            parents = joined;
+        }
+        self.own_commit(&empty, &parents, &record.write()).await
+    }
+
+    /// A commit of ours. `commit-tree` starts no hook and signs nothing.
+    async fn own_commit(&self, tree: &Revision, parents: &[ObjectId], message: &str) -> Result<ObjectId, Failure> {
+        let command =
+            parents.iter().fold(self.tidy("commit-tree").value(tree), |command, parent| command.value(&Words("-p")).value(parent));
+        let command = command.value(&Words("-F")).value(&Words("-")).input(message.into());
+        // It needs no name of the user.
+        let people =
+            ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"].into_iter().fold(command, |command, name| command.variable(name, "Asya for Git"));
+        let addresses = ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"];
+        let command = addresses.into_iter().fold(people, |command, name| command.variable(name, "asya-for-git@localhost"));
+        let answer = command.done().await?;
+        Ok(bytes::id(bytes::one_answer(&answer.stdout)).ok_or(Malformed("the id of a commit"))?)
+    }
+
+    /// What kind each of these objects is. Those that are not there are left out: a ref can stand at nothing in a damaged repository.
+    async fn kinds(&self, ids: &[&ObjectId]) -> Result<Vec<(ObjectId, String)>, Failure> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let question = ids.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
+        let answer = self.repository.command("cat-file").option("--batch-check").input(question).done().await?;
+        let lines = answer.stdout.split(|&byte| byte == b'\n');
+        let kinds = lines.filter_map(|line| {
+            let mut words = line.split(|&byte| byte == b' ');
+            let (id, kind) = (bytes::id(words.next()?)?, bytes::text(words.next()?));
+            words.next().map(|_| (id, kind))
+        });
+        Ok(kinds.collect())
+    }
+
+    async fn keep_tags(&self, kept: &Kept) -> Result<(), Failure> {
+        let mut order = Vec::new();
+        for (place, (id, _)) in self.kinds(&kept.record.holds()).await?.into_iter().filter(|(_, kind)| kind == "tag").enumerate() {
+            order.extend(format!("create {KEPT}{}/{place}\0{id}\0", kept.number).into_bytes());
+        }
+        if !order.is_empty() {
+            self.tidy("update-ref").options(&["--stdin", "-z"]).input(order).done().await?;
+        }
+        Ok(())
+    }
+
+    async fn kept_tags(&self, number: u64) -> Result<Vec<RefName>, Failure> {
+        let below = format!("{KEPT}{number}/");
+        let answer = self.repository.command("for-each-ref").option("--format=%(refname)").value(&Words(&below)).done().await?;
+        Ok(answer.stdout.split(|&byte| byte == b'\n').filter_map(|name| RefName::new(name).ok()).collect())
+    }
+
+    async fn take_back(&self, kept: &Kept) -> Result<Option<u64>, Failure> {
+        let changed = || Failure::new(FailureKind::ChangedMeanwhile);
+        let record = &kept.record;
+        if record.state() != UndoState::Ready {
+            return Err(changed());
+        }
+        let here = record.worktree == self.repository.layout().git_dir;
+        let bare = self.repository.layout().bare;
+        let status = if bare { None } else { Some(self.status().await?) };
+        let place = Place { files: status.is_some(), here, on: status.as_ref().and_then(|status| branch_of(&status.head)) };
+        self.stands_as_left(record, status.as_ref(), &place).await?;
+        let head = record.moves.iter().find(|moved| place.is_head(moved));
+        self.go_on()?;
+
+        // It can be done again after that, and whatever only the state of now holds is still there if this is cut off.
+        let mut again = Record::new(self, Takes::Undo);
+        again.follow = record.follow;
+        again.moves =
+            record.moves.iter().map(|moved| Move { name: moved.name.clone(), before: moved.after.clone(), after: None }).collect();
+        again.index = record.index.as_ref().and_then(|(_, after)| Some((after.clone()?, None)));
+        let again = self.keep(again).await?;
+        let moved = async {
+            let order = order(record.moves.iter().filter(|moved| !place.is_head(moved)));
+            if !order.is_empty() {
+                self.tidy("update-ref").options(&["--stdin", "-z"]).input(order).done().await?;
+            }
+            match head {
+                Some(head) => self.head_to(head.after.as_ref(), head.before.as_ref(), record.follow).await,
+                None => Ok(()),
+            }
+        };
+        if let Err(failure) = moved.await {
+            self.forget(&again).await?;
+            return Err(failure);
+        }
+        // From here on nothing that fails may leave the record behind as if it had not been used, or take it away before all came back.
+        if let Some((before, _)) = &record.index {
+            self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(before.clone()))).await?;
+            self.refresh().await;
+        }
+        for (key, value) in &record.settings {
+            let command = self.repository.command("config").writes().options(&["--local", "--add"]).value(&Words(key));
+            command.value(&Raw(value)).done().await?;
+        }
+        if let Some((stash, message)) = &record.stash {
+            self.tidy("stash").option("store").value(&Words("--message")).value(&Raw(message)).value(stash).done().await?;
+        }
+        if let Some(away) = &record.away {
+            self.unstash(away).await?;
+        }
+        self.forget(kept).await?;
+        if record.index.is_none() && record.moves.iter().all(|moved| moved.after.is_none()) && head.is_none() {
+            self.forget(&again).await?;
+            return Ok(None);
+        }
+        self.finish(again).await.map(Some)
+    }
+
+    /// Whether everything is as the operation left it, and nothing stands where something comes back.
+    async fn stands_as_left(&self, record: &Record, status: Option<&Status>, place: &Place) -> Result<(), Failure> {
+        let changed = || Failure::new(FailureKind::ChangedMeanwhile);
+        let is_head = |moved: &Move| place.is_head(moved);
+        // Everything has to stand as it was left.
+        for moved in &record.moves {
+            if self.at(moved.name.as_ref()).await? != moved.after || (moved.name.is_none() && !is_head(moved)) {
+                return Err(changed());
+            }
+        }
+        if let Some((_, after)) = &record.index
+            && (!place.here || record.moves.iter().any(|moved| !is_head(moved)) || Some(self.staged_tree().await?) != *after)
+        {
+            return Err(changed());
+        }
+        for (key, _) in &record.settings {
+            if let Ok(name) = ConfigKey::new(key.as_str())
+                && self.repository.setting(&name).await?.is_some_and(|found| found.scope == crate::Scope::Local)
+            {
+                return Err(Failure::new(FailureKind::Exists(key.clone())));
+            }
+        }
+        let head = record.moves.iter().find(|moved| is_head(moved));
+        if head.is_none() && record.away.is_some() {
+            // Changes that were put away belong to that branch.
+            return Err(changed());
+        }
+        // In a rebase no branch is checked out, but one is waited for.
+        if let Some(status) = status.filter(|_| !record.moves.is_empty() || record.index.is_some()) {
+            nothing_waits(status)?;
+        }
+        if let (Some(head), Some(status), true) = (head, status, record.follow) {
+            let files = dirty(status);
+            if !files.is_empty() {
+                return Err(Failure::new(FailureKind::WouldOverwrite(files)));
+            }
+            let before = head.before.as_ref().ok_or_else(changed)?;
+            self.nothing_in_the_way(head.after.as_ref(), before).await?;
+        }
+        for moved in record.moves.iter().filter(|moved| !is_head(moved)) {
+            if let Some(name) = &moved.name
+                && let Some(folder) = self.repository.branches_named(name).await?.into_iter().find(|found| found.reference == *name)
+                && let Some(folder) = folder.elsewhere
+            {
+                return Err(Failure::new(FailureKind::BranchElsewhere(folder)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves what is checked out, only from where it is thought to be. The files go along, or they stay and what differs is staged.
+    pub(super) async fn head_to(&self, from: Option<&ObjectId>, to: Option<&ObjectId>, follow: bool) -> Result<(), Failure> {
+        match (from, to) {
+            (_, Some(to)) if from.is_some() => {
+                if self.at(None).await?.as_ref() != from {
+                    return Err(Failure::new(FailureKind::ChangedMeanwhile));
+                }
+                // `--keep` refuses if a file that has to change has changes of the user.
+                let busy = if follow { busy(&self.status().await?) } else { Vec::new() };
+                // Only the one that writes files takes long enough to be stopped.
+                let command =
+                    || if follow { self.command("reset").option("--keep") } else { self.changing("reset").option("--soft") }.value(to);
+                if let Err(failure) = self.unlocked(command).await {
+                    if self.at(None).await?.as_ref() == Some(to) {
+                        // The word to stop came too late.
+                        return Ok(());
+                    }
+                    if follow {
+                        self.put_back(from, to, &busy).await?;
+                    }
+                    return Err(failure);
+                }
+            }
+            (_, to) => {
+                // Before the first commit there is only a name, and git moves it as it moves any other.
+                let command = self.tidy("update-ref");
+                match (from, to) {
+                    (Some(from), None) => command.option("-d").value(&Words("HEAD")).value(from).done().await?,
+                    (None, Some(to)) => {
+                        let nothing = "0".repeat(self.repository.layout().objects.digits());
+                        command.value(&Words("HEAD")).value(to).value(&Words(&nothing)).done().await?
+                    }
+                    _ => return Ok(()),
+                };
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Where something is taken back.
+struct Place {
+    /// It has files.
+    files: bool,
+    /// The operation was done in this worktree.
+    here: bool,
+    on: Option<RefName>,
+}
+
+impl Place {
+    /// Whether this is what is checked out here.
+    fn is_head(&self, moved: &Move) -> bool {
+        self.files && moved.name == self.on && (moved.name.is_some() || self.here)
+    }
+}
+
+/// The way back of these refs, for `update-ref --stdin -z`. Each has to stand where the operation left it.
+fn order<'a>(moves: impl Iterator<Item = &'a Move>) -> Vec<u8> {
+    let bytes = |id: &Option<ObjectId>| id.as_ref().map_or_else(Vec::new, |id| id.as_str().as_bytes().to_vec());
+    let mut order = Vec::new();
+    for moved in moves {
+        let name = moved.name.as_ref().map_or(&b"HEAD"[..], RefName::as_bytes);
+        let (before, after) = (bytes(&moved.before), bytes(&moved.after));
+        order.extend(match (&moved.before, &moved.after) {
+            (Some(_), None) => [&b"create "[..], name, b"\0", &before, b"\0"].concat(),
+            (None, Some(_)) => [&b"delete "[..], name, b"\0", &after, b"\0"].concat(),
+            _ => [&b"update "[..], name, b"\0", &before, b"\0", &after, b"\0"].concat(),
+        });
+    }
+    order
+}
+
+impl Undo {
+    /// The branch it is about.
+    #[must_use]
+    pub fn branch(&self) -> Option<BranchName> {
+        self.reference.as_ref()?.branch()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn record() -> Record {
+        let id = |digit: &str| ObjectId::parse(&digit.repeat(40)).unwrap();
+        Record {
+            takes: Takes::Rebase,
+            finished: true,
+            follow: true,
+            worktree: "/a b/.git".into(),
+            moves: vec![
+                Move { name: Some(RefName::new(&b"refs/heads/\xff"[..]).unwrap()), before: Some(id("1")), after: None },
+                Move { name: None, before: None, after: Some(id("2")) },
+            ],
+            index: Some((id("3"), None)),
+            away: Some(id("4")),
+            stash: Some((id("5"), b"On main: x\ny".to_vec())),
+            settings: vec![("remote.a b.url".into(), Vec::new())],
+            message: Some("One\n\n# two\n".into()),
+            kept: vec![id("6")],
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_read() {
+        let full = record();
+        assert_eq!(Record::read(&full.write()), Some(full.clone()));
+        assert_eq!(full.holds().len(), 5);
+        assert_eq!(full.state(), UndoState::Ready);
+        let kept = Record { moves: Vec::new(), index: None, stash: None, settings: Vec::new(), ..full.clone() };
+        assert_eq!(kept.state(), UndoState::OnlyKept);
+        assert_eq!(Record { finished: false, ..full }.state(), UndoState::Unfinished);
+        for (takes, _) in TAKES {
+            let one = Record { takes: *takes, ..record() };
+            assert_eq!(Record::read(&one.write()).unwrap().takes, *takes);
+        }
+    }
+
+    #[test]
+    fn what_a_later_version_wrote_is_left_alone() {
+        for text in ["", "x", TITLE, &format!("{TITLE}\n\ntakes magic\n"), &format!("{}later 1\n", record().write())] {
+            assert_eq!(Record::read(text), None, "{text:?}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn nothing_breaks_it(text in "[ -~\n]{0,80}", bytes in proptest::collection::vec(any::<u8>(), 0..20)) {
+            let _ = Record::read(&format!("{TITLE}\n\ntakes commit\n{text}"));
+            if !bytes.is_empty() {
+                prop_assert_eq!(unhex(&bytes::hex(&bytes)), Some(bytes));
+            }
+        }
+    }
+}
