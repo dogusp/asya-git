@@ -159,7 +159,7 @@ token at each use, and the new pair is stored before it is used. A pair the stor
 closes, for which the app waits a few seconds.
 
 **Git asks us.** `git` starts `asya-for-git-helper` as credential helper and askpass. It talks to the app over a private socket (a named pipe
-on Windows) whose address and one-time key stand in the environment of that one `git` run. It gives a token only when protocol, host, port and the server's folder are
+on Windows) whose address and key, good for that run only, stand in the environment of that one `git` run. It gives a token only when protocol, host, port and the server's folder are
 those of the account chosen for the repository; for that server ours is the only helper,
 since git tells every helper in its list to store what worked, and the user's own may write a plain file. For any other host ours is not in the list and the user's own
 are asked, as in the terminal. A redirect to
@@ -180,11 +180,19 @@ name. Words differ (`merge request` at GitLab) and come with the service.
 - Remote addresses are taken apart in one place, `model::RemoteAddress`: HTTPS, SSH and `scp` forms, ports, GitLab's nested groups, Data
   Center's `/scm/`.
 
-## 9. On disk
+## 9. On disk, and what changes there
 
-`settings.json` and `state.json` in the system's folders for each, with a version number. Written whole to a new file, synced, then renamed over the
-old one, whose last good copy stays as `.bak`. A damaged file is kept under another name, told, and the copy is used. A file of a newer
-version is not written over. Unknown fields survive. Nothing of a repository's content and no token is ever in them or in the log.
+`settings.json` and `state.json` in the system's folders for each, with a version number. Nothing of a repository's content and no token is ever in them or in the log.
+
+- **A write:** the last good content goes whole to `.new`, is synced and renamed to `.bak`; then the new content the same way over the file; then the folder is synced. There is
+  no moment without a whole file. A write comes 300 ms after the last change and at most 2 s after the first, so a crash costs at most 2 s of typed text. A full disk or a
+  read-only folder is told, the values stay in memory, and it is tried again.
+- **One writer:** a lock is held as long as the app runs. A second one reads, is told, and never writes.
+- **Damaged:** kept under another name, told, and the copy is used. One bad value in the settings costs only that value. A file of a newer version, or one that cannot be read, is
+  never written over. Unknown fields survive on every level.
+- **Watching** (`crates/watch`, with `notify`): on Linux folder by folder, without what is ignored, with at most a quarter of the user's inotify watches for each repository, since
+  other programs fail silently when none are left. What the system does not watch, network folders too, is looked at every 20 s while the window is seen.
+  Events wait for 250 ms of quiet, at most 2 s, and up to 15 s while changes never stop. Operations of our own give one event at their end.
 
 ## 10. What the app reaches on its own
 

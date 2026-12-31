@@ -1,5 +1,5 @@
-# cargo-deny: what may enter the dependency tree. `cargo deny check` runs in CI on every push and
-# pull request (.github/workflows/ci.yml) and must pass locally before a dependency is added.
+# cargo-deny: what may enter the dependency tree. `cargo deny check` runs in CI on every push to `main`
+# (.github/workflows/ci.yml) and must pass locally before a dependency is added.
 # Reference: https://embarkstudios.github.io/cargo-deny/
 
 [graph]
@@ -29,27 +29,15 @@ ignore = []
 allow = [
     "Apache-2.0",
     "BSD-3-Clause",
-    # BSL-1.0 (2026-12-23): xxhash-rust, which Sequoia compares certificates' parts with. The Boost licence is
-    # permissive, and the FSF lists it as compatible with the GPL (gnu.org/licenses/license-list.html#boost).
-    "BSL-1.0",
+    # CC0-1.0 (2026-12-31): notify, which crates/watch watches folders with. The FSF calls it compatible with the GNU GPL
+    # (gnu.org/licenses/license-list.html#CC0), and Creative Commons says the same.
+    "CC0-1.0",
     "GPL-3.0-or-later",
     "ISC",
-    # LGPL-2.0-or-later (2026-12-23): sequoia-openpgp and buffered-reader, which asya-for-git-seal signs and encrypts with
-    # (crates/seal-helper). "Or later" includes the LGPL 3, which is the GPL 3 with more permissions, so a work under
-    # GPL-3.0-or-later may have it inside.
-    "LGPL-2.0-or-later",
     "MIT",
-    # MPL-2.0 (2026-12-15): cssparser, cssparser-macros and dtoa-short, Servo's CSS tokenizer, which
-    # ammonia (crates/sanitize) uses and the sanitiser uses directly. MPL-2.0 is file-level copyleft
-    # and, by its section 3.3 ("Secondary Licenses"), compatible with GPL-3.0-or-later; the files stay
-    # under MPL-2.0 inside the combined work.
-    "MPL-2.0",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
-    # bzip2-1.0.6 (2026-12-23): libbz2-rs-sys, bzip2 written in Rust, for OpenPGP messages compressed with it. The
-    # licence of bzip2 itself, permissive like BSD: keep the notice, mark changes, do not claim to be the author.
-    "bzip2-1.0.6",
 ]
 confidence-threshold = 0.93
 exceptions = []
