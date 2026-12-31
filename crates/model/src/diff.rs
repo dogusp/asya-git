@@ -124,11 +124,11 @@ pub struct FileDiff {
 }
 
 impl FileDiff {
-    /// Whether single lines of it may be chosen: only of ordinary files that stay ordinary files. A link taken apart by lines would be destroyed.
+    /// Whether single lines of it may be chosen: only of ordinary files that stay ordinary files and have changed lines. A link taken apart by lines would be destroyed.
     #[must_use]
     pub fn has_lines_to_choose(&self) -> bool {
         let ordinary = |mode: Option<u32>| mode.is_none_or(|mode| mode & 0o170_000 == 0o100_000);
-        matches!(self.content, DiffContent::Text { .. })
+        matches!(&self.content, DiffContent::Text { hunks, .. } if !hunks.is_empty())
             && !matches!(self.kind, ChangeKind::TypeChanged | ChangeKind::Conflicted)
             && ordinary(self.modes.0)
             && ordinary(self.modes.1)
@@ -159,7 +159,10 @@ mod tests {
             from: None,
             kind,
             modes,
-            content: DiffContent::Text { hunks: Vec::new(), long_lines: false },
+            content: DiffContent::Text {
+                hunks: vec![Hunk { old: (1, 1), new: (1, 1), heading: Vec::new(), lines: Vec::new() }],
+                long_lines: false,
+            },
         };
         let file = Some(0o100_644);
         let link = Some(0o120_000);
@@ -171,5 +174,8 @@ mod tests {
         assert!(!diff(ChangeKind::Conflicted, (file, file)).has_lines_to_choose());
         let same = FileDiff { content: DiffContent::Same, ..diff(ChangeKind::Modified, (file, file)) };
         assert!(!same.has_lines_to_choose());
+        let empty =
+            FileDiff { content: DiffContent::Text { hunks: Vec::new(), long_lines: false }, ..diff(ChangeKind::Added, (None, file)) };
+        assert!(!empty.has_lines_to_choose());
     }
 }
