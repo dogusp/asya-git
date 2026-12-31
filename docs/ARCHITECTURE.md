@@ -160,9 +160,12 @@ closes, for which the app waits a few seconds.
 
 **Git asks us.** `git` starts `asya-for-git-helper` as credential helper and askpass. It talks to the app over a private socket (a named pipe
 on Windows) whose address and one-time key stand in the environment of that one `git` run. It gives a token only when protocol, host, port and the server's folder are
-those of the account chosen for the repository; for any other host the user's own helpers are asked, as in the terminal. A redirect to
+those of the account chosen for the repository; for that server ours is the only helper,
+since git tells every helper in its list to store what worked, and the user's own may write a plain file. For any other host ours is not in the list and the user's own
+are asked, as in the terminal. A redirect to
 another host gets nothing. SSH: the user's keys and agent; an unknown host or a passphrase is asked in our window, with the fingerprint, and
-a **changed** host key is refused.
+a **changed** host key is refused, unless the user's own SSH configuration says `StrictHostKeyChecking no`, which stays their choice. No token is given while the
+repository itself switches the check of certificates off.
 
 ## 8. The services
 

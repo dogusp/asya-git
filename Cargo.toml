@@ -15,6 +15,7 @@ asya-for-git-auth = { path = "crates/auth" }
 asya-for-git-core = { path = "crates/core" }
 asya-for-git-diff = { path = "crates/diff" }
 asya-for-git-git = { path = "crates/git" }
+asya-for-git-helper = { path = "crates/helper" }
 asya-for-git-model = { path = "crates/model" }
 asya-for-git-services = { path = "crates/services" }
 asya-for-git-store = { path = "crates/store" }
