@@ -1,0 +1,29 @@
+[package]
+name = "asya-for-git-watch"
+description = "Watches a repository for Asya for Git: its files and its Git folder, as calm events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+asya-for-git-model.workspace = true
+# The systems' own ways to hear of changed files, behind one interface; rust-analyzer, Deno and Zed use it. CC0-1.0.
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Which kind of file system a folder is on.
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros"] }
+
+[lints]
+workspace = true
