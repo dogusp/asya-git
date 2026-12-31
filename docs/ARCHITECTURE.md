@@ -201,6 +201,8 @@ Each stands behind a trait in `crates/system` with one file for each system.
 | One program | D-Bus name; without a session bus a locked file and a socket | locked file and a pipe with a key | locked file and a socket |
 | Folder for repositories | `~/Git` | `Git` in the user's folder | `~/Git`: not Documents, whose cloud copies can damage a `.git` |
 | Flatpak | editors and terminals are at the host, started through `flatpak-spawn --host`; that needs `--talk-name=org.freedesktop.Flatpak`. Where `git` runs is decided with the packages | | |
+| Trash | freedesktop; in Flatpak the portal, which cannot take links | the shell; what it deletes for good is told as such | `NSFileManager` |
+| Started programs | editors and own commands start in the user's home, never in the repository, whose files Windows would find before those of `PATH`; only terminals start in it. The app itself goes to the user's home once it has read its arguments | | |
 
 ## 12. Tests
 
