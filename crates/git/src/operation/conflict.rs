@@ -35,7 +35,8 @@ pub struct Solved {
 }
 
 impl Repository {
-    /// Takes one side of a file whole. If that side deleted it, it goes.
+    /// Takes one side of a file whole. If that side deleted it, it goes. The answer is the number of the [`Undo`](super::Undo) that keeps the file as it was; what is
+    /// solved one after the other shares it, each file as a tree of its own in the order they were solved.
     ///
     /// # Errors
     /// `ChangedMeanwhile` if the file is not in conflict any more.
@@ -50,10 +51,20 @@ impl Repository {
         let own = course.own_index().await?;
         course.reset_index(&own, None).await?;
         course.take_from_disk(Some(&own), std::slice::from_ref(file)).await?;
-        let mut record = Record::new(&course, Takes::Solve);
-        record.kept.push(course.tree_of(&own).await?);
-        record.finished = true;
-        let kept = course.keep(record).await?;
+        let tree = course.tree_of(&own).await?;
+        // Many files are solved one after the other. As one record they don't push out what was done before.
+        let kept = if let Some(mut kept) = course.newest(Takes::Solve).await? {
+            if !kept.record.kept.contains(&tree) {
+                kept.record.kept.push(tree);
+                course.rewrite_record(&mut kept).await?;
+            }
+            kept
+        } else {
+            let mut record = Record::new(&course, Takes::Solve);
+            record.kept.push(tree);
+            record.finished = true;
+            course.keep(record).await?
+        };
 
         let is_submodule = matches!(entry, Some((SUBMODULE, _)));
         if !is_submodule && place.symlink_metadata().is_ok_and(|found| !found.is_dir()) {

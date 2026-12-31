@@ -43,6 +43,8 @@ pub(crate) struct Access {
     pub(crate) folders: bool,
 }
 
+/// The names of our own variables start so. They are only for one run.
+const OURS: &str = "ASYA_FOR_GIT_";
 /// Where the helper finds the app.
 const ADDRESS: &str = "ASYA_FOR_GIT_ADDRESS";
 /// What it says there.
@@ -94,7 +96,10 @@ const TAKEN_OUT: &[&str] = &[
 
 /// The variables every run has. None takes one out.
 pub(crate) fn fixed(install: &Install, named: Option<&Named>, access: Access) -> Vec<(OsString, Option<OsString>)> {
-    let mut variables: Vec<(OsString, Option<OsString>)> = TAKEN_OUT.iter().map(|name| (name.into(), None)).collect();
+    // The later one of two counts, so ours come after those of the user.
+    let of_the_user = install.of_the_user.iter().filter(|(name, _)| !name.starts_with(OURS));
+    let mut variables: Vec<(OsString, Option<OsString>)> = of_the_user.map(|(name, value)| (name.into(), value.clone())).collect();
+    variables.extend(TAKEN_OUT.iter().map(|name| (name.into(), None)));
     variables.extend(language(std::env::var_os("LC_ALL")));
     let mut set = |name: &str, value: &OsStr| variables.push((name.into(), Some(value.into())));
     // Nobody sits at a terminal.
@@ -246,6 +251,26 @@ mod tests {
         let variables = asking(&ours(&[]), Some("/usr/bin/ask".into()), 2);
         assert!(variables.iter().all(|(name, _)| !name.to_string_lossy().starts_with("GIT_CONFIG")));
         assert_eq!(find(&variables, OWN_ASKPASS), Some("/usr/bin/ask"));
+    }
+
+    #[test]
+    fn hooks_see_what_the_user_has_and_never_what_is_ours() {
+        let own = |name: &str, value: Option<&str>| (name.to_owned(), value.map(OsString::from));
+        let install = Install {
+            of_the_user: vec![
+                own("QT_PLUGIN_PATH", Some("/opt/qt")),
+                own("QML_IMPORT_PATH", None),
+                own("GIT_DIR", Some("/elsewhere")),
+                own("GIT_TERMINAL_PROMPT", Some("1")),
+                own(KEY, Some("old")),
+            ],
+            ..Install::default()
+        };
+        let variables = fixed(&install, None, Access { writes: true, ..READ });
+        assert_eq!(find(&variables, "QT_PLUGIN_PATH"), Some("/opt/qt"));
+        assert!(variables.contains(&("QML_IMPORT_PATH".into(), None)));
+        assert_eq!((find(&variables, "GIT_DIR"), find(&variables, "GIT_TERMINAL_PROMPT")), (None, Some("0")));
+        assert!(!variables.iter().any(|(name, _)| name == KEY));
     }
 
     #[test]

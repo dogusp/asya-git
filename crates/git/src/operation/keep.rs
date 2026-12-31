@@ -1,14 +1,19 @@
 //! What can be taken back.
 //!
 //! Before an operation changes something, a commit of our own is made and `refs/asya-for-git/undo/<number>` set to it. Its parents are the commits that would
-//! be lost, so that `gc` can't take them; its message says in lines for programs what was done and what stood where. The last twenty are kept.
+//! be lost, so that `gc` can't take them; its message says in lines for programs what was done and what stood where. The last twenty are kept, and beside
+//! them those of an operation that still waits. What belongs together is one of the twenty: all conflicts that are solved one after the other, all files that
+//! are taken out of the index one after the other.
+//!
+//! A record that was begun and whose operation is over, because the app was killed or somebody ended it in a terminal, is closed when the next one is made:
+//! it keeps all it has, but nothing is moved back by it any more, since nobody knows what came after it.
 //!
 //! Something is taken back only if it still stands as the operation left it. Whatever came after it is newer work, and nothing newer is ever given up
 //! for something older.
 
 use std::{path::PathBuf, time::SystemTime};
 
-use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, RefName, Revision, Status};
+use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, Operation, OperationKind, RefName, Revision, Status};
 
 use super::{Control, Course, branch_of, busy, dirty, nothing_waits};
 use crate::{
@@ -55,6 +60,8 @@ pub enum Takes {
     Reset,
     /// What was staged of discarded files. The files themselves are in the trash.
     Discard,
+    /// What was staged of files that were taken out of the index.
+    Unstage,
     /// A stash that was dropped, replaced or brought back.
     DropStash,
     /// A branch that was deleted here or at a remote.
@@ -69,7 +76,7 @@ pub enum Takes {
     RemoveWorktree,
     /// The solutions in a merge or the like that was given up.
     Abort,
-    /// The file as it was before a conflict in it was solved.
+    /// The files as they were before the conflicts in them were solved.
     Solve,
 }
 
@@ -86,6 +93,7 @@ const TAKES: &[(Takes, &str)] = &[
     (Takes::Revert, "revert"),
     (Takes::Reset, "reset"),
     (Takes::Discard, "discard"),
+    (Takes::Unstage, "unstage"),
     (Takes::DropStash, "drop-stash"),
     (Takes::DeleteBranch, "delete-branch"),
     (Takes::DeleteTag, "delete-tag"),
@@ -155,6 +163,8 @@ pub(super) struct Record {
     pub(super) settings: Vec<(String, Vec<u8>)>,
     /// The message for a commit that is only made when the user goes on.
     pub(super) message: Option<String>,
+    /// What came in with a merge or was the new ground of a rebase: by this an operation that waits is known again.
+    pub(super) other: Option<ObjectId>,
     /// Commits or trees that are only kept.
     pub(super) kept: Vec<ObjectId>,
 }
@@ -181,6 +191,7 @@ impl Record {
             stash: None,
             settings: Vec::new(),
             message: None,
+            other: None,
             kept: Vec::new(),
         }
     }
@@ -224,6 +235,7 @@ impl Record {
         lines.extend(self.stash.iter().map(|(stash, message)| format!("stash {stash} {}", hex(message))));
         lines.extend(self.settings.iter().map(|(key, value)| format!("setting {} {}", hex(key.as_bytes()), hex(value))));
         lines.extend(self.message.iter().map(|message| format!("message {}", hex(message.as_bytes()))));
+        lines.extend(self.other.iter().map(|other| format!("other {other}")));
         lines.extend(self.kept.iter().map(|kept| format!("kept {kept}")));
         lines.push(String::new());
         lines.join("\n")
@@ -244,6 +256,7 @@ impl Record {
             stash: None,
             settings: Vec::new(),
             message: None,
+            other: None,
             kept: Vec::new(),
         };
         let id = |word: &str| bytes::id(word.as_bytes());
@@ -263,11 +276,40 @@ impl Record {
                 ["stash", stash, message] => record.stash = Some((id(stash)?, unhex(message)?)),
                 ["setting", key, value] => record.settings.push((String::from_utf8(unhex(key)?).ok()?, unhex(value)?)),
                 ["message", message] => record.message = Some(String::from_utf8(unhex(message)?).ok()?),
+                ["other", other] => record.other = Some(id(other)?),
                 ["kept", kept] => record.kept.push(id(kept)?),
                 _ => return None,
             }
         }
         Some(record)
+    }
+
+    /// Whether it was made for what waits now. One can be left from an operation that somebody ended in a terminal, and the next one can begin at the same
+    /// commit.
+    pub(super) fn is_of(&self, operation: &Operation) -> bool {
+        let kinds: &[Takes] = match operation.kind {
+            OperationKind::Merge => &[Takes::Merge, Takes::Pull],
+            OperationKind::Squash => &[Takes::SquashMerge],
+            OperationKind::Rebase => &[Takes::Rebase, Takes::Pull, Takes::Rewrite],
+            OperationKind::CherryPick => &[Takes::CherryPick],
+            OperationKind::Revert => &[Takes::Revert],
+            OperationKind::Bisect | OperationKind::ApplyMail => &[],
+        };
+        let Some(moved) = self.moves.first() else { return false };
+        // Among several commits that are copied, another one comes in each time.
+        let has_other = matches!(operation.kind, OperationKind::Merge | OperationKind::Rebase);
+        let other = !has_other || self.other.is_none() || operation.other.is_none() || self.other == operation.other;
+        let branch = operation.branch.as_ref().is_none_or(|branch| moved.name.as_ref() == Some(&branch.to_ref()));
+        kinds.contains(&self.takes) && moved.before == operation.before && other && branch
+    }
+
+    /// All that it has is only kept from now on.
+    fn close(&mut self) {
+        let held = self.holds().into_iter().cloned().collect();
+        self.kept = held;
+        (self.moves, self.index, self.away, self.stash, self.message) = (Vec::new(), None, None, None, None);
+        self.settings.clear();
+        self.finished = true;
     }
 
     /// All that must not get lost: commits, trees and tags.
@@ -354,8 +396,8 @@ fn shown(kept: Kept) -> Undo {
 impl Course<'_> {
     /// Keeps what an operation is about to change.
     pub(super) async fn keep(&self, record: Record) -> Result<Kept, Failure> {
+        let records = self.close_stale(self.repository.records().await?).await?;
         let id = self.write_record(&record).await?;
-        let records = self.repository.records().await?;
         let mut number = records.first().map_or(1, |newest| newest.number + 1);
         // Another program, a second app for one, may take the same number.
         loop {
@@ -369,10 +411,41 @@ impl Course<'_> {
         }
         let kept = Kept { number, record, made: SystemTime::now(), id };
         self.keep_tags(&kept).await?;
-        for old in records.iter().skip(MOST - 1) {
+        for old in records.iter().filter(|old| old.record.state() != UndoState::Unfinished).skip(MOST - 1) {
             self.forget(old).await?;
         }
         Ok(kept)
+    }
+
+    /// Closes the records of this worktree, and of those that are gone, that were begun and whose operation does not wait any more.
+    async fn close_stale(&self, mut records: Vec<Kept>) -> Result<Vec<Kept>, Failure> {
+        let here = &self.repository.layout().git_dir;
+        let is_open =
+            |kept: &Kept| kept.record.state() == UndoState::Unfinished && (kept.record.worktree == *here || !kept.record.worktree.is_dir());
+        if !records.iter().any(is_open) {
+            return Ok(records);
+        }
+        // A bare repository has no files, and so nothing waits in it.
+        let waits = if self.repository.layout().bare { None } else { self.status().await?.operation };
+        for kept in records.iter_mut().filter(|kept| is_open(kept)) {
+            if !waits.as_ref().is_some_and(|operation| kept.record.is_of(operation)) {
+                self.close(kept).await?;
+            }
+        }
+        Ok(records)
+    }
+
+    /// What was begun can't be taken back, but something may be gone all the same: all of it stays kept.
+    pub(super) async fn close(&self, kept: &mut Kept) -> Result<(), Failure> {
+        kept.record.close();
+        self.rewrite_record(kept).await
+    }
+
+    /// The newest record, if it is of this kind and of this worktree and nothing else came after it: what is done now belongs to it.
+    pub(super) async fn newest(&self, takes: Takes) -> Result<Option<Kept>, Failure> {
+        let newest = self.repository.records().await?.into_iter().next();
+        Ok(newest
+            .filter(|kept| kept.record.takes == takes && kept.record.finished && kept.record.worktree == self.repository.layout().git_dir))
     }
 
     /// The operation is done: from now on it can be taken back. Where the refs stand now is read, not guessed.
@@ -409,11 +482,12 @@ impl Course<'_> {
         Ok(())
     }
 
-    /// The record of an operation that waits in this worktree.
-    pub(super) async fn unfinished(&self) -> Result<Option<Kept>, Failure> {
+    /// The record of the operation that waits in this worktree.
+    pub(super) async fn unfinished(&self, operation: &Operation) -> Result<Option<Kept>, Failure> {
         let here = &self.repository.layout().git_dir;
-        let records = self.repository.records().await?;
-        Ok(records.into_iter().find(|kept| kept.record.state() == UndoState::Unfinished && kept.record.worktree == *here))
+        let is_it =
+            |kept: &Kept| kept.record.state() == UndoState::Unfinished && kept.record.worktree == *here && kept.record.is_of(operation);
+        Ok(self.repository.records().await?.into_iter().find(is_it))
     }
 
     async fn write_record(&self, record: &Record) -> Result<ObjectId, Failure> {
@@ -534,7 +608,7 @@ impl Course<'_> {
             self.tidy("stash").option("store").value(&Words("--message")).value(&Raw(message)).value(stash).done().await?;
         }
         if let Some(away) = &record.away {
-            self.unstash(away).await?;
+            self.give_back(away).await?;
         }
         self.forget(kept).await?;
         if record.index.is_none() && record.moves.iter().all(|moved| moved.after.is_none()) && head.is_none() {
@@ -582,6 +656,12 @@ impl Course<'_> {
             }
             let before = head.before.as_ref().ok_or_else(changed)?;
             self.nothing_in_the_way(head.after.as_ref(), before).await?;
+            if let Some(away) = &record.away {
+                let files = self.in_the_way_of_stash(away).await?;
+                if !files.is_empty() {
+                    return Err(Failure::new(FailureKind::WouldOverwrite(files)));
+                }
+            }
         }
         for moved in record.moves.iter().filter(|moved| !is_head(moved)) {
             if let Some(name) = &moved.name
@@ -696,6 +776,7 @@ mod tests {
             stash: Some((id("5"), b"On main: x\ny".to_vec())),
             settings: vec![("remote.a b.url".into(), Vec::new())],
             message: Some("One\n\n# two\n".into()),
+            other: Some(id("7")),
             kept: vec![id("6")],
         }
     }
@@ -713,6 +794,31 @@ mod tests {
             let one = Record { takes: *takes, ..record() };
             assert_eq!(Record::read(&one.write()).unwrap().takes, *takes);
         }
+    }
+
+    #[test]
+    fn one_that_is_closed_keeps_everything() {
+        let mut closed = record();
+        let held: Vec<_> = closed.holds().into_iter().cloned().collect();
+        closed.close();
+        assert_eq!((closed.kept.clone(), closed.state()), (held, UndoState::OnlyKept));
+        assert_eq!(Record::read(&closed.write()), Some(closed));
+    }
+
+    #[test]
+    fn an_operation_is_known_by_more_than_where_it_began() {
+        let id = |digit: &str| ObjectId::parse(&digit.repeat(40)).unwrap();
+        let main = BranchName::new("main").unwrap();
+        let mut merge = Record { takes: Takes::Merge, other: Some(id("2")), ..record() };
+        merge.moves = vec![Move { name: Some(main.to_ref()), before: Some(id("1")), after: None }];
+        let waits = |kind, other| Operation { kind, branch: Some(main.clone()), other: Some(id(other)), before: Some(id("1")), step: None };
+        assert!(merge.is_of(&waits(OperationKind::Merge, "2")));
+        assert!(!merge.is_of(&waits(OperationKind::Merge, "3")));
+        assert!(!merge.is_of(&waits(OperationKind::Rebase, "2")));
+        assert!(!merge.is_of(&Operation { before: Some(id("4")), ..waits(OperationKind::Merge, "2") }));
+        assert!(!merge.is_of(&Operation { branch: BranchName::new("side").ok(), ..waits(OperationKind::Merge, "2") }));
+        let pick = Record { takes: Takes::CherryPick, ..merge };
+        assert!(pick.is_of(&waits(OperationKind::CherryPick, "3")), "the next of several commits");
     }
 
     #[test]

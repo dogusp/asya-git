@@ -4,7 +4,7 @@
 
 mod common;
 
-use asya_for_git_git::{Carry, Control, Delete, Joined, Lease, Pull, PullBranch, Pulled, Push, Repository, ResetKind, Switch};
+use asya_for_git_git::{Carry, Control, Delete, Joined, Lease, Pull, PullBranch, Pulled, Push, Repository, ResetKind, Switch, UndoState};
 use asya_for_git_model::{FailureKind, RefName, RemoteAddress, RemoteName, StashOrigin, TagName};
 use common::{Boat, Harbour, branch, commit, exists, kind, path, read, status};
 
@@ -306,4 +306,173 @@ async fn a_reset_can_be_taken_back_whole() {
     }
     assert_eq!(boat.id(&format!("{second}^")), first);
     commit(&repository, "Three", &["a"]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stash_is_replaced_only_when_the_switch_is_done() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.write("secret", "theirs\n");
+    boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    let repository = harbour.open(&boat).await;
+    boat.write("a", "old work\n");
+    let old = repository.stash(false, &Control::default()).await.unwrap();
+    boat.write("a", "new work\n");
+    boat.write(".git/info/exclude", "secret\n");
+    boat.write("secret", "mine\n");
+    let switch = || async { repository.switch(&Switch::Branch(branch("side")), Carry::Stash { replace: true }, &Control::default()).await };
+    assert_eq!(kind(switch().await), FailureKind::WouldOverwrite(vec![path("secret")]));
+    let stashes = repository.stashes().await.unwrap();
+    assert_eq!((stashes.len(), &stashes[0].commit, read(&boat, "a").as_str()), (1, &old, "new work\n"));
+    assert_eq!(repository.undos().await.unwrap(), []);
+    std::fs::remove_file(boat.root.join("secret")).unwrap();
+    let done = switch().await.unwrap();
+    let stashes = repository.stashes().await.unwrap();
+    assert_eq!((stashes.len(), Some(&stashes[0].commit), done.not_replaced), (1, done.stash.as_ref(), None));
+    assert_eq!(repository.undos().await.unwrap()[0].kept, [old]);
+}
+
+/// `side` changes a file in a folder where nobody may write.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_switch_that_fails_after_the_stash_gives_everything_back() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.write("shut/b", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.write("a", "side\n");
+    boat.write("shut/b", "side\n");
+    boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    let repository = harbour.open(&boat).await;
+    boat.write("a", "old work\n");
+    let old = repository.stash(false, &Control::default()).await.unwrap();
+    boat.write("a", "staged\n");
+    boat.git(&["add", "a"]);
+    boat.write("a", "work\n");
+    boat.write("new", "new\n");
+    let Some(shut) = common::shut(&boat.root.join("shut")) else { return };
+    let to = Switch::Branch(branch("side"));
+    repository.switch(&to, Carry::Stash { replace: true }, &Control::default()).await.unwrap_err();
+    drop(shut);
+    assert_eq!((read(&boat, "a").as_str(), read(&boat, "new").as_str(), read(&boat, "shut/b").as_str()), ("work\n", "new\n", "1\n"));
+    assert_eq!((boat.git(&["show", ":a"]), boat.git(&["branch", "--show-current"])), ("staged".into(), "main".into()));
+    let stashes: Vec<_> = repository.stashes().await.unwrap().into_iter().map(|stash| stash.commit).collect();
+    assert_eq!(stashes, [old]);
+}
+
+/// Git makes the stash, takes some files away and fails at one in a folder where nobody may write.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stash_that_fails_in_the_middle_gives_everything_back() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.write("shut/b", "1\n");
+    let head = boat.commit("One");
+    boat.write("a", "work\n");
+    boat.write("new", "new\n");
+    boat.write("shut/b", "work\n");
+    boat.write("shut/new", "new here\n");
+    let repository = harbour.open(&boat).await;
+    let Some(shut) = common::shut(&boat.root.join("shut")) else { return };
+    let stashed = repository.stash(false, &Control::default()).await;
+    let reset = repository.reset(&head, &head, ResetKind::Hard, &Control::default()).await;
+    drop(shut);
+    assert!(stashed.is_err() && reset.is_err());
+    for (name, content) in [("a", "work\n"), ("new", "new\n"), ("shut/b", "work\n"), ("shut/new", "new here\n")] {
+        assert_eq!(read(&boat, name), content);
+    }
+    assert_eq!((repository.stashes().await.unwrap(), repository.undos().await.unwrap()), (Vec::new(), Vec::new()));
+}
+
+#[tokio::test]
+async fn a_mixed_reset_is_whole_or_not_done() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.write("a", "2\n");
+    let second = boat.commit("Two");
+    let repository = harbour.open(&boat).await;
+    let lock = boat.git_dir().join("index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let ended = repository.reset(&first, &second, ResetKind::Mixed, &Control::default()).await;
+    assert_eq!(kind(ended), FailureKind::Locked(lock.clone()));
+    std::fs::remove_file(lock).unwrap();
+    assert_eq!((boat.id("HEAD"), repository.undos().await.unwrap()), (second, Vec::new()));
+    assert_eq!(status(&repository).await.changes, []);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn files_a_sparse_checkout_leaves_out_are_not_written_when_a_switch_fails() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    for name in ["in/a", "out/b"] {
+        boat.write(name, "1\n");
+    }
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    for name in ["in/a", "out/b"] {
+        boat.write(name, "side\n");
+    }
+    boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    boat.git(&["sparse-checkout", "set", "in"]);
+    assert!(!exists(&boat.root.join("out")));
+    let repository = harbour.open(&boat).await;
+    let Some(shut) = common::shut(&boat.root.join("in")) else { return };
+    repository.switch(&Switch::Branch(branch("side")), Carry::Bring, &Control::default()).await.unwrap_err();
+    drop(shut);
+    assert_eq!((read(&boat, "in/a").as_str(), exists(&boat.root.join("out"))), ("1\n", false));
+    assert_eq!(status(&repository).await.changes, []);
+}
+
+/// The server does it and is gone before it can say so.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_remote_may_have_lost_stays_kept() {
+    let harbour = Harbour::new();
+    let (ours, server, _) = fleet(&harbour);
+    let there = ours.id("HEAD");
+    ours.git(&["push", "-q", "origin", "main:side"]);
+    ours.write("a", "other\n");
+    ours.git(&["commit", "-q", "-a", "--amend", "-m", "Other"]);
+    let hooks = server.root.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    std::fs::write(&hook, "#!/bin/sh\nif [ \"$1\" = committed ]; then kill -9 $PPID; fi\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let repository = harbour.open(&ours).await;
+    let push = Push { force: Some(Lease::At(there.clone())), ..push_main() };
+    repository.push(&push, &folders()).await.unwrap_err();
+    assert_eq!(server.id("main"), ours.id("HEAD"), "the server has done it");
+    let undo = repository.undos().await.unwrap().remove(0);
+    assert_eq!((undo.state, &undo.kept), (UndoState::OnlyKept, &vec![there.clone()]));
+
+    repository.delete_remote_branch(&origin(), &branch("side"), &there, &folders()).await.unwrap_err();
+    let undo = repository.undos().await.unwrap().remove(0);
+    assert_eq!((undo.state, &undo.kept), (UndoState::OnlyKept, &vec![there]));
+}
+
+#[tokio::test]
+async fn where_a_branch_is_pushed_to_comes_back_with_the_remote() {
+    let harbour = Harbour::new();
+    let (ours, _, _) = fleet(&harbour);
+    ours.git(&["config", "branch.main.pushRemote", "origin"]);
+    ours.git(&["config", "remote.pushDefault", "origin"]);
+    let repository = harbour.open(&ours).await;
+    let undo = repository.remove_remote(&origin(), &Control::default()).await.unwrap();
+    assert_eq!(ours.git(&["config", "--local", "--name-only", "--list"]).to_lowercase().matches("push").count(), 0);
+    repository.take_back(undo, &Control::default()).await.unwrap();
+    for key in ["branch.main.pushRemote", "remote.pushDefault"] {
+        assert_eq!(ours.git(&["config", "--get-all", key]), "origin");
+    }
 }

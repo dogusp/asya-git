@@ -84,16 +84,21 @@ async fn worktrees_come_move_and_go_to_the_trash() {
     let side = harbour.boat("moved");
     side.write("a", "work\n");
     side.write("new", "new\n");
-    assert_eq!(repository.uncommitted_in(&moved).await.unwrap(), 2);
+    side.write("built/one", "1\n");
+    side.write("built/two", "2\n");
+    boat.write(".git/info/exclude", "built/\n");
+    assert_eq!(repository.leaving(&moved).await.unwrap(), Leaving { uncommitted: 2, ignored: 1, submodules: false });
 
     let to_trash = trash(harbour.path("trash"));
     let gone = Gone::Trash(&to_trash);
-    let told = |uncommitted| Leaving { uncommitted };
+    let told = |uncommitted| Leaving { uncommitted, ignored: 1, submodules: false };
     repository.lock_worktree(&moved, Some("-on a disk"), &Control::default()).await.unwrap();
     let locked = repository.remove_worktree(&moved, told(2), gone, &Control::default()).await.unwrap();
     assert_eq!(locked, Removed::Locked(Some("-on a disk".into())));
     repository.lock_worktree(&moved, None, &Control::default()).await.unwrap();
     assert_eq!(kind(repository.remove_worktree(&moved, told(1), gone, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    let not_told = Leaving { ignored: 0, ..told(2) };
+    assert_eq!(kind(repository.remove_worktree(&moved, not_told, gone, &Control::default()).await), FailureKind::ChangedMeanwhile);
     assert_eq!(repository.remove_worktree(&moved, told(2), Gone::Trash(&no_trash), &Control::default()).await.unwrap(), Removed::NoTrash);
     assert_eq!(read(&side, "a"), "work\n");
     assert_eq!(kind(repository.remove_worktree(&boat.root, told(9), gone, &Control::default()).await), FailureKind::ChangedMeanwhile);
@@ -186,4 +191,41 @@ async fn submodules_are_brought_to_their_commit() {
     let failure = repository.discard(&changed, Gone::ForGood, &Control::default()).await;
     assert_eq!(kind(failure), FailureKind::WouldOverwrite(vec![path("part")]));
     assert_eq!(read(&boat, "part/p"), "work\n");
+}
+
+#[tokio::test]
+async fn commits_in_the_submodules_of_a_worktree_are_told_of() {
+    let harbour = Harbour::new();
+    let part = harbour.init("part", &[]);
+    part.write("p", "1\n");
+    part.commit("One");
+    let boat = harbour.init("a", &[]);
+    boat.git(&["submodule", "add", "-q", part.root.to_str().unwrap(), "part"]);
+    boat.commit("With a part");
+    for name in ["side", "empty"] {
+        boat.git(&["worktree", "add", "-q", "--detach", &format!("../{name}")]);
+    }
+    let side = harbour.boat("side");
+    side.git(&["submodule", "--quiet", "update", "--init"]);
+    let inside = harbour.boat("side/part");
+    inside.commit("Never pushed");
+    let repository = harbour.open(&boat).await;
+    let found = repository.leaving(&side.root).await.unwrap();
+    assert!(found.submodules);
+    let to_trash = trash(harbour.path("trash"));
+    let gone = Gone::Trash(&to_trash);
+    let not_told = Leaving { submodules: false, ..found };
+    assert_eq!(kind(repository.remove_worktree(&side.root, not_told, gone, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    assert_eq!(inside.git(&["log", "-1", "--format=%s"]), "Never pushed");
+
+    // With its folder gone it is still the only place that has them.
+    fs::remove_dir_all(&side.root).unwrap();
+    fs::remove_dir_all(harbour.path("empty")).unwrap();
+    repository.prune_worktrees(&Control::default()).await.unwrap();
+    let left: Vec<_> = repository.worktrees().await.unwrap().into_iter().skip(1).map(|worktree| worktree.folder).collect();
+    assert_eq!(left, [side.root.clone()]);
+    let found = repository.leaving(&side.root).await.unwrap();
+    assert!(found.submodules);
+    assert!(matches!(repository.remove_worktree(&side.root, found, gone, &Control::default()).await.unwrap(), Removed::Done(_)));
+    assert_eq!(repository.worktrees().await.unwrap().len(), 1);
 }

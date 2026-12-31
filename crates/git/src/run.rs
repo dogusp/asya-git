@@ -6,7 +6,9 @@ mod process;
 mod progress;
 
 use std::{
-    env, fmt, io,
+    env,
+    ffi::OsString,
+    fmt, io,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -79,6 +81,9 @@ pub struct Install {
     pub system_config: Option<PathBuf>,
     /// The user's configuration, if it is not the usual one (`GIT_CONFIG_GLOBAL`). Tests shut the real one out with it.
     pub global_config: Option<PathBuf>,
+    /// What the app changed in its own environment, as the user has it: a value, or none if there is no such variable. Hooks, filters and editors that git
+    /// starts are the user's programs and see it so. What this crate sets or takes out itself stays above it.
+    pub of_the_user: Vec<(String, Option<OsString>)>,
 }
 
 /// The `git` program. Copies are cheap.

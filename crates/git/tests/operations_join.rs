@@ -4,9 +4,9 @@
 
 mod common;
 
-use asya_for_git_git::{Carry, Control, Joined, MergeKind, MergePreview, Repository, Side, Step, UndoState};
+use asya_for_git_git::{Carry, Control, Joined, MergeKind, MergePreview, Repository, Side, Step, Takes, UndoState};
 use asya_for_git_model::{FailureKind, ObjectId, OperationKind, RefName, Revision};
-use common::{Boat, Harbour, branch, exists, kind, object, path, read, status, text};
+use common::{Boat, Harbour, branch, commit, exists, kind, object, path, read, status, text};
 
 /// `main` and `side` both changed `a`; `side` has a new file too.
 fn parted(harbour: &Harbour, format: &str) -> (Boat, ObjectId, ObjectId) {
@@ -312,4 +312,59 @@ async fn a_merge_that_is_stopped_or_refused_by_a_hook() {
     assert_eq!(kind(ended), FailureKind::Cancelled);
     assert_eq!((boat.id("HEAD"), status(&repository).await.operation, exists(&boat.root.join("b"))), (main, None, false));
     assert!(repository.look_ahead(&revision).await.is_ok());
+}
+
+#[tokio::test]
+async fn many_solved_conflicts_push_nothing_out() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    let names: Vec<_> = (0..25).map(|number| format!("file {number:02}")).collect();
+    let write = |content: &str| names.iter().for_each(|name| boat.write(name, format!("{name} {content}\n")));
+    write("one");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    write("side");
+    let tip = boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    write("main");
+    boat.commit("Main");
+    boat.write("own", "1\n");
+    let repository = harbour.open(&boat).await;
+    let before = commit(&repository, "Own", &["own"]).await.unwrap();
+    merge(&repository, &tip, MergeKind::Merge).await;
+    let mut numbers = Vec::new();
+    for name in &names {
+        boat.write(name, format!("{name} typed\n"));
+        numbers.push(repository.solve_with(&path(name), Side::Theirs, &Control::default()).await.unwrap());
+    }
+    numbers.dedup();
+    let undos = repository.undos().await.unwrap();
+    let found: Vec<_> = undos.iter().map(|undo| (undo.takes, undo.state)).collect();
+    let wanted = [(Takes::Solve, UndoState::OnlyKept), (Takes::Merge, UndoState::Unfinished), (Takes::Commit, UndoState::Ready)];
+    assert_eq!((found, numbers), (wanted.to_vec(), vec![undos[0].number]));
+    assert_eq!((undos[0].kept.len(), undos[2].number), (25, before.undo));
+    for (kept, name) in undos[0].kept.iter().zip(&names) {
+        assert_eq!(boat.git(&["show", &format!("{kept}:{name}")]), format!("{name} typed"));
+    }
+    let undo = done(repository.go_on(None, true, &Control::default()).await.unwrap());
+    repository.take_back(undo, &Control::default()).await.unwrap();
+    assert_eq!(boat.id("HEAD"), before.id);
+}
+
+#[tokio::test]
+async fn a_record_of_an_operation_that_is_over_is_not_taken_for_a_later_one() {
+    let harbour = Harbour::new();
+    let (boat, main, tip) = parted(&harbour, "sha1");
+    let repository = harbour.open(&boat).await;
+    stopped_at(&merge(&repository, &tip, MergeKind::Merge).await, &["a"]);
+    boat.git(&["merge", "--abort"]);
+    // It begins where the merge did.
+    boat.try_git(&["rebase", "side"]);
+    boat.write("a", "1\nboth\n3\n");
+    repository.mark_solved(&[path("a")], false, &Control::default()).await.unwrap();
+    let undo = done(repository.go_on(None, true, &Control::default()).await.unwrap());
+    let found: Vec<_> = repository.undos().await.unwrap().iter().map(|undo| (undo.number, undo.takes, undo.state)).collect();
+    assert_eq!(found, [(undo, Takes::Rebase, UndoState::Ready), (undo - 1, Takes::Merge, UndoState::OnlyKept)]);
+    repository.take_back(undo, &Control::default()).await.unwrap();
+    assert_eq!(boat.id("main"), main);
 }

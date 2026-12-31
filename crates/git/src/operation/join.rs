@@ -36,7 +36,7 @@ pub struct Ahead {
     pub behind: u32,
     /// What comes of it.
     pub preview: MergePreview,
-    /// New files that Git does not know and that stand where some come in.
+    /// Files that Git does not know, ignored ones too, and that stand where some come in or are written for the user to decide.
     pub in_the_way: Vec<RepoPath>,
 }
 
@@ -70,7 +70,8 @@ impl Repository {
         let other = course.commit_of(other).await?;
         let head = course.at(None).await?.ok_or_else(|| Failure::new(FailureKind::NothingToCommit))?;
         let (ahead, behind) = self.ahead_behind(&Revision::Object(head.clone()), &Revision::Object(other.clone())).await?;
-        let preview = self.merge_preview(&Revision::Object(head.clone()), &Revision::Object(other.clone())).await?;
+        // By this name, as it can become a part of the name of a file: where one side has a folder, the file of the other is written as `name~HEAD`.
+        let preview = self.merge_preview(&Revision::Head, &Revision::Object(other.clone())).await?;
         let in_the_way = course.in_the_way_of_merge(&head, &other, &preview).await?;
         Ok(Ahead { ahead, behind, preview, in_the_way })
     }
@@ -124,8 +125,12 @@ impl Repository {
         let course = Course::begin(self, control).await?;
         let Some((onto, carry)) = onto else { return course.pick(commits, OperationKind::CherryPick).await };
         let before = course.status().await?.head;
-        let switched = course.switch(&Switch::Branch(onto.clone()), carry).await?;
+        let (switched, old) = course.switch(&Switch::Branch(onto.clone()), carry).await?;
         let ended = course.pick(commits, OperationKind::CherryPick).await;
+        if ended.is_ok() {
+            // The copying is what the user asked for, and it is done. If the old stash can't be dropped, it is still in the list.
+            course.drop_replaced(old).await;
+        }
         if let (Err(_), Some(commit)) = (&ended, before.commit()) {
             // Nothing was copied, so the user is where they were.
             let back = before.branch().map_or_else(|| Switch::Commit(commit.clone()), |name| Switch::Branch(name.clone()));
@@ -151,15 +156,7 @@ impl Repository {
 
 impl Course<'_> {
     async fn in_the_way_of_merge(&self, ours: &ObjectId, theirs: &ObjectId, preview: &MergePreview) -> Result<Vec<RepoPath>, Failure> {
-        match preview {
-            MergePreview::Clean(tree) => self.in_the_way(Some(ours), tree).await,
-            MergePreview::Unrelated => self.in_the_way(Some(ours), theirs).await,
-            MergePreview::Conflicts(_) => {
-                let command = self.repository.command("merge-base").value(ours).value(theirs).done().await?;
-                let base = bytes::id(bytes::one_answer(&command.stdout)).ok_or(Malformed("the base of a merge"))?;
-                self.in_the_way(Some(&base), theirs).await
-            }
-        }
+        self.in_the_way(Some(ours), brought(preview, theirs)).await
     }
 
     pub(super) async fn merge(&self, other: &ObjectId, name: &[u8], kind: MergeKind, hooks: bool, takes: Takes) -> Result<Joined, Failure> {
@@ -188,7 +185,10 @@ impl Course<'_> {
                 return Err(Failure::new(FailureKind::WouldOverwrite(staged)));
             }
         }
-        let preview = self.repository.merge_preview(&ours, &theirs).await?;
+        if self.puts_aside_itself("merge.autoStash").await? {
+            self.can_be_put_aside(&status, false).await?;
+        }
+        let preview = self.repository.merge_preview(&Revision::Head, &theirs).await?;
         let in_the_way = self.in_the_way_of_merge(&head, other, &preview).await?;
         if !in_the_way.is_empty() {
             return Err(Failure::new(FailureKind::WouldOverwrite(in_the_way)));
@@ -198,6 +198,7 @@ impl Course<'_> {
 
         let mut record = Record::new(self, takes).moving(branch, Some(head), None);
         record.follow = true;
+        record.other = Some(other.clone());
         let kept = self.keep(record).await?;
         let command = self.command("merge").option("--progress");
         let command = if hooks { command } else { command.option("--no-verify") };
@@ -219,8 +220,7 @@ impl Course<'_> {
         }
         let kind = if kind == MergeKind::Squash { OperationKind::Squash } else { OperationKind::Merge };
         // If it is cut off, files that stand as this tree has them are git's.
-        let result = if let MergePreview::Clean(tree) = &preview { tree } else { other };
-        self.settle(kept, ended, kind, result, &busy(&status)).await
+        self.settle(kept, ended, kind, brought(&preview, other), &busy(&status)).await
     }
 
     /// The words git itself would take, with the name of the branch and not its commit.
@@ -240,13 +240,16 @@ impl Course<'_> {
             return Ok(Joined::UpToDate);
         }
         let mut in_the_way = self.in_the_way(Some(&head), onto).await?;
-        in_the_way.extend(self.in_the_way_of_steps(&self.between(Some(onto), &head).await?, false).await?);
+        in_the_way.extend(self.in_the_way_of_steps(&self.between(Some(onto), &head).await?).await?);
+        in_the_way.sort();
+        in_the_way.dedup();
         if !in_the_way.is_empty() {
             return Err(Failure::new(FailureKind::WouldOverwrite(in_the_way)));
         }
         self.go_on()?;
         let mut record = Record::new(self, takes).moving(branch_of(&status.head), Some(head), None);
         record.follow = true;
+        record.other = Some(onto.clone());
         let kept = self.keep(record).await?;
         let command = self.command("rebase").options(&["--merge", "--no-update-refs", "--no-autosquash"]);
         let command = if merges { command.option("--rebase-merges") } else { command };
@@ -277,7 +280,7 @@ impl Course<'_> {
             return Err(Failure::new(FailureKind::WouldOverwrite(staged)));
         }
         let revert = kind == OperationKind::Revert;
-        let in_the_way = self.in_the_way_of_steps(commits, revert).await?;
+        let in_the_way = self.in_the_way_of_steps(commits).await?;
         if !in_the_way.is_empty() {
             return Err(Failure::new(FailureKind::WouldOverwrite(in_the_way)));
         }
@@ -359,6 +362,14 @@ impl Course<'_> {
         };
         command.done().await?;
         Ok(())
+    }
+}
+
+/// The tree that a merge brings to the files.
+fn brought<'a>(preview: &'a MergePreview, theirs: &'a ObjectId) -> &'a ObjectId {
+    match preview {
+        MergePreview::Clean(tree) | MergePreview::Conflicts { tree, .. } => tree,
+        MergePreview::Unrelated => theirs,
     }
 }
 

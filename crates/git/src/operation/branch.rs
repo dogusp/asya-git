@@ -2,15 +2,17 @@
 //!
 //! *Can lose*: the commits of a deleted branch that are nowhere else, which are behind an [`Undo`](super::Undo). Changes in files are never lost: git
 //! refuses to switch over them.
-//! *Cut off*: a switch that was stopped goes back to where it was. If the changes were stashed for it, they come back.
+//! *Cut off*: a switch that was stopped, or that could not write a file, goes back to where it was. If the changes were stashed for it, they come back.
 
-use asya_for_git_model::{BranchName, Failure, FailureKind, Head, ObjectId, RefName, RemoteAddress, RemoteName, Revision, Upstream};
+use asya_for_git_model::{
+    BranchName, Failure, FailureKind, Head, ObjectId, RefName, RemoteAddress, RemoteName, RepoPath, Revision, Upstream,
+};
 
-use super::{Control, Course, Takes, branch_of, busy, keep::Record, nothing_waits};
+use super::{Control, Course, Takes, branch_of, busy, keep::Record, nothing_waits, remote::is_refusal};
 use crate::{
     Repository, bytes,
     read::config::{self, Entry},
-    run::{Raw, Words},
+    run::{Output, Raw, Words},
 };
 
 /// What happens to the changes in the files when another branch is checked out.
@@ -41,6 +43,8 @@ pub struct Switched {
     pub head: Head,
     /// The stash the changes went into.
     pub stash: Option<ObjectId>,
+    /// The stash that was to be replaced is still there beside the new one, for this reason.
+    pub not_replaced: Option<Failure>,
 }
 
 /// A branch that is to be deleted.
@@ -70,7 +74,7 @@ impl Repository {
     /// `WouldOverwrite` if changes, new files or ignored ones stand in the way, `BranchElsewhere` if another worktree has it, `Exists` if the changes were to go
     /// into a stash and there is one, `Conflicts` while a merge or the like waits. Nothing was changed then.
     pub async fn switch(&self, to: &Switch, carry: Carry, control: &Control) -> Result<Switched, Failure> {
-        Course::begin(self, control).await?.switch(to, carry).await
+        Course::begin(self, control).await?.switch_whole(to, carry).await
     }
 
     /// Gives a branch another name. Its stash stays its own. The branch at the remote keeps its name.
@@ -91,25 +95,35 @@ impl Repository {
         Course::begin(self, control).await?.delete_branch(delete).await
     }
 
-    /// Deletes a branch at a remote. Taking that back makes a branch here at the same commit.
+    /// Deletes a branch at a remote. Taking that back makes a branch here at the same commit; if there is one of this name here, the commit is only kept.
     ///
     /// # Errors
-    /// `LeaseLost` if it is not where the user saw it.
+    /// `LeaseLost` if it is not where the user saw it. If the connection broke, it may be gone all the same: its commit stays kept then.
     pub async fn delete_remote_branch(
         &self,
         remote: &RemoteName,
         name: &BranchName,
         seen: &ObjectId,
         control: &Control,
-    ) -> Result<Option<u64>, Failure> {
+    ) -> Result<u64, Failure> {
         let course = Course::begin(self, control).await?;
-        course.delete_at_remote(remote, &name.to_ref(), seen).await?;
-        if course.at(Some(&name.to_ref())).await?.is_some() {
-            return Ok(None);
+        let mut record = Record::new(&course, Takes::DeleteBranch);
+        if course.at(Some(&name.to_ref())).await?.is_none() {
+            record = record.moving(Some(name.to_ref()), Some(seen.clone()), None);
+        } else {
+            record.kept.push(seen.clone());
         }
-        let mut record = Record::new(&course, Takes::DeleteBranch).moving(Some(name.to_ref()), Some(seen.clone()), None);
         record.finished = true;
-        Ok(Some(course.keep(record).await?.number))
+        let mut kept = course.keep(record).await?;
+        if let Err(failure) = course.delete_at_remote(remote, &name.to_ref(), seen).await {
+            if is_refusal(&failure) {
+                course.forget(&kept).await?;
+            } else {
+                course.close(&mut kept).await?;
+            }
+            return Err(failure);
+        }
+        Ok(kept.number)
     }
 
     /// Says which branch at a remote this one follows, or none.
@@ -173,7 +187,20 @@ impl Course<'_> {
         Ok(())
     }
 
-    pub(super) async fn switch(&self, to: &Switch, carry: Carry) -> Result<Switched, Failure> {
+    /// Switches, and drops the stash that the new one replaces when everything else is done.
+    async fn switch_whole(&self, to: &Switch, carry: Carry) -> Result<Switched, Failure> {
+        let (mut switched, old) = self.switch(to, carry).await?;
+        switched.not_replaced = self.drop_replaced(old).await;
+        Ok(switched)
+    }
+
+    /// Why a stash that was replaced could not be dropped. It is no reason to undo what was done.
+    pub(super) async fn drop_replaced(&self, old: Option<ObjectId>) -> Option<Failure> {
+        self.drop_stash(&old?).await.err()
+    }
+
+    /// Gives also the stash that is to be dropped in the end.
+    pub(super) async fn switch(&self, to: &Switch, carry: Carry) -> Result<(Switched, Option<ObjectId>), Failure> {
         let status = self.status().await?;
         nothing_waits(&status)?;
         let (target, name) = match to {
@@ -188,21 +215,24 @@ impl Course<'_> {
         }
         let from = status.head.commit().cloned();
         let busy = busy(&status);
-        let stash = match carry {
-            Carry::Stash { replace } if !status.changes.is_empty() => match self.stash(replace).await {
-                Ok(stash) => Some(stash),
+        let mut in_the_way = self.in_the_way(from.as_ref(), &target).await?;
+        if matches!(carry, Carry::Stash { .. }) {
+            // New files go into the stash; ignored ones stay where they are.
+            in_the_way = self.without_those_along(in_the_way, &status, true);
+        }
+        if !in_the_way.is_empty() {
+            return Err(Failure::new(FailureKind::WouldOverwrite(in_the_way)));
+        }
+        let (stash, old) = match carry {
+            Carry::Stash { replace } if !status.changes.is_empty() => match self.put_aside(&status, replace).await {
+                Ok((stash, old)) => (Some(stash), old),
                 // Only submodules have changes, and those come along anyway.
-                Err(failure) if failure.kind == FailureKind::NothingToCommit => None,
+                Err(failure) if failure.kind == FailureKind::NothingToCommit => (None, None),
                 Err(failure) => return Err(failure),
             },
-            _ => None,
+            _ => (None, None),
         };
-        if let Err(failure) = self.nothing_in_the_way(from.as_ref(), &target).await {
-            if let Some(stash) = stash {
-                self.stash_back(&stash).await?;
-            }
-            return Err(failure);
-        }
+        let staged = self.staged_tree().await?;
         let command = self.command("switch").options(&["--no-guess", "--progress"]);
         let command = match name {
             Some(name) => command.value(name),
@@ -210,19 +240,56 @@ impl Course<'_> {
         };
         let ended = self.hooked(command).await;
         let head = self.status().await?.head;
+        let busy = if stash.is_some() { &[][..] } else { &busy };
         // `post-checkout` can fail, and git with it, but by then the branch is checked out.
-        if head.branch() == name && head.commit() == Some(&target) {
-            return Ok(Switched { head, stash });
-        }
-        let failure = ended.err().unwrap_or_else(|| Failure::new(FailureKind::ChangedMeanwhile));
-        if head.commit() == from.as_ref() {
-            let busy = if stash.is_some() { &[][..] } else { &busy };
-            self.put_back(from.as_ref(), &target, busy).await?;
-        }
+        let failure = if head.branch() == name && head.commit() == Some(&target) {
+            let Some(failure) = self.half_written(ended.as_ref().ok(), from.as_ref(), &target, busy).await? else {
+                return Ok((Switched { head, stash, not_replaced: None }, old));
+            };
+            self.step_back(&status.head, &target, &staged, busy).await?;
+            failure
+        } else {
+            if head.commit() == from.as_ref() {
+                self.put_back(from.as_ref(), &target, busy).await?;
+            }
+            ended.err().unwrap_or_else(|| Failure::new(FailureKind::ChangedMeanwhile))
+        };
         if let Some(stash) = stash {
             self.stash_back(&stash).await?;
         }
         Err(failure)
+    }
+
+    /// Git moves on to the other branch and calls that a success also if it could not write a file, as on a full disk: only its words tell.
+    async fn half_written(
+        &self,
+        output: Option<&Output>,
+        from: Option<&ObjectId>,
+        target: &ObjectId,
+        busy: &[RepoPath],
+    ) -> Result<Option<Failure>, Failure> {
+        let (Some(output), Some(from)) = (output, from) else { return Ok(None) };
+        if !output.stderr.split(|&byte| byte == b'\n').any(|line| line.starts_with(b"error: ")) {
+            return Ok(None);
+        }
+        // A hook can say something of this kind too, so the files decide.
+        let differ = self.differ_from(target).await?;
+        let changed = self.repository.changed(&[Revision::Object(from.clone()), Revision::Object(target.clone())], None).await?;
+        let wrong = changed.iter().any(|file| differ.binary_search(&file.path).is_ok() && busy.binary_search(&file.path).is_err());
+        Ok(wrong.then(|| self.repository.refused(&output.stderr)))
+    }
+
+    /// The way back from such a half switch: to `head`, with what was staged then.
+    async fn step_back(&self, head: &Head, target: &ObjectId, staged: &ObjectId, busy: &[RepoPath]) -> Result<(), Failure> {
+        self.put_back(head.commit(), target, busy).await?;
+        let command = match head {
+            Head::Branch(name, _) | Head::Unborn(name) => self.tidy("symbolic-ref").value(&Words("HEAD")).value(&name.to_ref()),
+            Head::Detached(id) => self.tidy("update-ref").option("--no-deref").value(&Words("HEAD")).value(id),
+        };
+        command.done().await?;
+        self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(staged.clone()))).await?;
+        self.refresh().await;
+        Ok(())
     }
 
     /// The folder of the worktree that has this branch out.
@@ -253,18 +320,24 @@ impl Course<'_> {
             .map(|entry| (entry.key, entry.value))
             .collect();
         record.kept.extend(delete.at_remote.iter().map(|(_, _, seen)| seen.clone()));
-        let kept = self.keep(record).await?;
-        let ended = async {
-            if let Some((remote, branch, seen)) = &delete.at_remote {
-                self.delete_at_remote(remote, &branch.to_ref(), seen).await?;
-            }
-            self.repository.command("branch").writes().options(&["--delete", "--force"]).value(&delete.name).done().await
+        let mut kept = self.keep(record).await?;
+        let at_remote = match &delete.at_remote {
+            Some((remote, branch, seen)) => self.delete_at_remote(remote, &branch.to_ref(), seen).await,
+            None => Ok(()),
         };
-        if let Err(failure) = ended.await {
+        // The one here is still there when something fails. The one at the remote may not be, and only the record has its commit then.
+        let untouched = at_remote.as_ref().err().map_or(delete.at_remote.is_none(), is_refusal);
+        let ended = match at_remote {
+            Ok(()) => self.changing("branch").options(&["--delete", "--force"]).value(&delete.name).done().await.map(|_| ()),
+            failed => failed,
+        };
+        let Err(failure) = ended else { return self.finish(kept).await };
+        if untouched {
             self.forget(&kept).await?;
-            return Err(failure);
+        } else {
+            self.close(&mut kept).await?;
         }
-        self.finish(kept).await
+        Err(failure)
     }
 
     /// Whether commits of a ref are reachable from nothing else. What only our own notes hold does not count, nor does what is deleted together with it.
@@ -306,7 +379,7 @@ impl Course<'_> {
             };
             self.create_branch(&request.name, Some(&from), to.is_some()).await?;
         }
-        self.switch(&Switch::Branch(request.name.clone()), carry).await
+        self.switch_whole(&Switch::Branch(request.name.clone()), carry).await
     }
 
     /// The branch that is checked out and what it follows.

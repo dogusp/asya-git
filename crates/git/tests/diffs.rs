@@ -243,7 +243,7 @@ async fn a_conflict_is_marked() {
     let main = boat.commit("Main");
     let repository = harbour.open(&boat).await;
     let preview = repository.merge_preview(&object(&main), &object(&side)).await.unwrap();
-    assert_eq!(preview, MergePreview::Conflicts(vec![path("a")]));
+    assert!(matches!(preview, MergePreview::Conflicts { files, .. } if files == [path("a")]));
     boat.try_git(&["merge", "side"]);
     let status = repository.status(10).await.unwrap().status;
     let diff = one(&repository, &Compared::WorkingTree, &Wanted::from(&status.changes[0])).await;
@@ -432,5 +432,5 @@ async fn a_conflict_without_a_file_is_one() {
     }
     let main = boat.commit("Main");
     let preview = harbour.open(&boat).await.merge_preview(&object(&main), &object(&side)).await.unwrap();
-    assert_eq!(preview, MergePreview::Conflicts(Vec::new()));
+    assert!(matches!(preview, MergePreview::Conflicts { files, .. } if files.is_empty()));
 }

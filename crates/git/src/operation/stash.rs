@@ -1,11 +1,13 @@
 //! Changes put aside.
 //!
-//! *Can lose*: nothing. A stash that goes, because it was brought back, replaced or dropped, stays behind an [`Undo`](super::Undo).
-//! *Cut off*: git makes the stash first and cleans the working tree after it, and it drops a stash only after it was brought back whole.
+//! *Can lose*: nothing. A stash that goes, because it was brought back, replaced or dropped, stays behind an [`Undo`](super::Undo). What a stash does not
+//! keep, as ignored files in a folder that took the place of a file, is looked for first.
+//! *Cut off*: git makes the stash first and cleans the working tree after it, and it drops a stash only after it was brought back whole. If it fails between
+//! the two, the changes are brought back; if they can't be, the failure names the stash that has them.
 
-use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, RepoPath, StashOrigin};
+use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, RepoPath, Revision, StashOrigin, Status};
 
-use super::{Control, Course, Takes, keep::Record, nothing_waits, portions};
+use super::{Control, Course, Takes, dirty, keep::Record, nothing_waits, portions};
 use crate::{
     Repository, STASH_MARK, bytes,
     read::parse_paths,
@@ -26,7 +28,8 @@ impl Repository {
     ///
     /// # Errors
     /// `NothingToCommit` if there is nothing to put aside or no commit yet, `Exists` with the name of the branch if it has one already and `replace` is not
-    /// set, `Conflicts` while a merge or the like waits.
+    /// set, `Conflicts` while a merge or the like waits, `WouldOverwrite` with files that a stash would not keep: ignored ones where a tracked file was, and
+    /// those of which only the name was added (`git add --intent-to-add`). The changes are where they were then.
     pub async fn stash(&self, replace: bool, control: &Control) -> Result<ObjectId, Failure> {
         Course::begin(self, control).await?.stash(replace).await
     }
@@ -34,7 +37,7 @@ impl Repository {
     /// Brings a stash back. One of ours goes then; one that was made elsewhere stays.
     ///
     /// # Errors
-    /// `WouldOverwrite` if files have changes, or new files stand where the stash has some; `Conflicts` if it came back but has to be solved: the stash is kept
+    /// `WouldOverwrite` if files have changes, or new files, also ignored ones, stand where the stash has some; `Conflicts` if it came back but has to be solved: the stash is kept
     /// then. `ChangedMeanwhile` if there is no such stash any more.
     pub async fn unstash(&self, stash: &ObjectId, control: &Control) -> Result<Option<u64>, Failure> {
         let course = Course::begin(self, control).await?;
@@ -56,9 +59,21 @@ impl Repository {
 }
 
 impl Course<'_> {
-    pub(super) async fn stash(&self, replace: bool) -> Result<ObjectId, Failure> {
+    async fn stash(&self, replace: bool) -> Result<ObjectId, Failure> {
         let status = self.status().await?;
         nothing_waits(&status)?;
+        let (stash, old) = self.put_aside(&status, replace).await?;
+        if let Some(old) = old
+            && let Err(failure) = self.drop_stash(&old).await
+        {
+            self.stash_back(&stash).await?;
+            return Err(failure);
+        }
+        Ok(stash)
+    }
+
+    /// Puts all changes aside. The one the branch had before is still there: whoever is done with everything else drops it as the last thing.
+    pub(super) async fn put_aside(&self, status: &Status, replace: bool) -> Result<(ObjectId, Option<ObjectId>), Failure> {
         if status.head.commit().is_none() || status.changes.is_empty() {
             return Err(Failure::new(FailureKind::NothingToCommit));
         }
@@ -66,16 +81,13 @@ impl Course<'_> {
         if let (Some(_), false, Some(branch)) = (&old, replace, status.head.branch()) {
             return Err(Failure::new(FailureKind::Exists(branch.to_string())));
         }
+        self.can_be_put_aside(status, true).await?;
         // Without a branch it carries no name of one, and so it is one of those that we never touch unasked.
         let message = message_for(status.head.branch());
-        let stash = self.push_stash(&message, true).await?;
-        if let Some(old) = old {
-            self.drop_stash(&old).await?;
-        }
-        Ok(stash)
+        Ok((self.push_stash(&message, true).await?, old))
     }
 
-    /// Makes one of everything that changed.
+    /// Makes one of everything that changed. [`can_be_put_aside`](Self::can_be_put_aside) has to be asked before.
     pub(super) async fn push_stash(&self, message: &[u8], new_files: bool) -> Result<ObjectId, Failure> {
         let before = self.newest_stash().await?;
         // It is not stopped in the middle: the stash would be there and the files as well, or only a part of them.
@@ -87,20 +99,32 @@ impl Course<'_> {
             (Ok(_), Some(stash)) => Ok(stash),
             // "No local changes to save": only something in a submodule changed.
             (Ok(_), None) => Err(Failure::new(FailureKind::NothingToCommit)),
-            (Err(failure), _) => Err(failure),
+            (Err(failure), None) => Err(failure),
+            // It was made, and then a file could not be taken away or written: some changes are gone from the disk and some are not.
+            (Err(failure), Some(stash)) => match self.stash_back(&stash).await {
+                Ok(()) => Err(failure),
+                Err(_) => {
+                    let details = format!("{}\nThe changes are kept in the stash {stash}.", failure.details);
+                    Err(Failure { details, ..failure })
+                }
+            },
         }
     }
 
-    /// Brings one back and leaves it in the list. This is also a way back after the user stopped something, so it is not stopped itself. What was staged is staged again; if that does not fit any more, only the files come back.
+    /// Files that Git does not know and that stand where this stash has some. Git writes over an ignored one without a word, and it stops at others when a part
+    /// has come back already.
+    pub(super) async fn in_the_way_of_stash(&self, stash: &ObjectId) -> Result<Vec<RepoPath>, Failure> {
+        self.unknown(self.repository.stash_files(stash).await?).await
+    }
+
+    /// Brings one back and leaves it in the list. This is also a way back after the user stopped something, so it is not stopped itself. What was staged is
+    /// staged again; if that does not fit any more, only the files come back.
     pub(super) async fn unstash(&self, stash: &ObjectId) -> Result<(), Failure> {
-        // Git would bring the changed files back first and then stop at a new one that is in the way.
-        let parents = self.repository.parents(stash).await?;
-        if let Some(new) = parents.get(2) {
-            let files = self.in_the_way(None, new).await?;
-            if !files.is_empty() {
-                return Err(Failure::new(FailureKind::WouldOverwrite(files)));
-            }
+        let files = self.in_the_way_of_stash(stash).await?;
+        if !files.is_empty() {
+            return Err(Failure::new(FailureKind::WouldOverwrite(files)));
         }
+        let was_clean = dirty(&self.status().await?).is_empty();
         let apply = |index: bool| {
             let command = self.changing("stash").option("apply");
             if index { command.option("--index") } else { command }.value(stash)
@@ -108,6 +132,10 @@ impl Course<'_> {
         let Err(failure) = apply(true).done().await else { return Ok(()) };
         if failure.details.contains("Try without --index") {
             return apply(false).done().await.map(|_| ());
+        }
+        // Where it was made, all of it fits, and still git stops at a folder that took the place of a file.
+        if was_clean && self.at(None).await? == self.repository.parents(stash).await?.into_iter().next() {
+            return self.bring_back(stash).await;
         }
         Err(failure)
     }
@@ -135,9 +163,41 @@ impl Course<'_> {
         Ok(())
     }
 
+    /// Brings one back where it was made: every file that stands as the commit below it has it, or is missing, gets what the stash has of it. Nothing else is
+    /// written. `git stash apply` would refuse where some changes are still on the disk, and it can't bring back a folder that took the place of a file.
+    async fn bring_back(&self, stash: &ObjectId) -> Result<(), Failure> {
+        let parents = self.repository.parents(stash).await?;
+        let (Some(base), Some(staged)) = (parents.first(), parents.get(1)) else {
+            return Err(Failure::new(FailureKind::ChangedMeanwhile));
+        };
+        self.put_back(Some(stash), base, &[]).await?;
+        if let Some(new) = parents.get(2) {
+            let root = self.repository.layout().root.as_deref();
+            let is_missing =
+                |file: &RepoPath| root.and_then(|root| bytes::in_folder(root, file)).is_some_and(|place| place.symlink_metadata().is_err());
+            let command = self.repository.command("ls-tree").options(&["-r", "-z", "--name-only", "--full-tree"]);
+            let mut missing = parse_paths(&command.value(&Revision::Object(new.clone())).done().await?.stdout)?;
+            missing.retain(is_missing);
+            self.put_entries(&self.entries(Some(new), &missing).await?).await?;
+            self.write_files(&missing).await?;
+        }
+        self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(staged.clone()))).await?;
+        self.refresh().await;
+        // A file that git wrote only half is neither as it was nor as it is in the stash.
+        let (changed, differ) = (self.repository.stashed_files(stash, false).await?, self.differ_from(stash).await?);
+        let differ: Vec<_> = changed.into_iter().filter(|file| differ.binary_search(file).is_ok()).collect();
+        if differ.is_empty() { Ok(()) } else { Err(Failure::new(FailureKind::WouldOverwrite(differ))) }
+    }
+
+    /// Brings one back that was only made on the way. It stays in the list, if it is in it.
+    pub(super) async fn give_back(&self, stash: &ObjectId) -> Result<(), Failure> {
+        let base = self.repository.parents(stash).await?.into_iter().next();
+        if self.at(None).await? == base { self.bring_back(stash).await } else { self.unstash(stash).await }
+    }
+
     /// Undoes a stash that was only made on the way: all of it is back in the files after that.
     pub(super) async fn stash_back(&self, stash: &ObjectId) -> Result<(), Failure> {
-        self.unstash(stash).await?;
+        self.give_back(stash).await?;
         match self.place_of(stash).await? {
             Some((place, _)) => self.take_out(stash, place).await,
             None => Ok(()),

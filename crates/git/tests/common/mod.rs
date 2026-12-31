@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a failing step of a test is a failing test")]
 
 use std::{
+    collections::{BTreeSet, HashMap, HashSet},
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -12,8 +13,12 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use asya_for_git_git::{CommitRequest, Committed, Control, Found, Git, Install, Part, Picked, Repository, Trashed, Wanted};
-use asya_for_git_model::{BranchName, Change, CommitText, Failure, FailureKind, ObjectId, RepoPath, Revision, Status};
+use asya_for_git_git::{
+    CommitRequest, Committed, Compared, Control, DiffOptions, Found, Git, Install, Part, Picked, ReadDiff, Repository, Trashed, Wanted,
+};
+use asya_for_git_model::{
+    BranchName, Change, CommitText, DiffContent, DiffLine, Failure, FailureKind, Hunk, LineKind, ObjectId, RepoPath, Revision, Status,
+};
 use tempfile::TempDir;
 
 /// A folder with a configuration of its own, and repositories in it.
@@ -59,18 +64,25 @@ impl Harbour {
         boat
     }
 
+    pub(crate) fn install(&self) -> Install {
+        Install { system_config: Some(self.path("system")), global_config: Some(self.path("config")), ..Install::default() }
+    }
+
     pub(crate) async fn git(&self) -> Git {
-        let install = Install { system_config: Some(self.path("system")), global_config: Some(self.path("config")), ..Install::default() };
-        Git::find(install).await.unwrap()
+        Git::find(self.install()).await.unwrap()
     }
 
     /// Opens it, whatever it would start.
     pub(crate) async fn open(&self, boat: &Boat) -> Repository {
-        let found = Found::look(&self.git().await, &boat.root).await.unwrap();
-        let programs = found.programs().await.unwrap();
-        let hash = programs.hash().to_owned();
-        found.open(&programs, Some(&hash)).unwrap()
+        open(&self.git().await, &boat.root).await
     }
+}
+
+pub(crate) async fn open(git: &Git, root: &Path) -> Repository {
+    let found = Found::look(git, root).await.unwrap();
+    let programs = found.programs().await.unwrap();
+    let hash = programs.hash().to_owned();
+    found.open(&programs, Some(&hash)).unwrap()
 }
 
 impl Boat {
@@ -161,13 +173,15 @@ pub(crate) fn no_trash(files: Vec<PathBuf>) -> Pin<Box<dyn Future<Output = Trash
     Box::pin(async { Trashed { stayed: files } })
 }
 
-/// The contents of all files below a folder, git's own left out.
+/// The contents of all files below a folder, and where links lead; git's own left out.
 pub(crate) fn contents(folder: &Path) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let kind = entry.file_type().unwrap();
         if kind.is_file() {
             found.push(fs::read(entry.path()).unwrap());
+        } else if kind.is_symlink() {
+            found.push(fs::read_link(entry.path()).unwrap().into_os_string().into_encoded_bytes());
         } else if kind.is_dir() && entry.file_name() != ".git" {
             found.extend(contents(&entry.path()));
         }
@@ -211,4 +225,70 @@ pub(crate) fn hook(boat: &Boat, name: &str, script: &str) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A folder nobody may write in, until this is dropped. None for root, who may write everywhere.
+#[cfg(unix)]
+pub(crate) struct Shut(PathBuf);
+
+#[cfg(unix)]
+pub(crate) fn shut(folder: &Path) -> Option<Shut> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let shut = Shut(folder.to_path_buf());
+    let probe = folder.join("probe");
+    if fs::write(&probe, "").is_ok() {
+        fs::remove_file(probe).unwrap();
+        return None;
+    }
+    Some(shut)
+}
+
+#[cfg(unix)]
+impl Drop for Shut {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// The diff of a file and, for each hunk, the places of the lines with these texts.
+pub(crate) async fn chosen(repository: &Repository, change: &Change, texts: &[&str]) -> (ReadDiff, Vec<Vec<usize>>) {
+    let mut diffs = repository.diff(&Compared::WorkingTree, &Wanted::from(change), &DiffOptions::default()).await.unwrap();
+    let diff = diffs.remove(0);
+    let DiffContent::Text { hunks, .. } = &diff.file().content else { panic!("{diff:?}") };
+    let is_chosen = |line: &DiffLine| line.kind != LineKind::Context && texts.iter().any(|text| line.bytes == text.as_bytes());
+    let places = |hunk: &Hunk| (0..hunk.lines.len()).filter(|&place| is_chosen(&hunk.lines[place])).collect();
+    let lines = hunks.iter().map(places).collect();
+    (diff, lines)
+}
+
+/// What is there, without the reflog, which a `gc` empties.
+pub(crate) struct State {
+    /// The contents of files: on the disk, in the trash, in the index and in every object that a ref or a stash leads to.
+    pub(crate) contents: BTreeSet<Vec<u8>>,
+    /// Every object that a ref or a stash leads to.
+    pub(crate) objects: HashSet<String>,
+    /// The commits of the branches and of what is checked out.
+    pub(crate) commits: Vec<String>,
+}
+
+/// `known` are contents that were read before; an object never changes.
+pub(crate) fn look(boat: &Boat, trash: &Path, known: &mut HashMap<String, Vec<u8>>) -> State {
+    let lines = |text: String| text.lines().map(|line| line.split(' ').next().unwrap().to_owned()).collect::<Vec<_>>();
+    let is_born = boat.try_git(&["rev-parse", "--verify", "-q", "HEAD"]).status.success();
+    let head: &[&str] = if is_born { &["HEAD"] } else { &[] };
+    let commits = lines(boat.git(&[&["rev-list", "--branches"], head].concat()));
+    // The stashes that are not the newest stand only in a log. Each is asked for by its place.
+    let stashes = boat.git(&["stash", "list", "--format=%H"]);
+    let from: Vec<&str> = ["rev-list", "--objects", "--all"].into_iter().chain(stashes.lines()).collect();
+    let objects: HashSet<_> = lines(boat.git(&from)).into_iter().collect();
+    let only = ["--filter=object:type=blob", "--filter-provided-objects"];
+    let staged = boat.git(&["ls-files", "--stage"]).lines().map(|line| line.split(' ').nth(1).unwrap().to_owned()).collect::<Vec<_>>();
+    let mut contents: BTreeSet<Vec<u8>> = contents(&boat.root).into_iter().chain(contents(trash)).collect();
+    for id in lines(boat.git(&[&from[..], &only].concat())).into_iter().chain(staged) {
+        let read = || boat.try_git(&["cat-file", "blob", &id]).stdout;
+        contents.insert(known.entry(id.clone()).or_insert_with(read).clone());
+    }
+    State { contents, objects, commits }
 }

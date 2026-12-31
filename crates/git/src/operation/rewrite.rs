@@ -68,7 +68,7 @@ impl Repository {
                 return Err(Failure::with_details(FailureKind::Unknown, format!("{commit} is a merge and can't be made again.")));
             }
         }
-        let in_the_way = course.in_the_way_of_steps(&commits, false).await?;
+        let in_the_way = course.in_the_way_of_steps(&commits).await?;
         if !in_the_way.is_empty() {
             return Err(Failure::new(FailureKind::WouldOverwrite(in_the_way)));
         }
@@ -76,6 +76,8 @@ impl Repository {
 
         let mut record = Record::new(&course, Takes::Rewrite).moving(branch_of(&status.head), Some(seen.clone()), None);
         record.follow = true;
+        // Without a base git makes a first commit of its own.
+        record.other = base.cloned();
         record.message = message.map(CommitText::message);
         let kept = course.keep(record).await?;
         let space = course.space()?;

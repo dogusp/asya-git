@@ -28,9 +28,9 @@ impl Repository {
         let mut kept = course.record_of(&status, &operation).await?;
         // Somebody may have worked on a file after it was marked as solved. In a rebase git wants everything that changed.
         let all = operation.kind == OperationKind::Rebase;
-        let files = tracked(&status, |change| change.staged || all);
+        let changes = status.changes.iter().filter(|change| change.tracking == Tracking::Tracked && (change.staged || all));
         let before = course.staged_tree().await?;
-        course.take_from_disk(None, &files).await?;
+        course.take_changes(None, changes.map(|change| (&change.path, change.from.as_ref(), change.kind))).await?;
         if course.staged_tree().await? != before {
             kept.record.kept.push(before);
             course.rewrite_record(&mut kept).await?;
@@ -45,7 +45,7 @@ impl Repository {
     /// Leaves out the commit that waits, in a rebase or among several that are copied or taken back.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if nothing of that kind waits.
+    /// `ChangedMeanwhile` if nothing of that kind waits, `WouldOverwrite` if files that nothing keeps stand where a file comes back.
     pub async fn skip(&self, control: &Control) -> Result<Joined, Failure> {
         let course = Course::begin(self, control).await?;
         let status = course.status().await?;
@@ -56,8 +56,9 @@ impl Repository {
             OperationKind::Revert => "revert",
             _ => return Err(Failure::new(FailureKind::ChangedMeanwhile)),
         };
+        course.nothing_beside(&status).await?;
         let kept = course.record_of(&status, &operation).await?;
-        course.keep_solutions(&status, &operation).await?;
+        course.keep_solutions(&status, &operation, None).await?;
         course.go_on()?;
         let (command, _message) = course.with_message(course.command(name).option("--skip"), &kept)?;
         let ended = course.hooked(command).await;
@@ -69,7 +70,7 @@ impl Repository {
     /// Gives it up: the branch is where it was before. What was solved so far is kept, and the answer is the number under which.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if nothing waits, `WouldOverwrite` if new files stand where old ones come back.
+    /// `ChangedMeanwhile` if nothing waits, `WouldOverwrite` if new files, also ignored ones, stand where old ones come back.
     pub async fn give_up(&self, control: &Control) -> Result<Option<u64>, Failure> {
         let course = Course::begin(self, control).await?;
         let status = course.status().await?;
@@ -77,8 +78,9 @@ impl Repository {
         if let (Some(now), Some(before)) = (status.head.commit(), &operation.before) {
             course.nothing_in_the_way(Some(now), before).await?;
         }
-        let own = course.unfinished().await?.filter(|kept| is_of(kept, &operation));
-        let kept = course.keep_solutions(&status, &operation).await?;
+        course.nothing_beside(&status).await?;
+        let own = course.unfinished(&operation).await?;
+        let kept = course.keep_solutions(&status, &operation, own.as_ref()).await?;
         course.go_on()?;
         if operation.kind != OperationKind::Rebase {
             // `reset --merge`, which git does here, stops at a file that was changed after it was staged. It is kept by now.
@@ -130,7 +132,7 @@ impl Course<'_> {
 
     /// The record that was made when it began, or one for what began in a terminal.
     async fn record_of(&self, status: &Status, operation: &Operation) -> Result<Kept, Failure> {
-        if let Some(own) = self.unfinished().await?.filter(|kept| is_of(kept, operation)) {
+        if let Some(own) = self.unfinished(operation).await? {
             return Ok(own);
         }
         let takes = match operation.kind {
@@ -143,17 +145,26 @@ impl Course<'_> {
         let branch = operation.branch.as_ref().or(status.head.branch()).map(asya_for_git_model::BranchName::to_ref);
         let mut record = Record::new(self, takes).moving(branch, operation.before.clone(), None);
         record.follow = operation.before.is_some();
+        record.other = operation.other.clone();
         self.keep(record).await
     }
 
-    /// Everything that was solved so far, and commits that were made on the way.
-    async fn keep_solutions(&self, status: &Status, operation: &Operation) -> Result<Option<u64>, Failure> {
+    /// Git resets the files on the way back. What it would take away and what nothing keeps has to be somewhere else first.
+    async fn nothing_beside(&self, status: &Status) -> Result<(), Failure> {
+        let files = self.beside_changes(status, false).await?;
+        if files.is_empty() { Ok(()) } else { Err(Failure::new(FailureKind::WouldOverwrite(files))) }
+    }
+
+    /// Everything that was solved so far, and commits that were made on the way. `own` is the record that goes afterwards: what it kept stays.
+    async fn keep_solutions(&self, status: &Status, operation: &Operation, own: Option<&Kept>) -> Result<Option<u64>, Failure> {
         let files = tracked(status, |_| true);
         let own_commits: Option<&ObjectId> = status.head.commit().filter(|now| operation.before.as_ref() != Some(now));
-        if files.is_empty() && own_commits.is_none() {
+        let before = own.map_or(&[][..], |own| &own.record.kept);
+        if files.is_empty() && own_commits.is_none() && before.is_empty() {
             return Ok(None);
         }
         let mut record = Record::new(self, Takes::Abort);
+        record.kept.extend_from_slice(before);
         if !files.is_empty() {
             record.kept.push(self.tree_with_disk(&files).await?);
             // What is staged can be another version than the one on the disk. Files in conflict have none.
@@ -166,11 +177,6 @@ impl Course<'_> {
         record.finished = true;
         Ok(Some(self.keep(record).await?.number))
     }
-}
-
-/// Whether a record was made for what waits now. An older one can be left from an operation that somebody ended in a terminal.
-fn is_of(kept: &Kept, operation: &Operation) -> bool {
-    kept.record.moves.first().is_some_and(|moved| moved.before == operation.before)
 }
 
 /// What waits and can be driven from here.

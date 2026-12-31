@@ -1,7 +1,8 @@
 //! Moving the branch to another commit.
 //!
 //! *Can lose*: the commits after it, what is staged, and with [`ResetKind::Hard`] the changes in the files. All three are behind an [`Undo`](super::Undo).
-//! *Cut off*: the changes are a stash before anything moves, and the branch moves in one step.
+//! What a stash would not keep is looked for first.
+//! *Cut off*: the changes are a stash before anything moves, and the branch moves in one step. If the index can't follow it, the branch goes back.
 
 use asya_for_git_model::{Failure, FailureKind, ObjectId, Revision, Tracking};
 
@@ -24,14 +25,18 @@ impl Repository {
     ///
     /// # Errors
     /// `ChangedMeanwhile` if `seen` is not the newest commit any more, `Conflicts` while something waits, `WouldOverwrite` if new files stand where old ones come
-    /// back. Nothing was changed then.
+    /// back or only the name of one was added (`git add --intent-to-add`). Nothing was changed then.
     pub async fn reset(&self, to: &ObjectId, seen: &ObjectId, kind: ResetKind, control: &Control) -> Result<u64, Failure> {
         let course = Course::begin(self, control).await?;
         let status = course.head_as_seen(Some(seen)).await?;
         nothing_waits(&status)?;
         let to = course.commit_of(&Revision::Object(to.clone())).await?;
+        let changed = status.changes.iter().any(|change| change.tracking == Tracking::Tracked);
         if kind == ResetKind::Hard {
             course.nothing_in_the_way(Some(seen), &to).await?;
+            if changed {
+                course.can_be_put_aside(&status, false).await?;
+            }
         }
         course.go_on()?;
         let mut record = Record::new(&course, Takes::Reset).moving(branch_of(&status.head), Some(seen.clone()), None);
@@ -41,7 +46,6 @@ impl Repository {
         }
         let mut kept = course.keep(record).await?;
 
-        let changed = status.changes.iter().any(|change| change.tracking == Tracking::Tracked);
         if kind == ResetKind::Hard && changed {
             match course.push_stash(b"asya-for-git: (before a reset)", false).await {
                 Ok(stash) => {
@@ -63,7 +67,7 @@ impl Repository {
         if let Err(failure) = course.move_to(seen, &to, kind).await {
             if course.at(None).await?.as_ref() == Some(seen) {
                 if let Some(away) = &kept.record.away {
-                    course.unstash(away).await?;
+                    course.give_back(away).await?;
                 }
                 course.forget(&kept).await?;
                 return Err(failure);
@@ -77,7 +81,12 @@ impl Course<'_> {
     async fn move_to(&self, from: &ObjectId, to: &ObjectId, kind: ResetKind) -> Result<(), Failure> {
         self.head_to(Some(from), Some(to), kind == ResetKind::Hard).await?;
         if kind == ResetKind::Mixed {
-            self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(to.clone()))).await?;
+            let index = self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(to.clone()))).await;
+            if let Err(failure) = index {
+                // The index is as it was, so with the branch back nothing has happened.
+                self.head_to(Some(to), Some(from), false).await?;
+                return Err(failure);
+            }
             self.refresh().await;
         }
         Ok(())

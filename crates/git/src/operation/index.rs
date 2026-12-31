@@ -3,9 +3,12 @@
 //! What the user staged in a terminal is work like any other. A commit is put together in an index of ours (`GIT_INDEX_FILE`), a copy of the user's, so
 //! that git finds in it which files it has read already. The user's own is only changed after the commit is there, and only for the files that went in.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
-use asya_for_git_model::{Failure, ObjectId, RepoPath, Revision};
+use asya_for_git_model::{ChangeKind, Failure, ObjectId, RepoPath, Revision};
 use tempfile::TempDir;
 
 use super::{Course, listed, portions};
@@ -31,6 +34,19 @@ impl OwnIndex {
     pub(super) fn with(&self, command: Command) -> Command {
         command.variable("GIT_INDEX_FILE", self.file())
     }
+}
+
+fn within(index: Option<&OwnIndex>, command: Command) -> Command {
+    match index {
+        Some(index) => index.with(command),
+        None => command,
+    }
+}
+
+/// Whether something stands on the disk that can go into an index under this name: a file, a link, or a repository in a folder.
+fn is_there(root: &Path, file: &RepoPath) -> bool {
+    let Some(place) = bytes::in_folder(root, file) else { return false };
+    place.symlink_metadata().is_ok_and(|found| !found.is_dir() || place.join(".git").symlink_metadata().is_ok())
 }
 
 impl Course<'_> {
@@ -75,29 +91,49 @@ impl Course<'_> {
         self.tree_of(&own).await
     }
 
-    /// Puts these files into an index as they stand on the disk; one that is gone is taken out. `update-index` takes names as they are, no patterns, and
-    /// asks no `.gitignore`.
+    /// Puts these files into an index, our own or without one the user's, as they stand on the disk; one that is gone is taken out. `update-index` takes names
+    /// as they are, no patterns, and asks no `.gitignore`.
     pub(super) async fn take_from_disk(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<(), Failure> {
-        if files.is_empty() {
+        let Some(root) = &self.repository.layout().root else { return Ok(()) };
+        // Git fails at a name behind a link, and at one where a folder stands now.
+        let (there, gone): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|file| is_there(root, file));
+        self.take_out_of(index, &gone).await?;
+        if there.is_empty() {
             return Ok(());
         }
         let command = || {
-            let command = self.command("update-index").options(&["--add", "--remove", "--replace", "-z", "--stdin"]).input(listed(files));
-            match index {
-                Some(index) => index.with(command),
-                None => command,
-            }
+            let command = self.command("update-index").options(&["--add", "--remove", "--replace", "-z", "--stdin"]).input(listed(&there));
+            within(index, command)
         };
         self.unlocked(command).await?;
         Ok(())
     }
 
-    /// Takes names out of an index of ours, whatever stands on the disk.
-    pub(super) async fn take_out_of(&self, index: &OwnIndex, files: &[RepoPath]) -> Result<(), Failure> {
+    /// Takes names out of an index, whatever stands on the disk.
+    pub(super) async fn take_out_of(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<(), Failure> {
         if !files.is_empty() {
-            index.with(self.tidy("update-index")).options(&["--force-remove", "-z", "--stdin"]).input(listed(files)).done().await?;
+            let options = ["--force-remove", "-z", "--stdin"];
+            self.unlocked(|| within(index, self.tidy("update-index")).options(&options).input(listed(files))).await?;
         }
         Ok(())
+    }
+
+    /// Puts changed files into an index as the status tells them: what is deleted goes, also if something stands on the disk under its name. After
+    /// `git rm --cached .env` that is the very file the user wants out of the history, and once it is ignored the status does not name it any more.
+    pub(super) async fn take_changes<'c>(
+        &self,
+        index: Option<&OwnIndex>,
+        changes: impl Iterator<Item = (&'c RepoPath, Option<&'c RepoPath>, ChangeKind)>,
+    ) -> Result<(), Failure> {
+        let (mut gone, mut there) = (Vec::new(), Vec::new());
+        for (path, from, kind) in changes {
+            if kind == ChangeKind::Deleted { &mut gone } else { &mut there }.push(path.clone());
+            // If something else stands under an old name by now, that is a file of its own, which nobody chose with this one.
+            gone.extend(from.filter(|_| kind == ChangeKind::Renamed).cloned());
+        }
+        // A name that is new for one file can be the old one of another. Git takes names out first, so such a one is put in again.
+        self.take_out_of(index, &gone).await?;
+        self.take_from_disk(index, &there).await
     }
 
     /// What a commit has under these names.
@@ -159,13 +195,10 @@ impl Course<'_> {
         names.retain(|name| busy.binary_search(name).is_err());
         names.sort();
         names.dedup();
-        let new = self.own_index().await?;
-        self.reset_index(&new, Some(to)).await?;
-        // 1: some differ. That is what is asked.
-        new.with(self.tidy("update-index")).options(&["-q", "--refresh"]).run().await?;
-        let differ = new.with(self.tidy("diff-files")).options(&["--name-only", "-z", "--no-ext-diff"]).done().await?;
-        let mut differ = crate::read::parse_paths(&differ.stdout)?;
-        differ.sort();
+        // In a sparse checkout these belong into no folder, so that they are missing says nothing.
+        let left_out = self.left_out().await?;
+        names.retain(|name| left_out.binary_search(name).is_err());
+        let differ = self.differ_from(to).await?;
         let (before, after) = (self.entries(from, &names).await?, self.entries(Some(to), &names).await?);
         let mut back = HashMap::new();
         for name in names {
@@ -184,6 +217,31 @@ impl Course<'_> {
         self.put_entries(&back).await?;
         let files: Vec<_> = back.into_iter().filter(|(_, entry)| entry.as_ref().is_some_and(|(mode, _)| *mode != SUBMODULE)).collect();
         self.write_files(&files.into_iter().map(|(name, _)| name).collect::<Vec<_>>()).await
+    }
+
+    /// The files that do not stand on the disk as a commit has them, in order. New ones are not among them.
+    pub(super) async fn differ_from(&self, commit: &ObjectId) -> Result<Vec<RepoPath>, Failure> {
+        let own = self.own_index().await?;
+        self.reset_index(&own, Some(commit)).await?;
+        // 1: some differ. That is what is asked.
+        own.with(self.tidy("update-index")).options(&["-q", "--refresh"]).run().await?;
+        let options = ["--name-only", "-z", "--no-ext-diff", "--ignore-submodules=dirty"];
+        let mut files = crate::read::parse_paths(&own.with(self.tidy("diff-files")).options(&options).done().await?.stdout)?;
+        let left_out = self.left_out().await?;
+        files.retain(|name| left_out.binary_search(name).is_err());
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// The files that a sparse checkout leaves out, in order. `S` is their mark (git-ls-files(1), `-t`).
+    async fn left_out(&self) -> Result<Vec<RepoPath>, Failure> {
+        let answer = self.repository.command("ls-files").options(&["-t", "-z"]).done().await?;
+        let names: Vec<u8> =
+            answer.stdout.split_inclusive(|&byte| byte == 0).filter_map(|line| line.strip_prefix(b"S ")).flatten().copied().collect();
+        let mut files = crate::read::parse_paths(&names)?;
+        files.sort();
+        Ok(files)
     }
 }
 

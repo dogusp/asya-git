@@ -78,7 +78,7 @@ impl Repository {
     /// Those of fetching.
     pub async fn update_submodules(&self, control: &Control) -> Result<(), Failure> {
         let course = Course::begin(self, control).await?;
-        let command = course.command("submodule").options(&["update", "--init", "--recursive", "--progress"]);
+        let command = control.asks(course.command("submodule")).options(&["update", "--init", "--recursive", "--progress"]);
         command.reaches(control.folders).done().await?;
         Ok(())
     }
@@ -89,7 +89,7 @@ impl Repository {
     /// `LfsMissing` if Git LFS is not installed, and those of fetching.
     pub async fn pull_large_files(&self, control: &Control) -> Result<(), Failure> {
         let course = Course::begin(self, control).await?;
-        course.command("lfs").option("pull").reaches(false).done().await?;
+        control.asks(course.command("lfs")).option("pull").reaches(false).done().await?;
         Ok(())
     }
 

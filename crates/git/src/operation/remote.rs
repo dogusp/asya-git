@@ -2,7 +2,8 @@
 //!
 //! *Can lose*: with force, commits at the remote. It is only done if the remote stands where the user saw it (`--force-with-lease=<ref>:<commit>`), and those
 //! commits are behind an [`Undo`](super::Undo) if they are here. Nothing here is ever lost by fetching: only what is known of the remote changes.
-//! *Cut off*: git writes what it knows of a remote only when all of it has come.
+//! *Cut off*: git writes what it knows of a remote only when all of it has come. After a push that was cut off nobody knows here whether the remote has done it,
+//! so what it may have lost stays kept.
 
 use std::path::PathBuf;
 
@@ -13,6 +14,7 @@ use asya_for_git_model::{
 use super::{Control, Course, Joined, MergeKind, Takes, keep::Record};
 use crate::{
     ConfigKey, Repository,
+    read::config::Entry,
     run::{Command, Raw, Words},
 };
 
@@ -137,6 +139,7 @@ impl Repository {
     /// `FileTooLarge`, `NoPermission`, `Hook`. A branch can have arrived although a tag was refused.
     pub async fn push(&self, push: &Push, control: &Control) -> Result<Option<u64>, Failure> {
         let course = Course::begin(self, control).await?;
+        let command = course.push_to(&push.remote).await?;
         let mut kept = None;
         if let Some(Lease::At(seen)) = &push.force {
             let mut record = Record::new(&course, Takes::ForcePush);
@@ -144,7 +147,6 @@ impl Repository {
             record.finished = true;
             kept = Some(course.keep(record).await?);
         }
-        let command = course.push_to(&push.remote).await?;
         let command = [(push.follow, "--set-upstream"), (!push.hooks, "--no-verify")]
             .into_iter()
             .filter(|(chosen, _)| *chosen)
@@ -162,7 +164,8 @@ impl Repository {
         match (course.hooked(command).await, kept) {
             (Ok(_), kept) => Ok(kept.map(|kept| kept.number)),
             (Err(failure), kept) => {
-                if let Some(kept) = kept {
+                // The branch can have arrived and one of the tags been refused.
+                if let Some(kept) = kept.filter(|_| push.tags.is_empty() && is_refusal(&failure)) {
                     course.forget(&kept).await?;
                 }
                 Err(failure)
@@ -218,8 +221,15 @@ impl Repository {
             .filter_map(|entry| entry.key.strip_suffix(".remote"))
             .map(|branch| [format!("{branch}.remote"), format!("{branch}.merge")])
             .collect();
-        let goes = |key: &String| key.starts_with(&prefix) || followers.iter().flatten().any(|follower| follower == key);
-        record.settings = own.iter().filter(|entry| goes(&entry.key)).map(|entry| (entry.key.clone(), entry.value.clone())).collect();
+        // Git also takes away where branches are pushed to, if that is this remote (2.39: `builtin/remote.c`).
+        let pushes = |entry: &Entry| {
+            let key = &entry.key;
+            entry.value == name.as_bytes() && (key == "remote.pushdefault" || (key.starts_with("branch.") && key.ends_with(".pushremote")))
+        };
+        let goes = |entry: &Entry| {
+            entry.key.starts_with(&prefix) || followers.iter().flatten().any(|follower| *follower == entry.key) || pushes(entry)
+        };
+        record.settings = own.iter().filter(|entry| goes(entry)).map(|entry| (entry.key.clone(), entry.value.clone())).collect();
         let kept = course.keep(record).await?;
         if let Err(failure) = course.changing("remote").option("remove").value(name).done().await {
             course.forget(&kept).await?;
@@ -248,7 +258,7 @@ impl Course<'_> {
     /// A command that goes to this address, if the app opens addresses of its kind.
     fn reaching(&self, name: &'static str, address: Option<&RemoteAddress>) -> Result<Command, Failure> {
         let address = address.ok_or_else(|| Failure::new(FailureKind::NotFound))?;
-        let command = self.command(name).option("--progress");
+        let command = self.control.asks(self.command(name)).option("--progress");
         if address.transport() != Transport::Local {
             return Ok(command.reaches(false));
         }
@@ -282,6 +292,7 @@ impl Course<'_> {
         Ok(self.reaching("push", remote.push.as_ref().or(remote.fetch.as_ref()))?.option("--porcelain"))
     }
 
+    /// Deletes a ref at a remote. [`is_refusal`] says of a failure whether it is still there.
     pub(super) async fn delete_at_remote(&self, remote: &RemoteName, name: &RefName, seen: &ObjectId) -> Result<(), Failure> {
         let lease = [name.as_bytes(), b":", seen.as_str().as_bytes()].concat();
         let command = self.push_to(remote).await?.glued("--force-with-lease=", &Raw(&lease)).value(remote);
@@ -316,5 +327,45 @@ impl Course<'_> {
             _ => Some(Pull::Merge),
         };
         Ok((how, false))
+    }
+}
+
+/// Whether it is sure that a push that failed has changed nothing at the remote: it was refused there, or it never got that far. When the connection broke or
+/// it was stopped, the remote may have done it all the same.
+pub(super) fn is_refusal(failure: &Failure) -> bool {
+    if let FailureKind::Hook(name) = &failure.kind {
+        // Others run when it is done.
+        return name == "pre-push";
+    }
+    matches!(
+        failure.kind,
+        FailureKind::BehindRemote
+            | FailureKind::LeaseLost
+            | FailureKind::RefusedByRule(_)
+            | FailureKind::SecretFound(_)
+            | FailureKind::FileTooLarge(_)
+            | FailureKind::NoPermission
+            | FailureKind::SignIn(_)
+            | FailureKind::NotFound
+            | FailureKind::NotTrusted
+            | FailureKind::Certificate(_)
+            | FailureKind::HostUnknown(_)
+            | FailureKind::HostChanged(_)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_clear_no_is_a_refusal() {
+        for kind in [FailureKind::LeaseLost, FailureKind::BehindRemote, FailureKind::NoPermission, FailureKind::Hook("pre-push".into())] {
+            assert!(is_refusal(&Failure::new(kind)));
+        }
+        assert!(!is_refusal(&Failure::new(FailureKind::Hook("reference-transaction".into()))));
+        for kind in [FailureKind::Cancelled, FailureKind::Offline, FailureKind::Unknown, FailureKind::ServiceTrouble(502)] {
+            assert!(!is_refusal(&Failure::new(kind)));
+        }
     }
 }

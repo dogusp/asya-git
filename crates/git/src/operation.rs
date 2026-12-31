@@ -41,7 +41,7 @@ use std::{
 };
 
 use asya_for_git_model::{
-    Failure, FailureKind, Head, ObjectId, Operation, OperationKind, Progress, RefName, RepoPath, Revision, Status, Tracking,
+    ChangeKind, Failure, FailureKind, Head, ObjectId, Operation, OperationKind, Progress, RefName, RepoPath, Revision, Status, Tracking,
 };
 use tempfile::TempDir;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc::UnboundedSender};
@@ -83,7 +83,7 @@ pub struct Control {
     pub cancel: CancellationToken,
     /// Hears how far it is.
     pub progress: Option<UnboundedSender<Progress>>,
-    /// Lets git ask for a sign-in or a passphrase.
+    /// Lets git ask for a sign-in or a passphrase where it reaches a remote.
     pub asking: Option<Asking>,
     /// The user chose a folder of this computer as the remote. Without it none is opened, since the configuration of a stranger's repository can name one.
     pub folders: bool,
@@ -92,10 +92,14 @@ pub struct Control {
 impl Control {
     fn over(&self, command: Command) -> Command {
         let command = command.writes().cancelled_by(self.cancel.clone());
-        let command = match &self.progress {
+        match &self.progress {
             Some(progress) => command.tells(progress.clone()),
             None => command,
-        };
+        }
+    }
+
+    /// For a command that reaches a remote, and for no other: what runs here alone, with hooks of the repository, never gets the way to a sign-in.
+    fn asks(&self, command: Command) -> Command {
         match &self.asking {
             Some(asking) => command.may_ask(asking.clone()),
             None => command,
@@ -224,21 +228,59 @@ impl<'a> Course<'a> {
         self.unknown(crate::read::parse_paths(&command.no_paths().done().await?.stdout)?).await
     }
 
-    /// The same for commits that are made again one by one: a file that one adds and a later one deletes stands on the disk between the two. `reverted`: they are
-    /// taken back, so what they deleted comes.
-    pub(crate) async fn in_the_way_of_steps(&self, commits: &[ObjectId], reverted: bool) -> Result<Vec<RepoPath>, Failure> {
+    /// The same for commits that are made again or taken back one by one. Every file they touch can come to the disk: one that a commit adds and a later one
+    /// deletes, and one that is changed there and gone here, which git writes for the user to decide.
+    pub(crate) async fn in_the_way_of_steps(&self, commits: &[ObjectId]) -> Result<Vec<RepoPath>, Failure> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let filter = if reverted { "--diff-filter=D" } else { "--diff-filter=A" };
-        let command = self.repository.command("log").options(&["--stdin", "--no-walk=unsorted", "--format=", "--name-only", "-z", filter]);
+        let command = self.repository.command("log").options(&["--stdin", "--no-walk=unsorted", "--format=", "--name-only", "-z"]);
         let command = command.options(&["--no-renames", "--diff-merges=first-parent", "--root", "--no-ext-diff", "--no-show-signature"]);
         let input = commits.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
         self.unknown(crate::read::parse_paths(&command.input(input).done().await?.stdout)?).await
     }
 
+    /// Files that nothing would keep if git put the changes of tracked files aside or gave them up: those that Git does not know and that stand where a
+    /// tracked one is gone, as in a folder that took its place. `git stash` and `git reset` take them away without a word. What stands under the name of a
+    /// changed file itself goes along with the changes, and with `new_files` so does what the status calls new.
+    pub(crate) async fn beside_changes(&self, status: &Status, new_files: bool) -> Result<Vec<RepoPath>, Failure> {
+        let files = self.unknown(busy(status)).await?;
+        Ok(self.without_those_along(files, status, new_files))
+    }
+
+    /// Leaves those out that go along when all changes are put aside.
+    pub(crate) fn without_those_along(&self, mut files: Vec<RepoPath>, status: &Status, new_files: bool) -> Vec<RepoPath> {
+        let root = self.repository.layout().root.as_deref();
+        // A repository in a folder is told as one name, and git takes nothing of it along.
+        let is_folder = |file: &RepoPath| {
+            root.and_then(|root| bytes::in_folder(root, file))
+                .is_none_or(|place| place.symlink_metadata().is_ok_and(|found| found.is_dir()))
+        };
+        files.retain(|file| {
+            is_folder(file)
+                || !status.changes.iter().any(|change| change.path == *file && (new_files || change.tracking == Tracking::Tracked))
+        });
+        files
+    }
+
+    /// Whether all changes can be put aside, by us or by git itself. `git add --intent-to-add` notes a name without a content: git can't make a stash with one,
+    /// and a hard reset would take the file away.
+    pub(crate) async fn can_be_put_aside(&self, status: &Status, new_files: bool) -> Result<(), Failure> {
+        let mut files = only_noted(status);
+        files.extend(self.beside_changes(status, new_files).await?);
+        files.sort();
+        files.dedup();
+        if files.is_empty() { Ok(()) } else { Err(Failure::new(FailureKind::WouldOverwrite(files))) }
+    }
+
+    /// Whether the user lets git put changes aside for this kind of operation (`merge.autoStash`, `rebase.autoStash`).
+    pub(crate) async fn puts_aside_itself(&self, setting: &'static str) -> Result<bool, Failure> {
+        let command = self.repository.command("config").options(&["--type=bool", "--get", setting]);
+        Ok(bytes::one_answer(&command.done_with(&[0, 1]).await?.stdout) == b"true")
+    }
+
     /// Those of these files that stand on the disk and that Git does not know.
-    async fn unknown(&self, mut files: Vec<RepoPath>) -> Result<Vec<RepoPath>, Failure> {
+    pub(crate) async fn unknown(&self, mut files: Vec<RepoPath>) -> Result<Vec<RepoPath>, Failure> {
         let Some(root) = self.repository.layout().root.clone() else { return Ok(Vec::new()) };
         files.sort();
         files.dedup();
@@ -264,9 +306,11 @@ impl<'a> Course<'a> {
         if files.is_empty() {
             return Ok(());
         }
-        let command = self.repository.command("config").options(&["--type=bool", "--get", "rebase.autoStash"]);
-        let answer = command.done_with(&[0, 1]).await?;
-        if bytes::one_answer(&answer.stdout) == b"true" { Ok(()) } else { Err(Failure::new(FailureKind::WouldOverwrite(files))) }
+        if self.puts_aside_itself("rebase.autoStash").await? {
+            self.can_be_put_aside(status, false).await
+        } else {
+            Err(Failure::new(FailureKind::WouldOverwrite(files)))
+        }
     }
 
     /// The same as a failure.
@@ -287,6 +331,16 @@ pub(crate) fn busy(status: &Status) -> Vec<RepoPath> {
     files.extend(status.changes.iter().filter_map(|change| change.from.clone()));
     files.sort();
     files
+}
+
+/// Files of which only the name was noted (`git add --intent-to-add`): nothing of them is staged, and yet Git knows them.
+fn only_noted(status: &Status) -> Vec<RepoPath> {
+    let new = |change: &&asya_for_git_model::Change| {
+        change.tracking == Tracking::Tracked
+            && !change.staged
+            && matches!(change.kind, ChangeKind::Added | ChangeKind::Renamed | ChangeKind::Copied)
+    };
+    status.changes.iter().filter(new).map(|change| change.path.clone()).collect()
 }
 
 /// A merge and the like waits for the user, or files are still in conflict: nothing else begins before that is solved or given up. A bisect goes on beside.

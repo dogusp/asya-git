@@ -13,8 +13,13 @@ use crate::{
 pub enum MergePreview {
     /// Git can do it alone: the tree that comes of it.
     Clean(ObjectId),
-    /// It needs a decision: in these files, or in none that Git names, as when it can't tell where a folder went.
-    Conflicts(Vec<RepoPath>),
+    /// It needs a decision.
+    Conflicts {
+        /// What git writes into the working tree then, with marks where both sides changed the same lines.
+        tree: ObjectId,
+        /// The files that need it. None if Git names none, as when it can't tell where a folder went.
+        files: Vec<RepoPath>,
+    },
     /// The two have no commit in common.
     Unrelated,
 }
@@ -42,7 +47,7 @@ fn parse(answer: &[u8], is_clean: bool) -> Result<MergePreview, Malformed> {
     let mut files = super::stashes::parse_paths(files)?;
     files.sort();
     files.dedup();
-    Ok(if is_clean { MergePreview::Clean(tree) } else { MergePreview::Conflicts(files) })
+    Ok(if is_clean { MergePreview::Clean(tree) } else { MergePreview::Conflicts { tree, files } })
 }
 
 #[cfg(test)]
@@ -57,8 +62,9 @@ mod tests {
     fn both_ends_are_read() {
         assert_eq!(parse(format!("{ID}\0").as_bytes(), true), Ok(MergePreview::Clean(ObjectId::parse(ID).unwrap())));
         let files = ["a", "b\nc"].map(|name| RepoPath::new(name).unwrap()).to_vec();
-        assert_eq!(parse(format!("{ID}\0b\nc\0a\0a\0").as_bytes(), false), Ok(MergePreview::Conflicts(files)));
-        assert_eq!(parse(format!("{ID}\0").as_bytes(), false), Ok(MergePreview::Conflicts(Vec::new())));
+        let conflicts = |files| Ok(MergePreview::Conflicts { tree: ObjectId::parse(ID).unwrap(), files });
+        assert_eq!(parse(format!("{ID}\0b\nc\0a\0a\0").as_bytes(), false), conflicts(files));
+        assert_eq!(parse(format!("{ID}\0").as_bytes(), false), conflicts(Vec::new()));
         for text in ["", "x\0", ID, &format!("{ID}\0a")] {
             assert!(parse(text.as_bytes(), false).is_err(), "{text:?}");
         }

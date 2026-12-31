@@ -2,7 +2,8 @@
 //!
 //! *Can lose*: the changes themselves. The files go to the trash first; only where there is none, and only on the user's word, are they gone for good.
 //! What was staged of them is behind an [`Undo`](super::Undo).
-//! *Cut off*: each file is still there, in the trash, or back at the last commit. Nothing is written over: git writes a file only where none is.
+//! *Cut off*: each file is still there, in the trash, or back at the last commit. Nothing is written over: git writes a file only where none is, and a file
+//! that loses only some lines is made beside the old one and takes its place in one step.
 
 use std::{
     collections::HashSet,
@@ -14,8 +15,8 @@ use std::{
 use asya_for_git_diff::discard_patch;
 use asya_for_git_model::{Change, ChangeKind, Chosen, Failure, FailureKind, RepoPath, Tracking};
 
-use super::{Control, Course, Takes, commit::no_patch, index::SUBMODULE, met, nothing_waits};
-use crate::{ReadDiff, Repository, Seen, bytes, failure::of_system};
+use super::{Control, Course, Takes, commit::no_patch, index::SUBMODULE, keep::Record, met, nothing_waits};
+use crate::{ReadDiff, Repository, Seen, bytes, failure::of_system, run::Named};
 
 /// What became of files that were to go to the trash.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -36,13 +37,19 @@ pub enum Gone<'a> {
     ForGood,
 }
 
-/// What was discarded.
+/// What was discarded. If it ended before all of it was, this says what stopped it; what is not discarded is still in the status.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Discarded {
-    /// Takes back what was staged of them.
+    /// Takes back what was staged of them; during a conflict it only keeps that.
     pub undo: Option<u64>,
     /// There is no trash for these. Nothing of them was changed; the user has to be asked before [`Gone::ForGood`].
     pub no_trash: Vec<RepoPath>,
+    /// Files that nobody chose stand where these would come back as in the last commit, so they stay deleted, as the status says.
+    pub blocked: Vec<RepoPath>,
+    /// The user stopped it. What went before that is discarded whole.
+    pub cancelled: bool,
+    /// Something went wrong after the first file went.
+    pub failure: Option<Failure>,
 }
 
 impl Repository {
@@ -50,12 +57,14 @@ impl Repository {
     ///
     /// # Errors
     /// `ChangedMeanwhile` if one of them has no such change any more, `WouldOverwrite` for a submodule with changes in it, which have to be discarded there,
-    /// and if a file that nobody chose stands where an old name comes back, `Conflicts` during a merge and the like. Nothing was changed then.
+    /// and if a file that nobody chose stands where an old name comes back, `Conflicts` during a merge and the like. Nothing was changed then: what goes wrong later
+    /// stands in the answer.
     pub async fn discard(&self, changes: &[Change], gone: Gone<'_>, control: &Control) -> Result<Discarded, Failure> {
         Course::begin(self, control).await?.discard(changes, gone).await
     }
 
-    /// Throws away chosen lines of a file, for each hunk of this diff the places of its lines. The whole file goes to the trash as it was.
+    /// Throws away chosen lines of a file, for each hunk of this diff the places of its lines. The whole file goes to the trash as it was. What is left of it is
+    /// ready before that.
     ///
     /// # Errors
     /// `ChangedMeanwhile` if the file is not the one shown. Nothing was changed then.
@@ -102,13 +111,24 @@ impl Course<'_> {
         }
         self.go_on()?;
 
-        // In a conflict there is no tree of the index, and all its versions are in commits.
-        let staged = now.iter().any(|change| change.staged) && status.conflicts().next().is_none();
-        let kept = if staged { Some(self.keep_index(Takes::Discard).await?) } else { None };
+        let staged = now.iter().any(|change| change.staged);
+        let conflicts: Vec<_> = status.conflicts().map(|change| change.path.clone()).collect();
+        let kept = if !staged {
+            None
+        } else if conflicts.is_empty() {
+            Some(self.keep_index(Takes::Discard).await?)
+        } else {
+            // An index with conflicts has no tree, and none could bring them back. So what is staged is only kept.
+            let mut record = Record::new(self, Takes::Discard);
+            record.kept.push(self.tree_with_disk(&conflicts).await?);
+            record.finished = true;
+            Some(self.keep(record).await?)
+        };
         let mut outcome = Discarded::default();
         let mut went = Vec::new();
         for change in now {
             if self.control.cancel.is_cancelled() {
+                outcome.cancelled = true;
                 break;
             }
             let Some(place) = bytes::in_folder(&root, &change.path) else {
@@ -119,11 +139,19 @@ impl Course<'_> {
             let has_file = change.kind != ChangeKind::Deleted && (change.submodule.is_none() || change.kind == ChangeKind::Added);
             if !has_file || place.symlink_metadata().is_err() {
                 went.push(change);
-            } else if throw(place.clone(), gone).await? {
-                without_empty_folders(&root, &place);
-                went.push(change);
-            } else {
-                outcome.no_trash.push(change.path);
+                continue;
+            }
+            match throw(place.clone(), gone).await {
+                Ok(true) => {
+                    without_empty_folders(&root, &place);
+                    went.push(change);
+                }
+                Ok(false) => outcome.no_trash.push(change.path),
+                Err(failure) => {
+                    // The files before this one are gone, and they still go back to the last commit.
+                    outcome.failure = Some(failure);
+                    break;
+                }
             }
         }
         // Files that nobody chose stand where one would come back.
@@ -135,15 +163,16 @@ impl Course<'_> {
                 && std::iter::once(&change.path).chain(from).any(|name| met(&root, name).is_some())
         };
         let (blocked, went): (Vec<_>, Vec<_>) = went.into_iter().partition(blocked);
+        outcome.blocked = blocked.into_iter().map(|change| change.path).collect();
+        // From here on something went, and that is told whatever else fails.
         let back = self.back_to_commit(&went, status.head.commit()).await;
-        // What went is told also if git could not write all of it again.
+        outcome.failure = outcome.failure.or(back.err());
         if let Some(kept) = kept {
-            outcome.undo = Some(self.finish(kept).await?);
-        }
-        back?;
-        self.go_on()?;
-        if !blocked.is_empty() {
-            return Err(Failure::new(FailureKind::WouldOverwrite(blocked.into_iter().map(|change| change.path).collect())));
+            outcome.undo = Some(kept.number);
+            if conflicts.is_empty() {
+                let finished = self.finish(kept).await;
+                outcome.failure = outcome.failure.or(finished.err());
+            }
         }
         Ok(outcome)
     }
@@ -184,56 +213,94 @@ impl Course<'_> {
         nothing_waits(&status)?;
         let patch = discard_patch(file, &Chosen::Lines(lines.to_vec())).map_err(no_patch)?;
         let Some(patch) = patch else { return Ok(Discarded::default()) };
-        let root = self.repository.layout().root.as_deref();
-        let place = root.and_then(|root| bytes::in_folder(root, &file.path)).ok_or_else(changed)?;
+        let root = self.repository.layout().root.as_deref().ok_or_else(changed)?;
+        let place = bytes::in_folder(root, &file.path).ok_or_else(changed)?;
         // A file that is gone comes back in part: there is nothing to throw away.
         let is_there = matches!(diff.seen(), Some(Seen::File { .. }));
 
         let space = self.space()?;
-        let copy = space.path().join("copy");
-        if is_there {
-            fs::copy(&place, &copy).map_err(|error| of_system(&place, &error))?;
-        }
+        let rest = self.without_lines(space.path(), root, &file.path, is_there, patch).await;
         if !self.repository.is_as_seen(diff).await? {
             return Err(changed());
         }
+        let rest = rest?;
         self.go_on()?;
         let change = status.changes.iter().find(|change| change.path == file.path).ok_or_else(changed)?;
         let staged = change.staged;
         let kept = if staged { Some(self.keep_index(Takes::Discard).await?) } else { None };
-        if is_there {
-            // The file itself goes, so that the trash knows where it belongs, and its copy takes the place.
-            if matches!(gone, Gone::Trash(_)) && !throw(place.clone(), gone).await? {
+        // The file itself goes to the trash, so that this knows where it belongs. Where there is none, the new one takes its place in one step.
+        let goes_first = is_there && (matches!(gone, Gone::Trash(_)) || rest.is_none());
+        let went = if goes_first { throw(place.clone(), gone).await } else { Ok(true) };
+        if !matches!(went, Ok(true)) {
+            if let Some(kept) = &kept {
+                self.forget(kept).await?;
+            }
+            return went.map(|_| Discarded { no_trash: vec![file.path.clone()], ..Discarded::default() });
+        }
+        let mut outcome = Discarded::default();
+        if rest.is_none() {
+            without_empty_folders(root, &place);
+        }
+        if let Some(rest) = rest
+            && let Err(error) = bring(&rest, &place, is_there && !goes_first)
+        {
+            let failure = of_system(&place, &error);
+            if goes_first {
+                // The whole file is in the trash.
+                outcome.failure = Some(failure);
+            } else {
                 if let Some(kept) = &kept {
                     self.forget(kept).await?;
                 }
-                return Ok(Discarded { undo: None, no_trash: vec![file.path.clone()] });
-            }
-            if matches!(gone, Gone::Trash(_)) {
-                put(&copy, &place).map_err(|error| of_system(&place, &error))?;
+                return Err(failure);
             }
         }
-        let command = self.changing("apply").options(&["--whitespace=nowarn", "--no-ignore-whitespace", "-"]).input(patch);
-        let applied = command.done().await;
-        if applied.is_ok() && staged {
+        if let Some(kept) = kept {
+            outcome.undo = Some(kept.number);
             // The index still has the lines. In this app only the files count.
-            let names: Vec<_> = std::iter::once(file.path.clone()).chain(file.from.clone()).collect();
-            let entries = self.entries(status.head.commit(), &names).await?;
-            self.put_entries(&entries).await?;
+            let index = async {
+                let names: Vec<_> = std::iter::once(file.path.clone()).chain(file.from.clone()).collect();
+                self.put_entries(&self.entries(status.head.commit(), &names).await?).await?;
+                self.finish(kept).await
+            };
+            outcome.failure = outcome.failure.or(index.await.err());
         }
-        let undo = match kept {
-            Some(kept) if applied.is_ok() => Some(self.finish(kept).await?),
-            Some(kept) => {
-                self.forget(&kept).await?;
-                None
+        Ok(outcome)
+    }
+
+    /// The file without these lines, made in a folder of ours: a full disk or a kill leaves the file of the user alone. Git does it, as it knows line ends and
+    /// filters; its attributes come along for that. None if nothing is left of the file.
+    async fn without_lines(
+        &self,
+        space: &Path,
+        root: &Path,
+        file: &RepoPath,
+        is_there: bool,
+        patch: Vec<u8>,
+    ) -> Result<Option<PathBuf>, Failure> {
+        let nowhere = || Failure::new(FailureKind::AccessDenied(root.to_path_buf()));
+        let files = space.join("files");
+        let (from, made) = bytes::in_folder(root, file).zip(bytes::in_folder(&files, file)).ok_or_else(nowhere)?;
+        let copied = || {
+            fs::create_dir_all(made.parent().unwrap_or(&files))?;
+            for folder in from.ancestors().skip(1).take_while(|folder| folder.starts_with(root)) {
+                let attributes = folder.join(".gitattributes");
+                // Git does not follow a link here either.
+                if let (true, Ok(below)) = (attributes.symlink_metadata().is_ok_and(|found| found.is_file()), folder.strip_prefix(root)) {
+                    fs::copy(&attributes, files.join(below).join(".gitattributes"))?;
+                }
             }
-            None => None,
+            if is_there { fs::copy(&from, &made).map(|_| ()) } else { Ok(()) }
         };
-        applied.map_err(|failure| match failure.kind {
+        copied().map_err(|error: io::Error| of_system(&from, &error))?;
+        let named = Named { git_dir: self.repository.layout().git_dir.clone(), root: Some(files.clone()) };
+        let command = self.changing("apply").at(&files, Some(&named));
+        let command = command.options(&["--whitespace=nowarn", "--no-ignore-whitespace", "-"]).input(patch);
+        command.done().await.map_err(|failure| match failure.kind {
             FailureKind::Unknown => Failure { kind: FailureKind::ChangedMeanwhile, ..failure },
             _ => failure,
         })?;
-        Ok(Discarded { undo, no_trash: Vec::new() })
+        Ok(Some(made).filter(|made| made.symlink_metadata().is_ok()))
     }
 }
 
@@ -273,6 +340,23 @@ pub(super) async fn throw(place: PathBuf, gone: Gone<'_>) -> Result<bool, Failur
     }
 }
 
+/// Brings a file that is ready to its place, over the one that is there or where none is.
+fn bring(from: &Path, to: &Path, over: bool) -> io::Result<()> {
+    let step = |from: &Path| if over { fs::rename(from, to) } else { put(from, to) };
+    let folder = to.parent().ok_or(io::ErrorKind::NotFound)?;
+    fs::create_dir_all(folder)?;
+    match step(from) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            // Git keeps its own files on another disk. It is copied beside the place first, so that this is still one step.
+            let near = tempfile::Builder::new().prefix(".asya-for-git-").tempdir_in(folder)?;
+            let copy = near.path().join("file");
+            fs::copy(from, &copy)?;
+            step(&copy)
+        }
+        moved => moved,
+    }
+}
+
 /// Moves a file to a place where none is. If there is one by now, somebody else wrote it, and it stays.
 fn put(from: &Path, to: &Path) -> io::Result<()> {
     match fs::hard_link(from, to) {
@@ -298,6 +382,20 @@ mod tests {
         fs::write(&from, "b").unwrap();
         assert!(put(&from, &to).is_err());
         assert_eq!((fs::read(&from).unwrap(), fs::read(&to).unwrap()), (b"b".to_vec(), b"a".to_vec()));
+    }
+
+    #[test]
+    fn a_file_that_is_ready_takes_the_place_of_the_old_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let (from, to) = (folder.path().join("from"), folder.path().join("a/to"));
+        for (content, over) in [("a", false), ("b", true)] {
+            fs::write(&from, content).unwrap();
+            bring(&from, &to, over).unwrap();
+            assert_eq!((fs::read(&to).unwrap(), from.exists()), (content.into(), false));
+        }
+        fs::write(&from, "c").unwrap();
+        assert!(bring(&from, &to, false).is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"b");
     }
 
     #[tokio::test]

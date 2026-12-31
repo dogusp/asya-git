@@ -64,7 +64,7 @@ impl Git {
         // It has the right name from the start, as programs that git starts may write it down.
         let growing = beside.path().join(name);
         let local = request.address.transport() == Transport::Local;
-        let command = control.over(self.command("clone").at(beside.path(), None)).reaches(local).option("--progress");
+        let command = control.asks(control.over(self.command("clone").at(beside.path(), None))).reaches(local).option("--progress");
         let command = match &request.branch {
             Some(branch) => command.glued("--branch=", branch),
             None => command,

@@ -3,6 +3,8 @@
 //! *Can lose*: what is staged of the files that go in, if it differs from them; and the old commit of an amend. Both are behind an [`Undo`](super::Undo).
 //! *Cut off*: the commit is there or it is not. The user's index and files are untouched until it is.
 
+use std::collections::HashSet;
+
 use asya_for_git_diff::{PatchError, stage_patch};
 use asya_for_git_model::{ChangeKind, Chosen, CommitText, Failure, FailureKind, ObjectId, RepoPath, Revision};
 
@@ -104,8 +106,21 @@ impl Repository {
         nothing_waits(&course.status().await?)?;
         let head = course.at(None).await?;
         let entries = course.entries(head.as_ref(), files).await?;
-        let kept = course.keep_index(Takes::Discard).await?;
-        course.put_entries(&entries).await?;
+        // Files that are taken out one after the other go back together, and so they take one place among those that can be taken back.
+        let staged = course.staged_tree().await?;
+        let newest = course.newest(Takes::Unstage).await?;
+        let joined = newest.filter(|kept| kept.record.index.as_ref().is_some_and(|(_, after)| after.as_ref() == Some(&staged)));
+        let is_new = joined.is_none();
+        let kept = match joined {
+            Some(kept) => kept,
+            None => course.keep_index(Takes::Unstage).await?,
+        };
+        if let Err(failure) = course.put_entries(&entries).await {
+            if is_new {
+                course.forget(&kept).await?;
+            }
+            return Err(failure);
+        }
         course.finish(kept).await?;
         Ok(())
     }
@@ -133,11 +148,13 @@ impl Course<'_> {
         let own = self.own_index().await?;
         let staged = self.tree_of(&own).await?;
         self.reset_index(&own, wanted.seen.as_ref()).await?;
-        let whole = || wanted.files.iter().filter(|picked| picked.part == Part::Whole).map(|picked| &picked.file);
-        // The old name of a renamed file goes. If something else stands there by now, that is a file of its own, which nobody chose with this one.
-        let old: Vec<_> = whole().filter(|file| file.kind == ChangeKind::Renamed).filter_map(|file| file.from.clone()).collect();
-        self.take_out_of(&own, &old).await?;
-        self.take_from_disk(Some(&own), &whole().map(|file| file.path.clone()).collect::<Vec<_>>()).await?;
+        // One that somebody took out of the index since the user looked is deleted too.
+        let deleted: HashSet<_> =
+            status.changes.iter().filter(|change| change.kind == ChangeKind::Deleted).map(|change| &change.path).collect();
+        let whole = wanted.files.iter().filter(|picked| picked.part == Part::Whole).map(|Picked { file, .. }| {
+            (&file.path, file.from.as_ref(), if deleted.contains(&file.path) { ChangeKind::Deleted } else { file.kind })
+        });
+        self.take_changes(Some(&own), whole).await?;
         for picked in &wanted.files {
             let Part::Lines(parts) = &picked.part else { continue };
             for (diff, lines) in parts {
