@@ -195,6 +195,24 @@ name. Words differ (`merge request` at GitLab) and come with the service.
 - Remote addresses are taken apart in one place, `model::RemoteAddress`: HTTPS, SSH and `scp` forms, ports, GitLab's nested groups, Data
   Center's `/scm/`.
 
+Read at the services' own documentation on 2026-12-31; the addresses stand at the head of each client. Not yet seen at a real service.
+
+- **Oldest supported:** GitHub Enterprise Server 3.19, GitLab 18.0, Bitbucket Data Center 8.19.
+- **GraphQL** only where it saves many calls: at GitHub for a single repository, owners, pull requests with their checks, checks with steps, talk, issues, people and classic
+  protection; at GitLab for merge requests, whose REST list lacks the pipeline. Everything else is REST.
+- **Redirects:** a call to an API never follows one; what moved is told as "not found, may have moved". Pictures follow them without a token, and only to the service's own hosts.
+- **Bitbucket Cloud** allows 1,000 calls an hour and needs up to two more for each pull request in a list, so its pages hold 25.
+- **Reviews without a time:** "changes requested" at GitLab and Bitbucket Cloud comes back with the present time at every call. New ones are told by `Review.key`, never by time.
+
+| What is missing | Where |
+| --- | --- |
+| Issues | both Bitbuckets |
+| Internal repositories | github.com, gitlab.com, both Bitbuckets |
+| Steps of a check | GitLab, Data Center |
+| Running checks again | Data Center; at GitHub only jobs of Actions can |
+| A ref for each pull request | both Bitbuckets: the branch it comes from is fetched |
+| Rules of a branch | told only to administrators at both Bitbuckets |
+
 ## 9. On disk, and what changes there
 
 `settings.json` and `state.json` in the system's folders for each, with a version number. Nothing of a repository's content and no token is ever in them or in the log.
