@@ -34,7 +34,15 @@ T.MenuBar {
         if (count === 0)
             return
         cameFrom = bar.Window.window?.activeFocusItem ?? null
+        takeKeyboard((cameFrom as TextInput) ?? (cameFrom as TextEdit))
+    }
+    // A field drops its selection with the keyboard, and Cut and Copy in the menus are about it.
+    function takeKeyboard(field: var) {
+        const start = field?.selectionStart ?? 0
+        const end = field?.selectionEnd ?? 0
         itemAt(0).forceActiveFocus(Qt.TabFocusReason)
+        if (end > start)
+            field.select(start, end)
     }
     function leave() {
         const target = cameFrom

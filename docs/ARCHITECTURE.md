@@ -54,6 +54,9 @@ only through its public types, and no crate offers a "raw" way around its rules.
 - Status, history, diffs, services and watching never wait for each other.
 - Long lists are windows onto the core: the model asks for the rows near the viewport.
 - Leaving a repository cancels its reads, never a write.
+- **What writes** goes through `asking::work`, or `running::begin` without an object of the interface. A window over such work does not close but says what runs; stopping is by
+  the token and is awaited. Only after the window is gone, at the end of a session, there is a limit of 10 s. The dialog promises that changes and commits stay, so every write
+  has to stop in an orderly way.
 
 ## 5. The Git engine
 

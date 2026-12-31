@@ -45,11 +45,28 @@ pub(crate) struct Tray<T> {
     is_held: bool,
     /// Whether something was changed since the start.
     is_touched: bool,
+    /// The file is held.
+    is_closed: bool,
+    /// Something was noted while the file was held.
+    is_noted: bool,
 }
 
 impl<T: Clone + PartialEq> Tray<T> {
     pub(crate) fn new(paper: T, is_due: bool, now: Instant) -> Self {
-        Self { paper: Arc::new(paper), changed: is_due.then_some((now, now)), again: None, is_held: false, is_touched: false }
+        Self {
+            paper: Arc::new(paper),
+            changed: is_due.then_some((now, now)),
+            again: None,
+            is_held: false,
+            is_touched: false,
+            is_closed: false,
+            is_noted: false,
+        }
+    }
+
+    /// The file is held from the start.
+    pub(crate) fn close(&mut self) {
+        self.is_closed = true;
     }
 
     pub(crate) fn paper(&self) -> Arc<T> {
@@ -68,10 +85,24 @@ impl<T: Clone + PartialEq> Tray<T> {
         result
     }
 
+    /// As [`Tray::change`], for what the user knows nothing of. As long as the file is held it makes nothing unsaved and is no reason to keep what
+    /// comes to stand in the file away.
+    pub(crate) fn note<R>(&mut self, now: Instant, change: impl FnOnce(&mut T) -> R) -> R {
+        let (changed, is_touched) = (self.changed, self.is_touched);
+        let result = self.change(now, change);
+        self.is_touched = is_touched;
+        if self.is_closed {
+            self.is_noted |= self.changed != changed;
+            self.changed = changed;
+        }
+        result
+    }
+
     /// Takes what came to stand in the file, unless something was changed here. Says whether it did.
     pub(crate) fn replace(&mut self, paper: T) -> bool {
         if !self.is_touched {
             self.paper = Arc::new(paper);
+            self.is_noted = false;
         }
         !self.is_touched
     }
@@ -79,7 +110,12 @@ impl<T: Clone + PartialEq> Tray<T> {
     /// The file can be written again, and what waited for it has its time now.
     pub(crate) fn free(&mut self) {
         self.is_held = false;
+        self.is_closed = false;
         self.again = None;
+        if std::mem::take(&mut self.is_noted) {
+            let now = Instant::now();
+            self.changed.get_or_insert((now, now));
+        }
     }
 
     /// When it is to be written. None: there is nothing to write, or no way to.

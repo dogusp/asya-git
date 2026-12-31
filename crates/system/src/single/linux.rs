@@ -136,6 +136,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_during_a_slow_end_is_the_first_afterwards() {
+        let bus = TestBus::start().await;
+        let Start::First(mut one) = start(&bus, &Request::Show, None).await.unwrap() else { panic!("it is the first") };
+        one.stop_taking();
+        assert_eq!(one.next().await, None);
+        let address = bus.address.clone();
+        let next = tokio::spawn(async move { claim(Builder::address(address.as_str()), &Request::Show, None).await });
+        sleep(10 * PAUSE).await;
+        assert!(!next.is_finished(), "it waits, and gives its request to nobody");
+        drop(one);
+        assert!(matches!(next.await.unwrap().unwrap(), Some(Start::First(_))));
+    }
+
+    #[tokio::test]
     async fn without_a_bus_it_is_not_decided_here() {
         assert!(claim(Builder::address("unix:path=/not/there"), &Request::Show, None).await.unwrap().is_none());
     }

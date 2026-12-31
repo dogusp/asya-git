@@ -72,6 +72,8 @@ FocusScope {
         selectByMouse: true
         // The words stay marked while the menu about them is open.
         persistentSelection: edit.open
+        // These keys take words away here. Elsewhere they remove the repository from the list, or discard all changes.
+        Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Backspace && (event.modifiers & Qt.ControlModifier) !== 0
         font.family: field.mono || field.secret ? Theme.monoFontFamily : Theme.fontFamily
         font.pixelSize: field.mono ? Theme.mono : Theme.textBase
         color: enabled ? Theme.text : Theme.faint

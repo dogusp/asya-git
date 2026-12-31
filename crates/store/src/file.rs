@@ -249,6 +249,11 @@ impl PaperFile {
         self.held.get_or_insert(reason);
     }
 
+    /// Whether there is a reason not to write.
+    pub(crate) const fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// Whether the reason not to write can go away while the app runs.
     pub(crate) fn may_come_free(&self) -> bool {
         matches!(self.held, Some(Held::InUse | Held::Unreadable))

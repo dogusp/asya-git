@@ -240,6 +240,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_during_a_slow_end_is_the_first_afterwards() {
+        let state = tempfile::tempdir().unwrap();
+        let mut one = first(state.path()).await;
+        one.stop_taking();
+        assert_eq!(one.next().await, None);
+        let place = state.path().to_owned();
+        let next = tokio::spawn(async move { claim(&place, &Request::Show, None).await });
+        sleep(10 * PAUSE).await;
+        assert!(!next.is_finished(), "it waits, and gives its request to nobody");
+        drop(one);
+        assert!(matches!(next.await.unwrap().unwrap(), Start::First(_)));
+    }
+
+    #[tokio::test]
     async fn a_visitor_without_the_key_or_with_nonsense_changes_nothing() {
         let state = tempfile::tempdir().unwrap();
         let mut one = first(state.path()).await;

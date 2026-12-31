@@ -81,6 +81,8 @@ FocusScope {
             // Off by itself for a text that can only be read.
             selectByKeyboard: true
             persistentSelection: edit.open
+            // These keys take words away here. Elsewhere they remove the repository from the list, or discard all changes.
+            Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Backspace && (event.modifiers & Qt.ControlModifier) !== 0
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
             font.family: field.mono ? Theme.monoFontFamily : Theme.fontFamily

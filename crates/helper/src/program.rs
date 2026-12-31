@@ -4,6 +4,7 @@
 //! | --- | --- | --- |
 //! | `credential.helper` | `get`, `store`, `erase`; the remote on its input | name and token, or nothing |
 //! | `credential.helper` | `capability` | that there are none |
+//! | by hand | `--version` | its name and version |
 //! | `GIT_ASKPASS`, `SSH_ASKPASS` | the question | the answer; the exit code says whether there is one |
 //!
 //! Without the app, with a key that counts no longer, or when it takes too long, it prints nothing and ends, and `git` or `ssh` goes on as if nobody
@@ -49,6 +50,13 @@ pub fn main() -> ExitCode {
         eprintln!("asya-for-git-helper is started by git and ssh when Asya for Git runs them.");
         return ExitCode::from(2);
     };
+    // With the app's variables it is a question that a server wrote.
+    if argument == "--version" && env::var_os(ADDRESS).is_none() && env::var_os(KEY).is_none() {
+        return match print(concat!("Asya for Git helper ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     run(&argument).unwrap_or_else(|error| {
         eprintln!("asya-for-git-helper: {error}");
         ExitCode::FAILURE

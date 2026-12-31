@@ -284,5 +284,11 @@ QtObject {
     // Where the Mac's own window buttons stand.
     readonly property int macButtons: 78
     readonly property int toolbarProgress: 2
+    // How narrow and how wide a part of the toolbar gets.
+    readonly property int toolbarPartMin: 180
+    readonly property int toolbarPartMax: 480
+    // Where a window without the system's frame is taken hold of to resize it: along an edge, and along both edges at a corner.
+    readonly property int resizeBand: 5
+    readonly property int resizeCorner: 14
     readonly property int settingWidth: 200
 }

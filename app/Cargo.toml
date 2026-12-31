@@ -1,0 +1,67 @@
+[package]
+name = "asya-for-git"
+description = "A Git client for Linux, Windows and macOS: Rust core, Qt Quick interface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "asya_for_git"
+path = "src/lib.rs"
+
+# The program only calls `asya_for_git::run`; its tests and docs are the library's.
+[[bin]]
+name = "asya-for-git"
+path = "src/main.rs"
+test = false
+doc = false
+
+[dependencies]
+asya-for-git-model.workspace = true
+asya-for-git-store.workspace = true
+asya-for-git-system.workspace = true
+cxx.workspace = true
+cxx-qt.workspace = true
+cxx-qt-lib = { workspace = true, features = ["qt_gui", "qt_qml"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+# How what writes is told to stop, as crates/git takes it.
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt", "registry", "std"] }
+
+[target.'cfg(unix)'.dependencies]
+# SIGTERM and SIGINT close the window as the user does.
+tokio = { workspace = true, features = ["signal"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The order of the window's buttons, which the settings portal knows.
+futures-util.workspace = true
+zbus = { workspace = true, features = ["proxy", "tokio"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[build-dependencies]
+cxx-qt-build.workspace = true
+
+# The workspace's lints, but `unsafe` is refused and not forbidden: the code that cxx-qt makes for the bridge needs it, and
+# `src/bridge/` alone allows it.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+todo = "warn"
+unimplemented = "warn"

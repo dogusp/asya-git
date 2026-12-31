@@ -9,7 +9,12 @@ T.Button {
     required property string glyph
     property bool closes: false
     readonly property bool caption: Session.system === "windows"
-    readonly property bool red: caption && closes && (hovered || down)
+    // Windows 11 has the pointer over the maximise button itself, for its snap layouts, and tells how it is.
+    property bool systemOver: false
+    property bool systemDown: false
+    readonly property bool lit: hovered || systemOver
+    readonly property bool held: down || systemDown
+    readonly property bool red: caption && closes && (lit || held)
 
     implicitWidth: caption ? Theme.captionWidth : Theme.titleCircle + Theme.space4
     implicitHeight: caption ? Theme.titleArea - Theme.borderWidth : Theme.titleArea
@@ -37,8 +42,8 @@ T.Button {
         border.color: Theme.borderStrong
 
         PressFill {
-            hovered: control.hovered && !control.red
-            pressed: control.down && !control.red
+            hovered: control.lit && !control.red
+            pressed: control.held && !control.red
             radius: parent.radius
         }
         FocusRing {

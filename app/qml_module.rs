@@ -59,7 +59,49 @@ const QML_FILES: &[(&str, bool)] = &[
     ("qml/Controls/ToolTip.qml", false),
     ("qml/Controls/ToolbarButton.qml", false),
     ("qml/Controls/WindowButton.qml", false),
+    ("qml/Window/BannerPlace.qml", false),
+    ("qml/Window/CloseDialog.qml", false),
+    ("qml/Window/CommandItem.qml", false),
+    ("qml/Window/CommandShortcuts.qml", false),
+    ("qml/Window/DialogPlace.qml", false),
+    ("qml/Window/EditTarget.qml", false),
+    ("qml/Window/FailureDialog.qml", false),
+    ("qml/Window/FocusParts.qml", false),
+    ("qml/Window/FoldoutPlace.qml", false),
+    ("qml/Window/Main.qml", false),
+    ("qml/Window/MainMenu.qml", false),
+    ("qml/Window/ResizeBand.qml", false),
+    ("qml/Window/StartProblem.qml", false),
+    ("qml/Window/Toolbar.qml", false),
+    ("qml/Window/WindowBody.qml", false),
 ];
+
+/// The Rust files with a bridge to Qt.
+#[allow(dead_code)]
+const BRIDGE_FILES: &[&str] = &[
+    "src/bridge/commands.rs",
+    "src/bridge/frame.rs",
+    "src/bridge/notices.rs",
+    "src/bridge/pictures.rs",
+    "src/bridge/session.rs",
+    "src/bridge/shell.rs",
+    "src/bridge/shortcuts.rs",
+    "src/bridge/start.rs",
+];
+
+/// C++ for what Qt gives no other way to: the application and its closed engine, the desktop, pictures by a name.
+#[allow(dead_code)]
+const SHIM_FILES: &[&str] = &["shims/desktop.cpp", "shims/pictures.cpp", "shims/start.cpp"];
+
+/// The part of the window's frame that each system has of its own.
+#[allow(dead_code)]
+fn system_shims(system: &str) -> &'static [&'static str] {
+    match system {
+        "windows" => &["shims/frame_windows.cpp"],
+        "macos" => &["shims/frame_macos.mm"],
+        _ => &["shims/frame_linux.cpp"],
+    }
+}
 
 /// Icons and fonts.
 #[allow(dead_code)]

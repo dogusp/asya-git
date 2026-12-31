@@ -1,5 +1,4 @@
 import QtQuick
-import AsyaForGit
 
 // Says to a screen reader what changed without a key of the user: a push that ended, a check that failed. One for the window.
 Item {

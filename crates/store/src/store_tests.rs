@@ -159,6 +159,42 @@ async fn a_second_store_takes_over_what_the_first_wrote() {
 }
 
 #[tokio::test]
+async fn what_is_only_noted_keeps_no_file_away() {
+    let disk = Arc::new(TestDisk::default());
+    let first = open(&disk, NEVER);
+    let second = open(&disk, NEVER);
+    assert!(second.is_held() && !first.is_held());
+    first.change_state(|state| state.panes.sidebar = 300);
+    second.note_state(|state| state.window.width = 1_234);
+    assert_eq!(second.state().window.width, 1_234, "it counts at once");
+    second.settle().await.unwrap();
+    assert!(second.unsaved().borrow().is_nothing(), "nobody hears of it");
+    drop(first);
+    second.settle().await.unwrap();
+    assert!(!second.is_held());
+    assert_eq!(second.state().panes.sidebar, 300, "what the other one wrote is here");
+    second.note_state(|state| state.window.width = 1_111);
+    second.settle().await.unwrap();
+    drop(second);
+    let state = open(&disk, NEVER).state();
+    assert_eq!((state.panes.sidebar, state.window.width), (300, 1_111));
+}
+
+#[tokio::test]
+async fn what_was_noted_is_written_when_nothing_else_came() {
+    let disk = Arc::new(TestDisk::default());
+    let first = open(&disk, NEVER);
+    let second = open(&disk, NEVER);
+    second.note_state(|state| state.window.width = 1_234);
+    drop(first);
+    // The first look finds the file free; what was noted has its time after it.
+    second.settle().await.unwrap();
+    second.settle().await.unwrap();
+    drop(second);
+    assert_eq!(open(&disk, NEVER).state().window.width, 1_234);
+}
+
+#[tokio::test]
 async fn nobody_waits_for_a_writer_that_is_gone() {
     let disk = Arc::new(TestDisk::default());
     let store = open(&disk, NEVER);

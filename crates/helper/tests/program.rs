@@ -4,7 +4,7 @@
 
 mod common;
 
-use asya_for_git_helper::{About, Answer, Desk, Event, KEY};
+use asya_for_git_helper::{ADDRESS, About, Answer, Desk, Event, KEY};
 use common::{SOON, SSH, Said, account, helper, program, question, sign_in, start};
 use tokio::{process::Command, time::timeout};
 
@@ -174,6 +174,21 @@ async fn what_it_does_not_know_does_nothing() {
     let mut two = program(&run, "get");
     two.arg("more");
     assert_eq!(start(two, "").await.unwrap().code, Some(2));
+}
+
+#[tokio::test]
+async fn it_says_its_version_but_to_no_server() {
+    let version = format!("Asya for Git helper {}\n", env!("CARGO_PKG_VERSION"));
+    let mut alone = Command::new(helper());
+    alone.arg("--version").env_remove(KEY).env_remove(ADDRESS);
+    let said = start(alone, "").await.unwrap();
+    assert_eq!((said.code, said.stdout.as_str()), (Some(0), version.as_str()));
+
+    let desk = Desk::open().unwrap();
+    let run = desk.run(Some(account("git.example")), Vec::new(), SSH).unwrap();
+    let asking = program(&run, "--version");
+    drop(run);
+    assert_eq!(start(asking, "").await.unwrap().stdout, "", "as a question it gets no answer of ours");
 }
 
 /// A real question of OpenSSH: `ssh-keygen` reads a key with a passphrase.

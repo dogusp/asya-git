@@ -171,6 +171,7 @@ The others, in the same form:
 
 | Dialog | What it holds |
 | --- | --- |
+| Closing while something writes | "Asya for Git closes when this is done". What runs, one per line; "You can wait, or stop it. Your changes and commits stay either way." Stop and close, **Keep open** (Enter and Esc too). The window closes by itself at the end; a failure keeps it open |
 | Create a repository | name, description, folder, README, ignore file, licence; what it will create and where; a folder that is a repository already is offered to be added |
 | Add a repository | folder; not a repository: "create one here"; owner of the folder differs: explains and asks; programs in its configuration: the list and "Trust it" |
 | New, rename, delete branch | name with what it will become if it has to change; from which branch; delete: also at origin, off by default |

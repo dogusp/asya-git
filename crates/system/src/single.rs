@@ -32,8 +32,8 @@ const FOLDER_MAX: usize = 3 * 4096 + 16;
 const TOKEN_MAX: usize = 512;
 /// How many requests wait until the window takes them.
 const QUEUE: usize = 16;
-/// How long a second start tries: the first may just be starting, or ending.
-const TRYING: Duration = Duration::from_secs(8);
+/// How long a second start tries: the first may just be starting, or ending. The first ends in less than this.
+pub const TRYING: Duration = Duration::from_secs(20);
 const PAUSE: Duration = Duration::from_millis(50);
 
 /// What the program is asked to do.
@@ -174,6 +174,12 @@ impl Instance {
     /// What the next start hands over. `None` when no more can come.
     pub async fn next(&mut self) -> Option<Arrived> {
         self.arrived.recv().await
+    }
+
+    /// Takes nothing more, but stays the first: another start waits until this is dropped and is the first then. What was taken before still comes
+    /// from [`Instance::next`], and after it `None`.
+    pub fn stop_taking(&mut self) {
+        self.arrived.close();
     }
 }
 

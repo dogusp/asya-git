@@ -96,10 +96,18 @@ impl Store {
         let Found { file: state_file, paper: state, notices: more } = PaperFile::open::<State>(disk, state);
         notices.extend(more);
         let now = Instant::now();
+        let mut settings = Tray::new(settings, settings_file.is_due(), now);
+        let mut state = Tray::new(state, state_file.is_due(), now);
+        if settings_file.is_held() {
+            settings.close();
+        }
+        if state_file.is_held() {
+            state.close();
+        }
         let shared = Arc::new(Shared {
             desk: Mutex::new(Desk {
-                settings: Tray::new(settings, settings_file.is_due(), now),
-                state: Tray::new(state, state_file.is_due(), now),
+                settings,
+                state,
                 waiting: Vec::new(),
                 look_again: (settings_file.may_come_free() || state_file.may_come_free()).then(|| now + pace.held),
                 is_ending: false,
@@ -141,6 +149,20 @@ impl Store {
         let result = self.shared.desk().state.change(Instant::now(), change);
         self.shared.bell.notify_one();
         result
+    }
+
+    /// Changes something of the state that the user knows nothing of, as where the window stands. It is written as every change, but as long as the
+    /// file is held it makes nothing unsaved, and what comes to stand in the file takes its place. `change` must not use this store.
+    pub fn note_state<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
+        let result = self.shared.desk().state.note(Instant::now(), change);
+        self.shared.bell.notify_one();
+        result
+    }
+
+    /// Whether a file is held that may come free while the app runs. When this turns false, the settings and the state may be others than before.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.shared.desk().look_again.is_some()
     }
 
     /// What can't be written at the moment, for the interface to tell and to take back when it worked after all.
