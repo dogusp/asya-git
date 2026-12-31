@@ -1,0 +1,18 @@
+# Everywhere: cxx-qt also writes into app/ when CARGO_TARGET_DIR is a relative path.
+target/
+**/*.rs.bk
+.flatpak-builder/
+/build/
+/dist/
+*.user
+.claude/settings.local.json
+__pycache__/
+.idea/
+.openidea/
+.vscode/
+
+# Written by cxx-qt-build on every build; holds a local absolute path.
+.qmlls.ini
+
+# Crash dumps from test sessions
+core.[0-9]*
