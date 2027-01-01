@@ -190,6 +190,11 @@ bool frameBlends()
     return false;
 }
 
+int frameAddsAbove()
+{
+    return 0;
+}
+
 bool frameRounds()
 {
     return isWindows11();

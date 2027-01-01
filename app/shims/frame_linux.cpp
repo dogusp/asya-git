@@ -120,6 +120,11 @@ bool frameBlends()
     return answer && answer->owner != XCB_WINDOW_NONE;
 }
 
+int frameAddsAbove()
+{
+    return 0;
+}
+
 bool frameRounds()
 {
     return false;

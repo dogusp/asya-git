@@ -118,6 +118,15 @@ bool frameBlends()
     return false;
 }
 
+// As `QCocoaWindow::initialize` reckons it, with the window's style before its content goes below the title bar.
+int frameAddsAbove()
+{
+    const NSRect content = NSMakeRect(0, 0, 100, 100);
+    const NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    const NSRect whole = [NSWindow frameRectForContentRect:content styleMask:style];
+    return static_cast<int>(whole.size.height - content.size.height);
+}
+
 bool frameRounds()
 {
     return true;

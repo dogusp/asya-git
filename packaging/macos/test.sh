@@ -81,6 +81,12 @@ printf 'protocol=https\nhost=nothing.invalid\n\n' | git credential-osxkeychain g
 
 say "starts and closes"
 "$here/../tests/start-installed.sh" "$contents/MacOS/asya-for-git" "$kept"
+window() {
+  local what
+  for what in width height corner.0 corner.1; do plutil -extract "window.$what" raw -o - "$data/state.json"; done | tr '\n' ' '
+}
+place=$(window)
+echo "the window: $place"
 
 say "is started for one of our addresses"
 open 'asya-for-git://test'
@@ -102,6 +108,7 @@ mkdir -p "$data"
 echo mine > "$data/mine.txt"
 put
 "$here/../tests/start-installed.sh" "$contents/MacOS/asya-for-git" "$kept"
+[[ $(window) == "$place" ]] || fail "its window was at $place and is now at $(window)"
 rm -rf "$app"
 [[ $(cat "$data/mine.txt") == mine && -e $trial/.git/HEAD ]] || fail "it took something of the user's along"
 echo "done"

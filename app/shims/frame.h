@@ -25,6 +25,10 @@ bool frameBlends();
 // Whether the system rounds the corners itself.
 bool frameRounds();
 
+// How much higher Qt makes the window than it was told when it makes it, upwards; 0 for nothing. On macOS it is the title bar: Qt takes what it
+// is told for the content below it, and for ever after it says the whole window.
+int frameAddsAbove();
+
 // A message of the system's own, without Qt's application. It returns when it was closed; false where the system has none.
 bool tellNatively(const QString& title, const QString& text);
 

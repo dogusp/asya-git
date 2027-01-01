@@ -35,6 +35,18 @@ pub(crate) struct Opening {
     pub(crate) corner: Option<(i32, i32)>,
 }
 
+impl Opening {
+    /// What Qt has to be told where it puts a title bar of this height on top of the window it was told (macOS). Without it the window would be higher and
+    /// further up with every start. It always gets a corner: Qt puts a large one at the top of the screen, and its title bar above that.
+    pub(crate) fn without_title(self, title: i32, rooms: &[Area]) -> Self {
+        let corner = self.corner.or_else(|| {
+            let room = rooms.first()?;
+            Some((room.left + (room.width - self.width) / 2, room.top + (room.height - self.height) / 2))
+        });
+        Self { height: self.height - title, corner: corner.map(|(left, top)| (left, top + title)), ..self }
+    }
+}
+
 /// How the window opens on the desktop there is now. `rooms` is the room on each screen, the main screen first.
 pub(crate) fn opening(last: &WindowPlace, rooms: &[Area]) -> Opening {
     let size = |length: u32, least: i32| i32::try_from(length).unwrap_or(i32::MAX).max(least);
@@ -108,6 +120,19 @@ mod tests {
         let small = Area { width: 800, height: 600, ..MAIN };
         assert_eq!(opening(&last(10, 10, None), &[small]), Opening { width: 800, height: 600, corner: None });
         assert_eq!(opening(&last(10, 10, None), &[]), Opening { width: 960, height: 660, corner: None });
+    }
+
+    #[test]
+    fn a_title_bar_that_qt_adds_makes_it_neither_higher_nor_moves_it() {
+        // Below the menu bar of a Mac.
+        let room = Area { left: 0, top: 30, width: 1024, height: 706 };
+        let added = |told: Opening| (told.corner.map(|(left, top)| (left, top - 32)), told.width, told.height + 32);
+        let first = opening(&last(1280, 800, None), &[room]).without_title(32, &[room]);
+        assert_eq!(added(first), (Some((0, 30)), 1024, 706), "the whole room, and not above it");
+        let again = opening(&last(980, 670, Some((20, 40))), &[room]).without_title(32, &[room]);
+        assert_eq!(added(again), (Some((20, 40)), 980, 670));
+        assert_eq!(opening(&last(1000, 700, None), &[MAIN]).without_title(28, &[MAIN]).corner, Some((460, 198)), "in the middle");
+        assert_eq!(opening(&last(1000, 700, None), &[]).without_title(28, &[]).corner, None);
     }
 
     #[test]

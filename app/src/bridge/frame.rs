@@ -64,6 +64,9 @@ pub mod qobject {
         #[cxx_name = "frameBlends"]
         fn frame_blends() -> bool;
 
+        #[cxx_name = "frameAddsAbove"]
+        fn frame_adds_above() -> i32;
+
         #[cxx_name = "frameRounds"]
         fn frame_rounds() -> bool;
     }
@@ -190,7 +193,10 @@ fn screens() -> Vec<Area> {
 impl Default for WindowFrameRust {
     fn default() -> Self {
         let state = desk::state();
-        let opening = place::opening(&state.window, &screens());
+        let rooms = screens();
+        let opening = place::opening(&state.window, &rooms);
+        let above = qobject::frame_adds_above();
+        let opening = if above > 0 { opening.without_title(above, &rooms) } else { opening };
         let corner = opening.corner.filter(|_| tells_corners());
         let (left, top) = corner.unwrap_or_default();
         let mut frame = Self {
