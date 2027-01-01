@@ -1,4 +1,4 @@
-# Every push to main, on Linux, Windows and macOS, and by hand. Never for a pull request: nobody else's code runs before the owner has read it.
+# Every push to main, on Linux, and by hand; Windows and macOS are in ports.yml. Never for a pull request: nobody else's code runs before the owner has read it.
 #
 # Every action is pinned to a commit and every image to its content; the comment beside each says which release that is. They are updated by hand,
 # after reading what is new. No job has a secret or may write anything.
@@ -135,47 +135,5 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # With the QML tests, each file in a process of its own without a screen, and qmllint (app/tests/qml.rs).
-      - name: cargo test
-        run: cargo test --workspace --locked --no-fail-fast
-
-  others:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows
-            system: windows-2025
-          - name: macOS
-            system: macos-15
-    runs-on: ${{ matrix.system }}
-    timeout-minutes: 150
-    defaults:
-      run:
-        shell: bash
-    env:
-      # The assembler code of the TLS library comes ready made for Windows; without this NASM is needed.
-      AWS_LC_SYS_PREBUILT_NASM: "1"
-      # That of Qt's own build. The package has it too.
-      MACOSX_DEPLOYMENT_TARGET: "14.4"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: rustup toolchain install
-
-      - name: Install Qt
-        run: packaging/qt.sh "$RUNNER_TEMP/qt"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: cargo build
-        run: cargo build --workspace --locked
-
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
       - name: cargo test
         run: cargo test --workspace --locked --no-fail-fast

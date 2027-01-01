@@ -290,7 +290,7 @@ Each stands behind a trait in `crates/system` with one file for each system.
 - **Windows and macOS** bring Git along: MinGit with Git LFS, and dugite-native. Their security releases have to be followed by hand.
 - **Windows** installs for one user without an administrator; uninstalling asks about settings and sign-ins and never touches repositories. **macOS** is built in one job and
   signed in another, so a certificate is never where other people's code is built; without one the image says plainly that it is unsigned.
-- **A release** is started by hand for a tag that exists and ends as a draft. It wants a passed CI run of that commit and stops if what we ship has a known security hole.
+- **A release** is started by hand for a tag that exists and ends as a draft. It wants passed runs of `ci.yml` and `ports.yml` for that commit and stops if what we ship has a known security hole.
 - **Flatpak:** `git` and the helper run at the host through `flatpak-spawn --host`, since only there the user's hooks, signing, SSH agent and settings work. So the sandbox is no
   real barrier for this app, and its page says so.
 - Every download is pinned with its SHA-256 in `packaging/pins/`. What the GPL asks for, the sources of what we ship, stands on the release page.

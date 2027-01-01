@@ -71,8 +71,8 @@ that says how to open it. An app from the Mac's Finder has a short `PATH`: the a
 
 ## Releasing
 
-Only on the owner's word. What the owner makes once, on GitHub: the variable `RELEASES_ENABLED` = `true`, and the environment `release`, only for tags `v*`, with the
-owner as its reviewer. In that environment, and only there, these secrets, all optional:
+Only on the owner's word. What the owner makes once, on GitHub, in this order: first the environment `release`, only for tags `v*`, with the owner as its reviewer;
+then the variable `RELEASES_ENABLED` = `true`. GitHub makes an environment that is missing by itself, without any rule and without a word. In that environment, and only there, these secrets, all optional:
 
 | Secret | What |
 | --- | --- |
@@ -83,7 +83,7 @@ owner as its reviewer. In that environment, and only there, these secrets, all o
 
 Then for each release:
 
-1. `newer.py` says nothing of security, and CI is green.
+1. `newer.py` says nothing of security, and `ci.yml` and `ports.yml` passed for the commit; the second may have to be started by hand.
 2. `Cargo.toml`, `Cargo.lock`, a section `## [X.Y.Z] - <day>` in `CHANGELOG.md` and the newest entry of the AppStream data name the version:
    `release.py check vX.Y.Z`.
 3. The owner makes the tag `vX.Y.Z` and starts `release.yml` on it. It builds and tests everything and leaves a draft with the packages, the source of what they

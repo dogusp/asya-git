@@ -42,7 +42,7 @@ permissions() {
       '['*) section=$name ;;
       ?*) tr ';' '\n' <<< "$values" | sed "/^$/d; s/^/$section $name /" ;;
     esac
-  done | grep -v -e kdeglobals -e ' org\.kde\.' | LC_ALL=C sort
+  done | grep -v -e kdeglobals -e ' com\.canonical\.AppMenu\.Registrar ' -e ' org\.kde\.kconfig\.notify ' -e ' org\.kde\.KGlobalSettings ' | LC_ALL=C sort
 }
 flatpak info --user --show-permissions "$id" | permissions | tee "$XDG_RUNTIME_DIR/permissions"
 diff "$here/flatpak/permissions.txt" "$XDG_RUNTIME_DIR/permissions" || fail "other permissions than in the manifest"
