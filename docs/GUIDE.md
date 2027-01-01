@@ -2,7 +2,7 @@
 
 How to work with Asya for Git. It helps to know GitHub Desktop or the `git` program, but neither is needed.
 
-> Version 1.0.0 is not released yet. There are no packages to download, and signing in to github.com, gitlab.com and bitbucket.org begins to work
+> Version 1.0.0 is not released yet. There are no packages to download, and signing in to gitlab.com and bitbucket.org begins to work
 > once the app is registered there.
 
 On a Mac, press `Cmd` where this guide says `Ctrl`.

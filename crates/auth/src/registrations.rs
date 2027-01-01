@@ -7,8 +7,8 @@ use secrecy::{ExposeSecret, SecretString};
 
 use crate::{AuthError, Server};
 
-/// The application at github.com, once it is registered. Its id is public.
-const GITHUB: Option<&str> = None;
+/// The application at github.com, registered on 2027-01-01 with the device flow. Its id is public.
+const GITHUB: Option<&str> = Some("Ov23li2wal1PR9bcZl7X");
 /// The application at gitlab.com, once it is registered. Its id is public.
 const GITLAB: Option<&str> = None;
 /// Key and secret of the application at bitbucket.org, once it is registered. Bitbucket gives no token without the secret, so it stands in every
