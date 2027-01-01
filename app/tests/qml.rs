@@ -171,8 +171,14 @@ fn run(file: &str) {
     let totals = words.lines().find(|line| line.starts_with("Totals: ")).unwrap_or_else(|| panic!("{file} did not run:\n{words}"));
     assert!(output.status.success() && totals.contains(" 0 failed"), "{file}:\n{words}");
     assert!(!totals.starts_with("Totals: 0 passed"), "{file} has no tests:\n{words}");
-    let warnings: Vec<_> =
-        words.lines().filter(|line| line.starts_with("QWARN") || line.contains("Warning:") || line.contains("Error: ")).collect();
+    // Qt's platform without a screen has "Sans Serif" as its font, which no Mac has; the app has the one of the system. Qt says once that it looked
+    // for another.
+    let is_of_no_screen = |line: &str| cfg!(target_os = "macos") && line.contains(r#"uses of missing font family "Sans Serif""#);
+    let warnings: Vec<_> = words
+        .lines()
+        .filter(|line| line.starts_with("QWARN") || line.contains("Warning:") || line.contains("Error: "))
+        .filter(|line| !is_of_no_screen(line))
+        .collect();
     assert!(warnings.is_empty(), "{file} warns:\n{}", warnings.join("\n"));
 }
 

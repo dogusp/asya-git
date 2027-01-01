@@ -219,6 +219,9 @@ TestCase {
     }
 
     function test_the_bar_by_alt_and_letter() {
+        // A Mac has its own menu bar, and Qt knows no letters with Alt there: Option writes signs.
+        if (Qt.platform.os === "osx")
+            skip("no Alt and letter on macOS")
         const window = make(barMaker)
         window.field.forceActiveFocus()
         keyClick(Qt.Key_F, Qt.AltModifier)
