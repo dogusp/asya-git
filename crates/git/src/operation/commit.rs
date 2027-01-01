@@ -3,18 +3,15 @@
 //! *Can lose*: what is staged of the files that go in, if it differs from them; and the old commit of an amend. Both are behind an [`Undo`](super::Undo).
 //! *Cut off*: the commit is there or it is not. The user's index and files are untouched until it is.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::SystemTime};
 
 use asya_for_git_diff::{PatchError, stage_patch};
 use asya_for_git_model::{
     BranchName, ChangeKind, Chosen, CommitText, Failure, FailureKind, ObjectId, RepoPath, Revision, Status, Tracking,
 };
 
-use super::{Control, Course, Takes, branch_of, keep::Record, nothing_waits};
-use crate::{
-    Looked, ReadDiff, Repository, Wanted, bytes,
-    run::{Raw, Words},
-};
+use super::{Control, Course, Takes, branch_of, keep::Record, landing::Made, nothing_waits};
+use crate::{Looked, ReadDiff, Repository, Wanted, bytes, run::Words};
 
 /// What of a file goes in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +197,7 @@ impl Course<'_> {
         // Reading large files takes a while.
         self.is_still_on(wanted.on.as_ref(), wanted.seen.as_ref()).await?;
         let kept = self.keep(record).await?;
+        let (planned, since) = (self.tree_of(&own).await?, SystemTime::now());
         let command = own.with(self.command("commit")).options(&["--file=-", "--cleanup=whitespace"]).input(wanted.text.message().into());
         let choices = [
             (wanted.amend, "--amend"),
@@ -211,66 +209,36 @@ impl Course<'_> {
         let command = choices.into_iter().filter(|(chosen, _)| *chosen).fold(command, |command, (_, option)| command.option(option));
         let ended = self.hooked(command).await;
 
+        let made = Made { trees: [planned, self.tree_of(&own).await?], since, is_done: ended.is_ok() };
         // Of the branch it was for: another one may be checked out by now.
         let now = self.at(branch_of(&status.head).as_ref()).await?;
-        let Some(id) = now.filter(|now| wanted.seen.as_ref() != Some(now)) else {
+        let Some(top) = now.filter(|now| wanted.seen.as_ref() != Some(now)) else {
+            // Whatever git said in the end: it can have been stopped right after the commit was there.
+            let kind = if self.landed_elsewhere(wanted, &old_parents, &made).await? {
+                FailureKind::ChangedMeanwhile
+            } else {
+                FailureKind::NothingToCommit
+            };
             self.forget(&kept).await?;
-            if ended.is_ok() && self.landed_elsewhere(wanted, &old_parents, &self.tree_of(&own).await?).await? {
-                return Err(Failure::new(FailureKind::ChangedMeanwhile));
-            }
-            return Err(ended.err().unwrap_or_else(|| Failure::new(FailureKind::NothingToCommit)));
+            return Err(ended.err().unwrap_or_else(|| Failure::new(kind)));
         };
-        let parents = self.repository.parents(&id).await?;
-        if wanted.on.is_none()
-            && let Some(branch) = self.checked_out().await?
-        {
-            // Somebody checked out a branch while the hooks ran, and `HEAD` is that one now. Ours landed on it, or it was made before and is where that branch began.
-            let is_ours = parents == old_parents && self.commit_tree(&id).await? == self.tree_of(&own).await?;
-            let came_there = is_ours && self.place_before(&[branch.to_ref().as_bytes(), b"@{1}"].concat()).await? == wanted.seen;
-            if came_there {
-                self.head_to(Some(&id), wanted.seen.as_ref(), false).await?;
-            }
-            if came_there || !is_ours {
-                self.forget(&kept).await?;
-                return Err(ended.err().unwrap_or_else(|| Failure::new(FailureKind::ChangedMeanwhile)));
-            }
-        }
-        if let Err(failure) = &ended {
-            // Git was stopped after the commit was there, or it failed and somebody else committed: then the content is not ours.
-            let ours = self.commit_tree(&id).await? == self.tree_of(&own).await?;
-            if !ours || parents != old_parents {
-                self.forget(&kept).await?;
-                return Err(failure.clone());
-            }
-        } else if parents != old_parents {
-            // Somebody committed between the look and git's own. Ours was made without knowing theirs and would take it back.
-            let theirs = if wanted.amend { self.place_before(b"HEAD@{1}").await? } else { parents.into_iter().next() };
-            if let Some(theirs) = theirs {
-                self.head_to(Some(&id), Some(&theirs), false).await?;
-            }
+        let Some(id) = self.landed(wanted, &old_parents, &top, &made).await? else {
+            self.take_off(wanted, &top, &made).await?;
             self.forget(&kept).await?;
-            return Err(Failure::new(FailureKind::ChangedMeanwhile));
+            return Err(ended.err().unwrap_or_else(|| Failure::new(FailureKind::ChangedMeanwhile)));
+        };
+        if wanted.on.is_none() && id == top && self.came_to_a_branch(wanted.seen.as_ref()).await? {
+            self.head_to(Some(&id), wanted.seen.as_ref(), false).await?;
+            self.forget(&kept).await?;
+            return Err(ended.err().unwrap_or_else(|| Failure::new(FailureKind::ChangedMeanwhile)));
         }
-        let index_behind = self.index_after(wanted.seen.as_ref(), &id).await.err();
-        let undo = self.finish(kept).await?;
+        let mut index_behind = self.index_after(wanted.seen.as_ref(), &id).await.err();
+        if index_behind.is_none() && id != top {
+            index_behind = self.index_follows(&id, &top).await.err();
+        }
+        // What came on top is newer work, and that is never given up for an undo of this one.
+        let undo = self.finish_at(kept, Some(&id)).await?;
         Ok(Committed { id, undo, index_behind })
-    }
-
-    /// Somebody switched to another branch at the same commit while the hooks ran, and git put ours there. It is taken off again.
-    async fn landed_elsewhere(&self, wanted: &Commit, parents: &[ObjectId], tree: &ObjectId) -> Result<bool, Failure> {
-        let Some(here) = self.at(None).await?.filter(|here| wanted.seen.as_ref() != Some(here)) else { return Ok(false) };
-        if self.repository.parents(&here).await? != parents || self.commit_tree(&here).await? != *tree {
-            return Ok(false);
-        }
-        self.head_to(Some(&here), wanted.seen.as_ref(), false).await?;
-        Ok(true)
-    }
-
-    /// Where `HEAD` or a branch stood before its last move, if git keeps a log of that. `place` is `<ref>@{1}`.
-    async fn place_before(&self, place: &[u8]) -> Result<Option<ObjectId>, Failure> {
-        let command = self.repository.command("rev-parse").options(&["--verify", "--quiet"]).value(&Raw(place));
-        let answer = command.run().await?;
-        Ok(if answer.code == Some(0) { bytes::id(bytes::one_answer(&answer.stdout)) } else { None })
     }
 
     async fn stage_lines(
@@ -305,6 +273,16 @@ impl Course<'_> {
         let changed = self.repository.changed(&[before, Revision::Object(new.clone())], None).await?;
         let names: Vec<_> = changed.into_iter().flat_map(|file| std::iter::once(file.path).chain(file.from)).collect();
         self.put_entries(&self.entries(Some(new), &names).await?).await
+    }
+
+    /// Brings the user's index from a commit up to one that a hook made on top of it, with an index of its own. What is staged otherwise by now stays so.
+    async fn index_follows(&self, from: &ObjectId, to: &ObjectId) -> Result<(), Failure> {
+        let changed = self.repository.changed(&[Revision::Object(from.clone()), Revision::Object(to.clone())], None).await?;
+        let names: Vec<_> = changed.into_iter().flat_map(|file| std::iter::once(file.path).chain(file.from)).collect();
+        let (before, staged) = (self.entries(Some(from), &names).await?, self.indexed(None, &names).await?);
+        let mut after = self.entries(Some(to), &names).await?;
+        after.retain(|name, _| before.get(name).cloned().flatten() == staged.get(name).and_then(|staged| staged.entry.clone()));
+        self.put_entries(&after).await
     }
 
     pub(super) async fn commit_tree(&self, commit: &ObjectId) -> Result<ObjectId, Failure> {

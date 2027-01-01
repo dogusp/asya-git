@@ -13,6 +13,7 @@ use tempfile::TempDir;
 
 use super::{Course, LOCK_WAITS, listed, portions};
 use crate::{
+    Repository,
     bytes::{self, Malformed},
     failure::of_system,
     run::{Command, Raw},
@@ -63,6 +64,28 @@ pub(super) struct Indexed {
     is_submodule: bool,
     /// None also while it is in conflict.
     pub(super) entry: Entry,
+}
+
+impl Indexed {
+    /// The disk says nothing of it, so what stands here is the answer.
+    fn counts_alone(&self, root: &Path, file: &RepoPath) -> bool {
+        self.left_out || (self.is_submodule && is_without_repository(root, file))
+    }
+}
+
+impl Repository {
+    /// Of these names those that a commit takes from the user's index, whatever stands on the disk, with what the index has: files that a sparse checkout left out, and submodules
+    /// that were not fetched.
+    pub(crate) async fn of_index_alone(&self, files: &[RepoPath]) -> Result<HashMap<RepoPath, Entry>, Failure> {
+        let Some(root) = &self.layout().root else { return Ok(HashMap::new()) };
+        let mut alone = HashMap::new();
+        for names in portions(files) {
+            let command = names.iter().fold(self.command("ls-files").options(&["-t", "--stage", "-z"]), Command::path);
+            let known = parse_indexed(&command.done().await?.stdout)?;
+            alone.extend(known.into_iter().filter(|(file, known)| known.counts_alone(root, file)).map(|(file, known)| (file, known.entry)));
+        }
+        Ok(alone)
+    }
 }
 
 /// What tells one state of the index from the next: git never writes into it but puts another file in its place.
@@ -171,8 +194,7 @@ impl Course<'_> {
         let known = self.indexed(None, files).await?;
         let (mut there, mut gone, mut stays) = (Vec::new(), Vec::new(), HashMap::new());
         for file in files {
-            let on_its_own = |known: &&Indexed| known.left_out || (known.is_submodule && is_without_repository(root, file));
-            if let Some(known) = known.get(file).filter(on_its_own) {
+            if let Some(known) = known.get(file).filter(|known| known.counts_alone(root, file)) {
                 stays.insert(file.clone(), known.entry.clone());
             } else if is_there(root, file) {
                 there.push(file.clone());
@@ -197,6 +219,7 @@ impl Course<'_> {
         Ok(stays)
     }
 
+    /// What an index says of these names.
     pub(super) async fn indexed(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<HashMap<RepoPath, Indexed>, Failure> {
         let mut known = HashMap::new();
         for names in portions(files) {

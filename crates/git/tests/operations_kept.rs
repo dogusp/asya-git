@@ -196,6 +196,25 @@ async fn a_dropped_stash_is_told_with_its_new_files_and_submodules() {
     assert!(!exists(&to));
 }
 
+/// Any commit can be brought into the list of stashes by hand.
+#[tokio::test]
+async fn a_stash_that_is_none_hides_nothing() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.write("b", "22\n");
+    let second = boat.commit("Two");
+    for (number, stash) in [(1, &first), (2, &second)] {
+        let record = format!("asya-for-git: something that can be taken back\n\ntakes drop-stash\nfinished\nworktree -\nstash {stash} -\n");
+        let record = boat.git(&["commit-tree", "HEAD^{tree}", "-p", stash.as_str(), "-m", &record]);
+        boat.git(&["update-ref", &format!("refs/asya-for-git/undo/{number}"), &record]);
+    }
+    let repository = harbour.open(&boat).await;
+    assert_eq!(files(&repository.kept(1).await.unwrap()), [file("a", KeptFrom::Stashed, 2)]);
+    assert_eq!(files(&repository.kept(2).await.unwrap()), [file("b", KeptFrom::Stashed, 3)]);
+}
+
 #[tokio::test]
 async fn a_saved_file_is_what_a_checkout_writes_and_writes_over_nothing() {
     let harbour = Harbour::new();
@@ -288,11 +307,11 @@ mod unix {
     }
 
     /// A repository with a filter for everything, and a file `a` that is kept.
-    async fn filtered(harbour: &Harbour, smudge: &str) -> (Repository, u64, KeptFile) {
+    async fn filtered(harbour: &Harbour, smudge: &str, is_required: bool) -> (Repository, u64, KeptFile) {
         let boat = harbour.init("a", &[]);
         boat.commit("One");
         boat.git(&["config", "filter.own.smudge", smudge]);
-        boat.git(&["config", "filter.own.required", "true"]);
+        boat.git(&["config", "filter.own.required", if is_required { "true" } else { "false" }]);
         boat.git(&["config", "filter.own.clean", "cat"]);
         let repository = harbour.open(&boat).await;
         boat.write("a", "content\n");
@@ -304,23 +323,27 @@ mod unix {
     #[tokio::test]
     async fn a_filter_is_told_to_fetch_nothing_and_its_failure_leaves_nothing() {
         let harbour = Harbour::new();
-        let (repository, number, file) = filtered(&harbour, "test \"$GIT_LFS_SKIP_SMUDGE\" = 1 && tr a-z A-Z").await;
+        let (repository, number, file) = filtered(&harbour, "test \"$GIT_LFS_SKIP_SMUDGE\" = 1 && tr a-z A-Z", true).await;
         let to = harbour.path("saved");
         repository.save_kept(number, &file, &to).await.unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"CONTENT\n");
 
-        let harbour = Harbour::new();
-        let (repository, number, file) = filtered(&harbour, "echo half; false").await;
-        let folder = harbour.path("copies");
-        fs::create_dir(&folder).unwrap();
-        assert!(repository.save_kept(number, &file, &folder.join("a")).await.is_err());
-        assert_eq!(contents(&folder).len(), 0);
+        // Git itself would take the content without a filter that is not required.
+        for is_required in [true, false] {
+            let harbour = Harbour::new();
+            let (repository, number, file) = filtered(&harbour, "echo half; false", is_required).await;
+            let folder = harbour.path("copies");
+            fs::create_dir(&folder).unwrap();
+            let failure = repository.save_kept(number, &file, &folder.join("a")).await.unwrap_err();
+            assert!(failure.details.contains("external filter"), "{failure:?}");
+            assert_eq!(contents(&folder).len(), 0);
+        }
     }
 
     #[tokio::test]
     async fn one_that_is_stopped_leaves_nothing() {
         let harbour = Harbour::new();
-        let (repository, number, file) = filtered(&harbour, "echo half; exec sleep 60").await;
+        let (repository, number, file) = filtered(&harbour, "echo half; exec sleep 60", true).await;
         let folder = harbour.path("copies");
         fs::create_dir(&folder).unwrap();
         let to = folder.join("a");
@@ -339,7 +362,7 @@ mod unix {
     #[tokio::test]
     async fn a_folder_nobody_may_write_in_is_named() {
         let harbour = Harbour::new();
-        let (repository, number, file) = filtered(&harbour, "cat").await;
+        let (repository, number, file) = filtered(&harbour, "cat", true).await;
         let folder = harbour.path("copies");
         fs::create_dir(&folder).unwrap();
         // Root may write everywhere.

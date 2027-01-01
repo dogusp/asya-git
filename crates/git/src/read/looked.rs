@@ -8,17 +8,27 @@ use std::{
     time::SystemTime,
 };
 
-use asya_for_git_model::{Failure, FailureKind, RepoPath};
+use asya_for_git_model::{Failure, FailureKind, ObjectId, RepoPath};
 
-use crate::{Repository, bytes};
+use crate::{Repository, bytes, run::NO_FOUND_BARE};
 
 /// What [`Repository::look_at`] found. Two are the same if none of the files was written in between.
 ///
 /// A file is known by its kind, its rights, its size and the time of its last change. One that was written with as many bytes within the same tick of the disk's clock
 /// (2 seconds on FAT, much less elsewhere), or whose time was set back, looks the same. The repository of a submodule, or any other among the files, is known by what it has checked
-/// out and the log of that, as only its commit counts here.
+/// out, the log of that and the commit it stands at, as only its commit counts here. Of a submodule that was not fetched and of a file that a sparse checkout left out the disk says nothing:
+/// they are known by what the index has.
 #[derive(Clone, PartialEq, Eq, Default)]
-pub struct Looked(BTreeMap<RepoPath, Vec<Option<Stamp>>>);
+pub struct Looked(BTreeMap<RepoPath, Look>);
+
+#[derive(Clone, PartialEq, Eq)]
+struct Look {
+    stamps: Vec<Option<Stamp>>,
+    /// Of a repository. None also if git does not say it.
+    commit: Option<ObjectId>,
+    /// Mode and object in the index, for what is taken from there alone.
+    indexed: Option<(u32, ObjectId)>,
+}
 
 /// Names are content of the repository and don't belong into a log.
 impl fmt::Debug for Looked {
@@ -45,15 +55,38 @@ impl Repository {
     /// Looks how these files stand on the disk. Nothing is read of them, so it is quick for large ones too. One that is not there is known as such.
     ///
     /// # Errors
-    /// `Unknown` if the app ends meanwhile.
+    /// If git fails, or `Unknown` if the app ends meanwhile.
     pub async fn look_at(&self, files: &[RepoPath]) -> Result<Looked, Failure> {
         let Some(root) = self.layout().root.clone() else { return Ok(Looked::default()) };
+        let mut indexed = self.of_index_alone(files).await?;
         let files = files.to_vec();
         let look = move || {
-            let stamps = |file: &RepoPath| bytes::in_folder(&root, file).map_or_else(Vec::new, |place| stamps(&place));
-            Looked(files.into_iter().map(|file| (file.clone(), stamps(&file))).collect())
+            let look = |file: RepoPath| {
+                let place = bytes::in_folder(&root, &file);
+                let stamps = place.as_deref().map_or_else(Vec::new, stamps);
+                // One with more than itself to look at is a repository.
+                (file, place.filter(|_| stamps.len() > 1), stamps)
+            };
+            files.into_iter().map(look).collect::<Vec<_>>()
         };
-        tokio::task::spawn_blocking(look).await.map_err(|error| Failure::with_details(FailureKind::Unknown, error.to_string()))
+        let found = tokio::task::spawn_blocking(look).await;
+        let mut looks = BTreeMap::new();
+        for (file, folder, stamps) in found.map_err(|error| Failure::with_details(FailureKind::Unknown, error.to_string()))? {
+            let commit = match &folder {
+                Some(folder) => self.stands_at(folder).await,
+                None => None,
+            };
+            let indexed = indexed.remove(&file).flatten();
+            looks.insert(file, Look { stamps, commit, indexed });
+        }
+        Ok(Looked(looks))
+    }
+
+    /// The commit a repository among the files stands at. Its branch can move without `HEAD`, and it need not keep a log. Nothing it says to start is started by this question.
+    async fn stands_at(&self, folder: &Path) -> Option<ObjectId> {
+        let command = self.git().command("rev-parse").at(folder, None).setting(NO_FOUND_BARE);
+        let answer = command.options(&["--verify", "--quiet", "HEAD"]).run().await.ok()?;
+        if answer.code == Some(0) { bytes::id(bytes::one_answer(&answer.stdout)) } else { None }
     }
 }
 

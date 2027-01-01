@@ -8,6 +8,8 @@
 //! A record that was begun and whose operation is over, because the app was killed or somebody ended it in a terminal, is closed when the next one is made:
 //! it keeps all it has, but nothing is moved back by it any more, since nobody knows what came after it.
 //!
+//! Nothing was released before the lines `head` and `files` came into a record, so older ones are not brought over, on purpose: their files are not named.
+//!
 //! Something is taken back only if it still stands as the operation left it. Whatever came after it is newer work, and nothing newer is ever given up
 //! for something older.
 
@@ -604,9 +606,17 @@ impl Course<'_> {
     }
 
     /// The operation is done: from now on it can be taken back. Where the refs stand now is read, not guessed.
-    pub(super) async fn finish(&self, mut kept: Kept) -> Result<u64, Failure> {
+    pub(super) async fn finish(&self, kept: Kept) -> Result<u64, Failure> {
+        self.finish_at(kept, None).await
+    }
+
+    /// The same where the operation left its branch at `made`, and something else can have come on top since.
+    pub(super) async fn finish_at(&self, mut kept: Kept, made: Option<&ObjectId>) -> Result<u64, Failure> {
         for moved in &mut kept.record.moves {
-            moved.after = self.at(moved.name.as_ref()).await?;
+            moved.after = match made {
+                Some(made) => Some(made.clone()),
+                None => self.at(moved.name.as_ref()).await?,
+            };
         }
         if let Some((_, after)) = &mut kept.record.index {
             *after = Some(self.staged_tree().await?);

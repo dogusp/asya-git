@@ -2,7 +2,8 @@
 //!
 //! *Can lose*: nothing. A file is written beside what is there, and never over anything.
 //! *Cut off*: it is written under a name of ours and gets its own only when it is whole. Stopping, a failure or a full disk takes that one away; if the app is killed, it
-//! stays behind as `.asya-for-git-…` beside the place.
+//! stays behind as `.asya-for-git-…` beside the place. Some disks, such as FAT at macOS, can neither rename without writing over something nor give a file a second name. There it is
+//! copied under its own name in the end, and if the app is killed during that, half of it stays under that name.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -13,6 +14,7 @@ use std::{
 
 use asya_for_git_model::{Commit, Failure, FailureKind, ObjectId, RepoPath, Revision};
 use tempfile::NamedTempFile;
+use tokio_util::sync::CancellationToken;
 
 use super::{
     index::SUBMODULE,
@@ -33,6 +35,9 @@ const FILES: usize = 1000;
 const LINK: usize = 64 * 1024;
 /// What Git LFS writes into the repository in the place of a file is shorter than this (its `docs/spec.md`).
 const POINTER: usize = 1024;
+
+/// So many bytes are copied before it is asked again whether to stop.
+const PIECE: u64 = 4 << 20;
 
 /// What is kept under one number.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -120,7 +125,8 @@ impl Repository {
     }
 
     /// Writes a kept file to a place where nothing is, as a checkout would: with the line ends and filters of this repository, a program as one that can be run, a link
-    /// as a link that leads where it led. Its content can have any size. If this future is dropped, nothing of it stays.
+    /// as a link that leads where it led. Its content can have any size. If this future is dropped, nothing of it stays, unless it was whole and got its name in that very moment.
+    /// If a filter fails nothing is saved, also where git would take the content without it.
     ///
     /// # Errors
     /// `Exists` if anything is at `to`, also a link that leads nowhere. `LargeFileMissing` if only what Git LFS keeps in its place is here. `ContentMissing` if a partial
@@ -160,10 +166,12 @@ impl Repository {
         let into = made.as_file().try_clone().map_err(|error| of_system(to, &error))?;
         let command = self.command("cat-file").option("--filters").glued("--path=", &Raw(file.path.as_bytes())).value(&file.object);
         // Git LFS would fetch a content that is not here, without the sign-in and for as long as it takes. So it gives what it keeps in its place.
-        command.variable("GIT_LFS_SKIP_SMUDGE", "1").answers_into(into).done().await?;
+        let said = command.variable("GIT_LFS_SKIP_SMUDGE", "1").answers_into(into).done().await?;
+        if filter_failed(&said.stderr) {
+            return Err(self.refused(&said.stderr));
+        }
         let (name, to) = (file.path.clone(), to.to_path_buf());
-        let placed = tokio::task::spawn_blocking(move || place(made, name, &to));
-        placed.await.unwrap_or_else(|error| Err(Failure::with_details(FailureKind::Unknown, error.to_string())))
+        beside(move |stop| place(made, name, &to, stop)).await
     }
 
     async fn record(&self, number: u64) -> Result<Record, Failure> {
@@ -184,9 +192,12 @@ impl Repository {
         Ok(files)
     }
 
-    /// A stash has the files of the disk, its second parent what was staged, and its third, if there is one, the new files (git-stash(1)).
+    /// What was brought into the list of stashes by hand can be any commit, and has only its own files. A stash has the files of the disk, its second parent what was staged, and its third, if there is one, the new files (git-stash(1)).
     async fn in_stash(&self, stand: &Stand, parents: &[ObjectId]) -> Result<Vec<(KeptFrom, FileChange)>, Failure> {
-        let [before, staged, new @ ..] = parents else { return Err(Malformed("a stash").into()) };
+        let [before, staged, new @ ..] = parents else {
+            let files = self.only_there(&stand.id, &parents.iter().collect::<Vec<_>>()).await?;
+            return Ok(files.into_iter().map(|file| (stand.of, file)).collect());
+        };
         let mut files = self.only_there(&stand.id, &[before]).await?;
         for new in new {
             files.extend(self.only_there(new, &[]).await?);
@@ -227,31 +238,62 @@ fn told(files: Vec<(KeptFrom, FileChange)>) -> Result<(Vec<KeptFile>, bool), Mal
     Ok((told, false))
 }
 
+/// Runs this on a thread for what blocks. Such a thread goes on when nobody waits any more, so it is told.
+async fn beside(work: impl FnOnce(&CancellationToken) -> Result<(), Failure> + Send + 'static) -> Result<(), Failure> {
+    let stop = CancellationToken::new();
+    let _dropped = stop.clone().drop_guard();
+    let done = tokio::task::spawn_blocking(move || work(&stop)).await;
+    done.unwrap_or_else(|error| Err(Failure::with_details(FailureKind::Unknown, error.to_string())))
+}
+
+/// Git takes the content as it is if a filter fails that is not `required`, ends with 0 and only says so (`convert.c`, `sub-process.c`; in English, as every run has
+/// `LC_MESSAGES=C`).
+fn filter_failed(said: &[u8]) -> bool {
+    let is_about = |line: &[u8], what: &[u8]| line.windows(what.len()).any(|part| part == what);
+    said.split(|&byte| byte == b'\n')
+        .any(|line| line.starts_with(b"error: ") && (is_about(line, b"external filter '") || is_about(line, b"subprocess '")))
+}
+
 /// The whole file gets its name, where nothing is.
-fn place(mut made: NamedTempFile, name: RepoPath, to: &Path) -> Result<(), Failure> {
+fn place(mut made: NamedTempFile, name: RepoPath, to: &Path, stop: &CancellationToken) -> Result<(), Failure> {
     let looked = is_pointer(made.as_file_mut()).map_err(|error| of_system(to, &error))?;
     if looked {
         return Err(Failure::new(FailureKind::LargeFileMissing(name)));
     }
     made.as_file().sync_all().map_err(|error| of_system(to, &error))?;
+    let stopped = || Failure::new(FailureKind::Cancelled);
+    if stop.is_cancelled() {
+        return Err(stopped());
+    }
     let placed = match made.persist_noclobber(to) {
         Ok(_) => Ok(()),
         Err(taken) if taken.error.kind() == io::ErrorKind::AlreadyExists => Err(taken.error),
         // Not every disk can give a file another name without writing over one that is there.
-        Err(other) => copied(&mut other.file.into_file(), to),
+        Err(other) => match copied(&mut other.file.into_file(), to, stop) {
+            Err(_) if stop.is_cancelled() => return Err(stopped()),
+            copied => copied,
+        },
     };
     placed.map_err(|error| not_placed(to, &error))
 }
 
 /// Writes it once more, into a file that is made here. That one goes again if it does not become whole.
-fn copied(from: &mut File, to: &Path) -> io::Result<()> {
+fn copied(from: &mut File, to: &Path, stop: &CancellationToken) -> io::Result<()> {
     let mut made = OpenOptions::new().write(true).create_new(true).open(to)?;
-    let copied = from.rewind().and_then(|()| io::copy(from, &mut made)).and_then(|_| {
-        made.set_permissions(from.metadata()?.permissions())?;
-        made.sync_all()
-    });
+    let mut copy = || {
+        from.rewind()?;
+        while !stop.is_cancelled() {
+            if io::copy(&mut from.by_ref().take(PIECE), &mut made)? == 0 {
+                made.set_permissions(from.metadata()?.permissions())?;
+                made.sync_all()?;
+                break;
+            }
+        }
+        if stop.is_cancelled() { Err(io::Error::other("it was stopped")) } else { Ok(()) }
+    };
+    let copied = copy();
+    drop(made);
     if copied.is_err() {
-        drop(made);
         // What failed is told. Nothing more can be done about what is left of it.
         let _ = fs::remove_file(to);
     }
@@ -380,17 +422,70 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (mut from, to) = (tempfile::tempfile().unwrap(), folder.path().join("a"));
         io::Write::write_all(&mut from, b"whole").unwrap();
-        copied(&mut from, &to).unwrap();
+        let stop = CancellationToken::new();
+        copied(&mut from, &to, &stop).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"whole");
         fs::write(&to, "other").unwrap();
-        assert_eq!(copied(&mut from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(copied(&mut from, &to, &stop).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&to).unwrap(), b"other");
+    }
+
+    #[test]
+    fn one_that_is_stopped_gets_no_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let (to, stop) = (folder.path().join("a"), CancellationToken::new());
+        let made = || {
+            let mut made = NamedTempFile::new_in(folder.path()).unwrap();
+            io::Write::write_all(&mut made, b"whole").unwrap();
+            made
+        };
+        let place = || place(made(), RepoPath::new("a").unwrap(), &to, &stop);
+        place().unwrap();
+        fs::remove_file(&to).unwrap();
+        stop.cancel();
+        assert_eq!(place().unwrap_err().kind, FailureKind::Cancelled);
+        assert!(copied(made().as_file_mut(), &to, &stop).is_err());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_thread_hears_that_nobody_waits_any_more() {
+        let (begun, begins) = tokio::sync::oneshot::channel();
+        let (tell, told) = std::sync::mpsc::channel();
+        let (go, goes) = std::sync::mpsc::channel::<()>();
+        let work = beside(move |stop| {
+            begun.send(()).unwrap();
+            goes.recv().unwrap();
+            tell.send(stop.is_cancelled()).unwrap();
+            Ok(())
+        });
+        tokio::select! {
+            ended = work => unreachable!("{ended:?}"),
+            begun = begins => begun.unwrap(),
+        }
+        go.send(()).unwrap();
+        assert!(told.recv().unwrap());
+    }
+
+    #[test]
+    fn a_filter_that_failed_is_heard() {
+        for text in [
+            "error: external filter 'false' failed 1\nerror: external filter 'false' failed\n",
+            "tr: no\nerror: cannot feed the input to external filter 'tr a b'",
+            "error: cannot fork to run subprocess 'x'\n",
+            "error: initialization for subprocess 'x' failed",
+        ] {
+            assert!(filter_failed(text.as_bytes()), "{text:?}");
+        }
+        for text in ["", "warning: odd\n", "looking at external filter 'x'\n", "error: external"] {
+            assert!(!filter_failed(text.as_bytes()), "{text:?}");
+        }
     }
 
     proptest! {
         #[test]
         fn nothing_breaks_it(bytes in proptest::collection::vec(any::<u8>(), 0..80)) {
-            let _ = is_pointer_text(&bytes);
+            let _ = (is_pointer_text(&bytes), filter_failed(&bytes));
         }
     }
 }

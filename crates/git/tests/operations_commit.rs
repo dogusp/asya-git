@@ -164,6 +164,141 @@ async fn a_commit_on_no_branch_lands_on_none() {
     assert_eq!((boat.id("later"), boat.id("later~1")), (made.id, first));
 }
 
+/// A hook that commits something itself does it on top of ours, and both stay.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_commit_that_a_hook_makes_after_ours_stays() {
+    for (content, amend) in [(true, false), (false, false), (true, true), (false, true)] {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[]);
+        boat.write("a", "1\n");
+        let first = boat.commit("One");
+        let make =
+            if content { "echo built > built; git add built; git commit -q -m Built" } else { "git commit -q --allow-empty -m Built" };
+        common::hook(&boat, "post-commit", &format!("[ ! -e .git/again ] || exit 0; touch .git/again; {make}"));
+        boat.write("a", "2\n");
+        boat.write("b", "staged\n");
+        boat.git(&["add", "b"]);
+        let repository = harbour.open(&boat).await;
+        let wanted = CommitRequest { amend, ..request(&repository, "Two", &["a"]).await };
+        let made = repository.commit(&wanted, &Control::default()).await.unwrap();
+        let log = boat.git(&["log", "--format=%s"]);
+        assert_eq!(log, if amend { "Built\nTwo" } else { "Built\nTwo\nOne" }, "{content} {amend}");
+        assert_eq!((boat.id("HEAD~1"), boat.git(&["show", "HEAD:a"]).as_str(), made.index_behind), (made.id, "2", None));
+        let open: Vec<_> = status(&repository).await.changes.into_iter().map(|change| change.path).collect();
+        assert_eq!((open, boat.git(&["show", ":b"]).as_str()), (vec![path("b")], "staged"));
+        // What came on top is not given up for it.
+        let top = boat.id("HEAD");
+        assert_eq!(kind(repository.take_back(made.undo, &Control::default()).await), FailureKind::ChangedMeanwhile);
+        assert_eq!(boat.id("HEAD"), top);
+        assert!(boat.try_git(&["cat-file", "-e", first.as_str()]).status.success());
+    }
+}
+
+/// Between our last look and the start of git there is a moment. A `git` that commits something else first makes it long.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_commit_that_came_in_between_is_not_taken_back_by_ours() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use asya_for_git_git::{Git, Install};
+
+    for amend in [false, true] {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[]);
+        boat.write("a", "1\n");
+        boat.commit("One");
+        boat.write("a", "2\n");
+        let program = harbour.path("git");
+        let script = "#!/bin/sh\ncase \" $* \" in *' commit --file=-'*)\n\
+            (unset GIT_INDEX_FILE; echo theirs > theirs; git add theirs; git commit -q -m Theirs) < /dev/null ;;\nesac\nexec git \"$@\"\n";
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::find(Install { program: Some(program), ..harbour.install() }).await.unwrap();
+        let repository = common::open(&git, &boat.root).await;
+        let wanted = CommitRequest { amend, ..request(&repository, "Two", &["a"]).await };
+        assert_eq!(kind(repository.commit(&wanted, &Control::default()).await), FailureKind::ChangedMeanwhile);
+        assert_eq!(boat.git(&["log", "--format=%s"]), "Theirs\nOne", "{amend}");
+        assert_eq!((read(&boat, "a").as_str(), read(&boat, "theirs").as_str()), ("2\n", "theirs\n"));
+    }
+}
+
+/// The word to stop comes when the commit is there already, and on the wrong branch.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_that_is_stopped_after_it_landed_elsewhere_is_taken_off_too() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.git(&["branch", "side"]);
+    common::hook(&boat, "pre-commit", "git symbolic-ref HEAD refs/heads/side");
+    common::hook(&boat, "post-commit", "touch .git/waits; sleep 60");
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    let wanted = request(&repository, "Two", &["a"]).await;
+    let control = Control::default();
+    let stop = async {
+        while !boat.git_dir().join("waits").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        control.cancel.cancel();
+    };
+    let (ended, ()) = tokio::join!(repository.commit(&wanted, &control), stop);
+    assert!(ended.is_err());
+    assert_eq!((boat.id("main"), boat.id("side"), read(&boat, "a").as_str()), (first.clone(), first, "2\n"));
+}
+
+/// The user brings a branch up to a commit that was made on none. That is no mistake of git.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_branch_that_was_brought_up_to_the_commit_keeps_it() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.git(&["checkout", "-q", "--detach"]);
+    common::hook(&boat, "post-commit", "new=$(git rev-parse HEAD); git checkout -q main && git merge -q --ff-only $new");
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    let made = commit(&repository, "Two", &["a"]).await.unwrap();
+    assert_eq!((boat.id("main"), boat.id("main~1"), read(&boat, "a").as_str()), (made.id, first, "2\n"));
+}
+
+/// What the disk does not say: the commit of a repository that keeps no log, and what only the index has.
+#[tokio::test]
+async fn a_look_sees_commits_without_a_log_and_what_only_the_index_has() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.write("out/b", "1\n");
+    boat.commit("One");
+    let inner = harbour.init("a/inner", &[]);
+    inner.git(&["config", "core.logAllRefUpdates", "false"]);
+    let first = inner.commit("One");
+    boat.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{first},not here")]);
+    fs::create_dir(boat.root.join("not here")).unwrap();
+    boat.git(&["sparse-checkout", "set", "--no-cone", "/*", "!/out/"]);
+    let repository = harbour.open(&boat).await;
+    let look = async |name: &str| repository.look_at(&[path(name)]).await.unwrap();
+
+    let before = look("inner").await;
+    assert!(before == look("inner").await);
+    let second = inner.commit("Two");
+    assert!(before != look("inner").await);
+
+    let blob = boat.git(&["rev-parse", "HEAD:a"]);
+    boat.write("other", "other\n");
+    let other = boat.git(&["hash-object", "-w", "other"]);
+    assert_ne!(blob, other);
+    for (name, entry) in [("not here", format!("160000,{second},not here")), ("out/b", format!("100644,{other},out/b"))] {
+        let before = look(name).await;
+        assert!(before == look(name).await);
+        boat.git(&["update-index", "--cacheinfo", &entry]);
+        assert!(before != look(name).await, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn files_that_were_looked_at_go_in_only_as_they_were() {
     let harbour = Harbour::new();
