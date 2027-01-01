@@ -127,7 +127,7 @@ the scrim closes it. The worktree part is always there unless the setting hides 
 | behind | Pull origin, with ↓ and the count | Last fetched… |
 | ahead | Push origin, with ↑ and the count | Last fetched… |
 | both | Pull origin, with both counts | Last fetched… |
-| rewritten | Force push origin | Last fetched… |
+| rewritten, and nothing at the remote is lost but the user's own commits | Force push origin | Last fetched… |
 | branch not there | Publish branch | Publish this branch to GitHub |
 | no remote | Publish repository | Only on this computer |
 | no branch | Publish branch, disabled | Cannot publish without a branch |

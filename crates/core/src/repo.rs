@@ -40,6 +40,8 @@ use crate::{
 
 /// So many changed files are listed.
 const MOST_FILES: usize = 100_000;
+/// So many commits that are only at the remote are looked at, whether they are the user's own.
+const OWN_LOOKED_AT: usize = 1000;
 /// So many lines of a hook wait to be taken over. More are left out.
 const HEARD: usize = 256;
 /// How often it is looked whether what runs at the host of a Flatpak still answers.
@@ -427,8 +429,9 @@ impl Repo {
         moved
     }
 
-    /// Whether everything that is only at the remote was here before a rewrite of ours, so that nobody else's work is there. The records of what can be
-    /// taken back say it, so it is known after a restart too.
+    /// Whether everything that is only at the remote was here before a rewrite of ours, so that nobody else's work is lost there. The records of what can
+    /// be taken back say it, so it is known after a restart too. What was made anew still has the content. After an undo or a reset it has not, and a
+    /// commit that was pulled before can be somebody else's: then all of them have to be the user's own.
     async fn is_rewritten(&self, status: &Status) -> bool {
         let Some(upstream) = status.upstream.as_ref().filter(|upstream| upstream.exists && upstream.ahead > 0 && upstream.behind > 0)
         else {
@@ -437,14 +440,36 @@ impl Repo {
         let Ok(undos) = self.read(|repository| async move { repository.undos().await }).await else { return false };
         let there = Revision::Ref(upstream.branch.to_ref_at(&upstream.remote));
         let rewrote = [Takes::Amend, Takes::Rebase, Takes::Rewrite, Takes::Reset, Takes::Undo];
+        let mut own = None;
         for undo in undos.iter().filter(|undo| rewrote.contains(&undo.takes) && undo.branch().as_ref() == status.head.branch()) {
             let Some(before) = undo.before.clone().map(Revision::Object) else { continue };
             let (before, there) = (&before, &there);
             if let Ok((_, 0)) = self.read(|repository| async move { repository.ahead_behind(before, there).await }).await {
-                return true;
+                if !matches!(undo.takes, Takes::Reset | Takes::Undo) {
+                    return true;
+                }
+                let is_own = match own {
+                    Some(known) => known,
+                    None => *own.insert(self.are_own(there, upstream.behind).await),
+                };
+                if is_own {
+                    return true;
+                }
             }
         }
         false
+    }
+
+    /// Whether the user made all these commits, as far as their address says it, that are `there` and not here.
+    async fn are_own(&self, there: &Revision, number: u32) -> bool {
+        let number = usize::try_from(number).unwrap_or(usize::MAX);
+        if number > OWN_LOOKED_AT {
+            return false;
+        }
+        let only_there = &Revision::Range(Box::new(Revision::Head), Box::new(there.clone()));
+        let Ok(commits) = self.read(|repository| async move { repository.log(only_there, 0, number).await }).await else { return false };
+        let Ok(Some(email)) = self.identity().await.map(|identity| identity.email.map(|found| found.value)) else { return false };
+        commits.len() == number && commits.iter().all(|commit| commit.author.person.email.eq_ignore_ascii_case(&email))
     }
 
     /// The button for the remote. None until the repository was read.

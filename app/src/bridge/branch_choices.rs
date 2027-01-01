@@ -3,7 +3,7 @@
 use core::pin::Pin;
 
 use asya_for_git_core::{Branches, Event, Part, Repo};
-use asya_for_git_model::ObjectId;
+use asya_for_git_model::{FailureKind, ObjectId};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QVariant};
 
@@ -215,6 +215,8 @@ impl qobject::BranchChoices {
                 object.as_mut().rust_mut().all = all;
                 object.show();
             }
+            // Another repository was opened meanwhile.
+            Err(failure) if failure.kind == FailureKind::Cancelled => {}
             Err(failure) => tracing::warn!(?failure.kind, "the branches could not be read"),
         });
     }

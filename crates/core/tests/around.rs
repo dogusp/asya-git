@@ -8,9 +8,10 @@ mod common;
 use std::{fs, path::Path};
 
 use asya_for_git_core::{
-    Ask, Carry, CloneRequest, Command, Compared, DiffLook, DiffWish, Event, Ignored, Outcome, Pull, PullBranch, Repo, Switch, View, Wanted,
+    Ask, Carry, CloneRequest, Command, Compared, DiffLook, DiffWish, Event, Ignored, Outcome, Pull, PullBranch, RemoteButton, Repo, Switch,
+    View, Wanted,
 };
-use asya_for_git_model::{FailureKind, RefName, RemoteAddress, RemoteName};
+use asya_for_git_model::{FailureKind, ObjectId, RefName, RemoteAddress, RemoteName};
 use common::{Setting, Yard, branch, commit, done, path, run, yard, yard_of};
 use tokio_util::sync::CancellationToken;
 
@@ -104,6 +105,37 @@ async fn the_answer_to_two_sides_is_for_the_branch_of_the_question() {
     done(&repo, Command::Switch { to: Switch::Branch(about.clone()), carry: None }).await;
     done(&repo, answer()).await;
     assert!(root.join("b").exists() && root.join("c").exists());
+}
+
+/// What was pulled and then taken back here is still somebody's work at the remote: replacing it is not what the button offers. One's own is.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_of_others_is_not_offered_to_be_replaced() {
+    let yard = yard();
+    let far = yard.boat("far", &[("a", "one\n")]);
+    let repo = clone_of(&yard, &far).await;
+    let root = yard.path("here");
+    yard.git(&far, &["config", "receive.denyCurrentBranch", "updateInstead"]);
+    let origin = RemoteName::origin();
+    let undo_and_commit = async |name: &str| {
+        let seen = ObjectId::parse(&yard.git(&root, &["rev-parse", "HEAD"])).unwrap();
+        done(&repo, Command::UndoCommit(seen)).await;
+        fs::write(root.join(name), "anew\n").unwrap();
+        repo.refresh().await.unwrap();
+        done(&repo, commit(name)).await;
+    };
+
+    fs::write(far.join("b"), "theirs\n").unwrap();
+    yard.git(&far, &["add", "b"]);
+    yard.git(&far, &["commit", "-q", "-m", "theirs", "--author", "Ilse Ek <ilse@boats.example>"]);
+    done(&repo, Command::Pull(None)).await;
+    undo_and_commit("c").await;
+    assert_eq!(repo.remote_button(), Some(RemoteButton::Pull { remote: origin.clone(), ahead: 1, behind: 1 }));
+
+    // It stays so for a commit of ours on top of theirs, and is another thing once only ours would go.
+    done(&repo, Command::PullInto(branch("main"), Pull::Rebase)).await;
+    done(&repo, Command::Push { branch: branch("main"), without_hooks: false }).await;
+    undo_and_commit("d").await;
+    assert_eq!(repo.remote_button(), Some(RemoteButton::ForcePush { remote: origin, ahead: 1, behind: 1 }));
 }
 
 /// A clone without old contents: what an old diff needs comes when the user asks for it.
