@@ -1,0 +1,209 @@
+# Prepares a release: builds and tests the packages of a tag that is there already, and puts them with their checksums and the source of what they
+# carry into a DRAFT on GitHub. Only the owner sees a draft; publishing it is their own step, by hand, on GitHub.
+#
+# Only the owner decides on a release (CLAUDE.md). All of these are needed, and the first three are made by the owner alone:
+#
+# 1. the repository's variable RELEASES_ENABLED is `true`; without it every job is skipped;
+# 2. the environment `release`, which only tags `v*` may use: the jobs with the certificate and with the right to write are in it;
+# 3. a start by hand (Actions, Release, Run workflow) on the tag `vX.Y.Z`, by the owner, who types the version again;
+# 4. Cargo.toml, Cargo.lock, CHANGELOG.md and the AppStream data name this version, and CI passed for the commit;
+# 5. no security hole is known in the Git and Git LFS that we ship (packaging/newer.py).
+#
+# The secrets for macOS are optional (packaging/README.md, "Releasing"): without them the .dmg is signed without a certificate, and its text says what
+# the user has to do.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, as in the tag but without the v (1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: May this be released?
+    if: >-
+      vars.RELEASES_ENABLED == 'true'
+      && github.actor == github.repository_owner
+      && github.triggering_actor == github.repository_owner
+      && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The version typed is the tag's, and every file names it
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "v$VERSION" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::the version typed is $VERSION, the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+          python3 -I packaging/release.py check "$GITHUB_REF_NAME"
+          python3 -I packaging/release.py notes "$VERSION"
+
+      - name: CI passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if ((passed < 1)); then
+            echo "::error::CI has not passed for $GITHUB_SHA"
+            exit 1
+          fi
+
+      - name: No hole is known in what we ship
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          code=0
+          python3 -I packaging/newer.py || code=$?
+          case $code in
+            0) ;;
+            1) echo "::warning::something newer is out" ;;
+            *) exit "$code" ;;
+          esac
+
+  packages:
+    name: Packages
+    needs: guard
+    uses: ./.github/workflows/packages.yml
+
+  # On a machine where nothing else ran: the certificate is never where code of others was built.
+  macos-sign:
+    name: Sign for macOS
+    needs: packages
+    runs-on: macos-26
+    timeout-minutes: 150
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-macos
+          path: ${{ runner.temp }}/app
+
+      # In a keychain of its own, which goes with the machine.
+      - name: Get the certificate
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          CERTIFICATE_NAME: ${{ secrets.MACOS_IDENTITY }}
+        run: |
+          if [[ -z $CERTIFICATE ]]; then
+            echo "::warning::There is no certificate: macOS will warn at the first start."
+            exit 0
+          fi
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(uuidgen)
+          (umask 077 && base64 --decode <<< "$CERTIFICATE" > "$RUNNER_TEMP/certificate.p12")
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          echo "IDENTITY=$CERTIFICATE_NAME" >> "$GITHUB_ENV"
+
+      - name: Sign, have Apple check it, and make the image
+        env:
+          KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          if [[ -n $KEY ]]; then
+            NOTARY_KEY=$RUNNER_TEMP/notary.p8
+            (umask 077 && printf '%s\n' "$KEY" > "$NOTARY_KEY")
+            export NOTARY_KEY
+          fi
+          unset KEY
+          packaging/macos/build.sh pack "$RUNNER_TEMP/app/app.tar" "$RUNNER_TEMP/out"
+
+      - name: Take the certificate and the key away
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/certificate.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos
+          path: ${{ runner.temp }}/out/*
+          retention-days: 5
+          if-no-files-found: error
+
+  # What goes out is what was tested: the signed one once more, on both kinds of Mac.
+  macos-signed-test:
+    name: Signed for macOS, test (${{ matrix.system }})
+    needs: macos-sign
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-26, macos-15-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-macos
+          path: ${{ runner.temp }}/macos
+
+      - name: Install, start, replace and remove
+        env:
+          ASYA_FOR_GIT_THROWAWAY_MACHINE: "yes"
+        run: packaging/macos/test.sh "$RUNNER_TEMP/macos" "$RUNNER_TEMP/kept"
+
+  draft:
+    name: Draft
+    needs: macos-signed-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: ${{ runner.temp }}/packages
+
+      # It checks what each job wrote of its own files, and adds the source that licences/SOURCES.txt promises.
+      - name: Collect the files
+        run: |
+          python3 -I packaging/release.py collect "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/sources" "$RUNNER_TEMP/release"
+          python3 -I packaging/release.py notes "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
+
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Asya for Git ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP"/release/*

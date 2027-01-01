@@ -1,0 +1,107 @@
+#!/bin/bash
+# Installs, looks at, starts, replaces and removes Asya for Git on a Mac.
+#
+#   packaging/macos/test.sh <folder of build.sh pack> <folder for logs>
+#
+# It uses the user's own folders, so it runs only on a machine that is thrown away afterwards, with ASYA_FOR_GIT_THROWAWAY_MACHINE=yes. It refuses one
+# where Asya for Git is already. macOS asks about a downloaded program because the browser marks it; nothing marks it here, so that question is not
+# part of this test. macOS has bash 3.2.
+set -euo pipefail
+
+[[ ${ASYA_FOR_GIT_THROWAWAY_MACHINE:-} == yes ]] || { echo "error: see the top of $0" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=packaging/version.sh
+source "$here/../version.sh"
+packages=$(cd "$1" && pwd)
+mkdir -p "$2"
+kept=$(cd "$2" && pwd)
+app='/Applications/Asya for Git.app'
+contents=$app/Contents
+data="$HOME/Library/Application Support/asya-for-git"
+image=$(echo "$packages"/asya-for-git-*-universal.dmg)
+say() { printf '\n== %s\n' "$*"; }
+fail() { echo "error: $*" >&2; exit 1; }
+# As Finder does it: the old app goes whole, and the new one comes in its place.
+put() {
+  local mount
+  mount=$(mktemp -d)
+  hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+  [[ $(readlink "$mount/Applications") == /Applications ]] || fail "the image has no way to Applications"
+  rm -rf "$app"
+  ditto "$mount/Asya for Git.app" "$app"
+  hdiutil detach "$mount"
+  codesign --verify --deep --strict --verbose=2 "$app"
+}
+
+[[ ! -e $data && ! -e $app ]] || fail "Asya for Git is here already"
+(cd "$packages" && shasum -a 256 --check SHA256SUMS)
+
+say "installs"
+put
+plist() { plutil -extract "$1" raw -o - "$contents/Info.plist"; }
+[[ $(plist CFBundleIdentifier) == io.github.dogusp.asya-for-git && $(plist CFBundleVersion) == "$VERSION" ]] || fail "Info.plist"
+[[ $(plist CFBundleURLTypes.0.CFBundleURLSchemes.0) == asya-for-git ]] || fail "our addresses"
+[[ $(cat "$contents/Resources/package.txt") == macos ]] || fail "it does not know which package it is"
+# What a user is told of it. Without a paid certificate the right answer is "rejected".
+spctl --assess --type execute --verbose "$app" 2>&1 | tee "$kept/gatekeeper.txt" || true
+# Each program is in the hardened runtime, as Apple asks.
+for program in MacOS/asya-for-git MacOS/asya-for-git-helper Resources/git/bin/git Resources/git/libexec/git-core/git-lfs; do
+  codesign --display --verbose=2 "$contents/$program" 2>&1 | grep -q 'flags=.*runtime' || fail "$program is not in the hardened runtime"
+done
+
+# Nothing of the machine that built it.
+unset QT QMAKE
+say "the programs answer"
+[[ $("$contents/MacOS/asya-for-git" --version) == "Asya for Git $VERSION" ]] || fail "--version of the app"
+[[ $("$contents/MacOS/asya-for-git-helper" --version) == "Asya for Git helper $VERSION" ]] || fail "--version of the helper"
+
+say "its Git works as the app starts it, with Git LFS, over https and with a hook"
+own=$contents/Resources/git
+trial=$kept/trial
+git() {
+  GIT_EXEC_PATH=$own/libexec/git-core GIT_TEMPLATE_DIR=$own/share/git-core/templates GIT_CONFIG_SYSTEM=$own/etc/gitconfig GIT_CONFIG_GLOBAL=/dev/null \
+    "$own/bin/git" "$@"
+}
+git --version
+git lfs version
+git config --system --get filter.lfs.process
+git init -q "$trial"
+(
+  cd "$trial"
+  printf '#!/bin/sh\necho ran > hook.txt\n' > .git/hooks/pre-commit
+  chmod +x .git/hooks/pre-commit
+  echo one > one.txt
+  git add one.txt
+  git -c user.name=Test -c user.email=test@example.org commit -q -m one
+  [[ $(cat hook.txt) == ran ]]
+) || fail "its Git does not work"
+git ls-remote --exit-code https://github.com/git/git.git refs/heads/master
+# The helper for the keychain says nothing when nothing is stored, and never fails.
+printf 'protocol=https\nhost=nothing.invalid\n\n' | git credential-osxkeychain get
+
+say "starts and closes"
+"$here/../tests/start-installed.sh" "$contents/MacOS/asya-for-git" "$kept"
+
+say "is started for one of our addresses"
+open 'asya-for-git://test'
+for ((count = 0; count < 60; count++)); do
+  if pgrep -x asya-for-git > /dev/null; then break; fi
+  sleep 1
+done
+pgrep -x asya-for-git > /dev/null || fail "macOS does not know whose addresses they are"
+sleep 5
+pkill -x asya-for-git
+for ((count = 0; count < 30; count++)); do
+  if ! pgrep -x asya-for-git > /dev/null; then break; fi
+  sleep 1
+done
+if pgrep -x asya-for-git > /dev/null; then fail "it does not close"; fi
+
+say "is replaced and removed: settings and repositories stay"
+mkdir -p "$data"
+echo mine > "$data/mine.txt"
+put
+"$here/../tests/start-installed.sh" "$contents/MacOS/asya-for-git" "$kept"
+rm -rf "$app"
+[[ $(cat "$data/mine.txt") == mine && -e $trial/.git/HEAD ]] || fail "it took something of the user's along"
+echo "done"

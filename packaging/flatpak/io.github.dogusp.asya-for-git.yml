@@ -1,0 +1,71 @@
+# The Flatpak. packaging/build-flatpak.sh builds it, from a folder of its own with the source in `source` and the list of the crates in `crates.json`.
+#
+# Git runs at the host, not in here. What a repository asks for is at the host: hooks with the tools they call, the keys and programs that sign,
+# credential helpers, Git LFS, the configuration of SSH and its agent, and whole paths in the user's settings. A Git of our own in the sandbox
+# would read the same settings and fail at them. It is started like the user's editors, by `flatpak-spawn --host`.
+#
+# So the sandbox is no wall between this app and the user's files and programs, and nobody is told that it is. It brings the app to every distribution.
+app-id: io.github.dogusp.asya-for-git
+
+# Only for Qt: nothing of KDE's look is loaded. Its version is that of pins/qt-*.txt, as the window uses a part of Qt that belongs to one minor
+# version; the runtime stays on it, so an update of the runtime can't break the app.
+runtime: org.kde.Platform
+runtime-version: '6.12'
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: asya-for-git
+
+finish-args:
+  # Wayland first, X11 only where there is no Wayland.
+  - --socket=wayland
+  - --socket=fallback-x11
+  # Memory shared with the X server; without it Qt draws slowly there.
+  - --share=ipc
+  # Qt Quick draws with the GPU.
+  - --device=dri
+  # The services' own interfaces, and the browser that comes back to 127.0.0.1 after a sign-in. Git has the host's network anyway.
+  - --share=network
+  # Repositories are wherever the user has them, and the app watches and reads their files itself. The same paths in here and at the host, as Git gives
+  # and takes whole paths.
+  - --filesystem=host
+  # `host` leaves it out. Messages and lists go to Git in files there, and some people have repositories there.
+  - --filesystem=/tmp
+  # `flatpak-spawn --host`: Git, editors and terminals. This is the permission that makes the sandbox none.
+  - --talk-name=org.freedesktop.Flatpak
+  # Sign-ins are behind the secret portal. Where a desktop has none, its keyring is asked directly (crates/system/src/secrets/linux.rs).
+  - --talk-name=org.freedesktop.secrets
+  # The runtime gives every app KDE's settings; this one takes nothing from a desktop.
+  - --nofilesystem=xdg-config/kdeglobals
+
+modules:
+  - name: asya-for-git
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        # The crates are from crates.json alone; the build has no network.
+        CARGO_HOME: /run/build/asya-for-git/cargo
+        CARGO_NET_OFFLINE: 'true'
+        QMAKE: /usr/bin/qmake
+        # The path of the build is the same everywhere, and it is not in the programs.
+        RUSTFLAGS: --remap-path-prefix=/run/build/asya-for-git=.
+    build-commands:
+      # Each by itself: what one of them needs is not switched on in the other.
+      - cargo build --release --locked --package asya-for-git
+      - cargo build --release --locked --package asya-for-git-helper
+      - install -Dm755 -t ${FLATPAK_DEST}/bin target/release/asya-for-git target/release/asya-for-git-helper
+      # Git starts the helper, so it runs at the host, whose glibc can be older than the one in here.
+      - bash packaging/flatpak/check-helper.sh ${FLATPAK_DEST}/bin/asya-for-git-helper
+      - install -Dm644 -t ${FLATPAK_DEST}/share/applications packaging/share/${FLATPAK_ID}.desktop
+      - install -Dm644 -t ${FLATPAK_DEST}/share/metainfo packaging/share/${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 -t ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps packaging/share/${FLATPAK_ID}.svg
+      - mkdir -p ${FLATPAK_DEST}/share/asya-for-git
+      - echo flatpak > ${FLATPAK_DEST}/share/asya-for-git/package
+      # Qt's are in the runtime.
+      - python3 -I packaging/licences.py ours ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}
+      - python3 -I packaging/licences.py crates ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID} x86_64-unknown-linux-gnu
+    sources:
+      - type: dir
+        path: source
+      - crates.json

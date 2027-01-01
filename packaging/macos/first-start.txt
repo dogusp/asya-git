@@ -1,0 +1,12 @@
+Opening Asya for Git for the first time
+=======================================
+
+1. Drag Asya for Git onto Applications.
+2. Open it from Applications. macOS says that Apple could not check it, because this version has no paid certificate
+   from Apple. Choose "Done", not "Move to Trash".
+3. Open System Settings, Privacy & Security, scroll down to "Asya for Git was blocked", and choose "Open Anyway".
+
+macOS asks this once for each version you download. Before you allow it, you can compare the checksum of the file
+with SHA256SUMS on the page of the release:
+
+    shasum -a 256 ~/Downloads/asya-for-git-*.dmg

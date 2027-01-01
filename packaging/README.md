@@ -2,22 +2,27 @@
 
 `pins/` names every download with its checksum, `fetch.sh` fetches and checks them. Nothing here publishes anything.
 
-| Package | Made by | State |
+| Package | Made by | Tested by |
 | --- | --- | --- |
-| `.deb`, `.rpm`, AppImage | `build-linux.sh <folder>`, tested by `test-linux.sh <folder>/packages` | written |
-| Flatpak, Windows `.exe`, macOS `.dmg` | | not written; `git.sh`, `qt.sh` and the pins for them are |
+| `.deb`, `.rpm`, AppImage | `build-linux.sh <folder>` | `test-linux.sh <folder>/packages` |
+| Flatpak | `build-flatpak.sh <folder>` | `test-flatpak.sh <folder>/packages` |
+| Windows `.exe` | `windows/build.sh <folder>` | `windows/test.sh <folder> <logs>` |
+| macOS `.dmg` | `macos/build.sh lay-out <folder>`, then `macos/build.sh pack <folder>/app.tar <other folder>` | `macos/test.sh <other folder> <logs>` |
 
-What all packages for Linux have is in `share/`. Tests that need no build: `python3 -I -m unittest discover -s packaging/tests`.
+The tests of the last three use the folders of whoever runs them, so they only run on a machine that is thrown away. All of it runs on GitHub with the
+workflow `packages.yml`, by hand. What all packages for Linux have is in `share/`. Tests that need no build:
+`python3 -I -m unittest discover -s packaging/tests`.
 
 ## The icon
 
-It is not here yet, and `build-linux.sh` stops without it: `share/io.github.dogusp.asya-for-git.svg`, square, drawn for 128 × 128, with only plain SVG
+It is not here yet, and every build stops without its own. The drawing is `share/io.github.dogusp.asya-for-git.svg`, square, drawn for 128 × 128, with only plain SVG
 (no text, no linked pictures). It has to be readable at 16 pixels.
 
 | Package | File | Sizes |
 | --- | --- | --- |
 | Linux | `share/io.github.dogusp.asya-for-git.svg` | any |
 | Windows | `windows/asya-for-git.ico` | 16, 20, 24, 32, 40, 48, 64, 256 |
+| Windows, in notifications | `windows/asya-for-git.png` | 256 |
 | macOS | `macos/asya-for-git.icns` | 16, 32, 128, 256, 512, each also at twice the size |
 
 ## Linux
@@ -26,7 +31,66 @@ One folder with the programs, Qt and the few libraries that not every computer h
 uses private parts of Qt, which tie a build to one minor version, so no package uses the distribution's Qt. Git is always the one of the computer, 2.39
 or newer. The program finds its libraries by a path inside of itself and no variable is set, so Git, hooks and editors never see one of ours.
 
-`<program>/../share/asya-for-git/package` has one word, `deb`, `rpm` or `appimage`: which package it is, for the notice of a new version.
+Which package it is, for the notice of a new version, says one word in a file:
+
+| System | File | Words |
+| --- | --- | --- |
+| Linux | `<program>/../share/asya-for-git/package` | `deb`, `rpm`, `appimage`, `flatpak` |
+| Windows | `package.txt` beside the program | `windows` |
+| macOS | `Contents/Resources/package.txt` | `macos` |
+
+## Flatpak
+
+Git, editors and terminals run at the host; the manifest says why, and each permission has its reason there. `flatpak/permissions.txt` is what the test
+expects of the finished package: a permission more or less fails it. The list of the crates is made from `Cargo.lock` at each build. What the app does for it:
+
+- **Git** is started as `/usr/bin/flatpak-spawn --host --watch-bus --env-fd=<n> --directory=<folder> git ...`. The environment goes through the descriptor, each
+  variable as `NAME=value` with a zero byte at its end, and not by `--env=`, which every user of the computer could read in the list of processes. At the host only
+  these variables and those of the user's session are set.
+- **Variables that Git must not see** are taken out with `--unset-env=<name>`: the session at the host can have some, and an empty value is not the same as none.
+- **To stop Git,** SIGINT: `flatpak-spawn` hands it to the whole group at the host, hooks included, and SIGTERM to Git alone. SIGKILL ends only `flatpak-spawn`; with
+  `--watch-bus` the group at the host gets SIGINT then, and nobody waits for its end.
+- **The helper** is named to Git by its path at the host: `app-path` in `/.flatpak-info`, then `/bin/asya-for-git-helper`. That path changes with each update, so
+  it is read at every start. Its socket is in `$XDG_RUNTIME_DIR/app/<id>`, which is the same place on both sides.
+- **Files for Git** (messages, lists, an index of our own) have to be where both sides see the same: in the repository, in `/tmp`, in `$XDG_RUNTIME_DIR/app/<id>` or in
+  the app's own folder in `~/.var/app`.
+- **Looking for Git** in `PATH` says nothing in here: `git --version` at the host does.
+
+## Windows
+
+`windows/build.sh` makes the program's resource (icon, version, `program.manifest`) and names it to `app/build.rs` in `ASYA_FOR_GIT_WINDOWS_RESOURCE`. The installer
+is for one user, without an administrator, into `%LOCALAPPDATA%\Programs\asya-for-git`. An update removes what only the old version had, and refuses a folder with
+other files. Removing it asks whether settings and sign-ins go too (`/REMOVEDATA` without a window); repositories are never touched. Nothing is signed.
+
+## macOS
+
+One app for both kinds of Mac. `lay-out` builds, `pack` signs, so a certificate is never where code of others is built. Everything is in the hardened runtime. With
+`IDENTITY` and `NOTARY_KEY` Apple checks it; without them it is signed "ad hoc" and needs one exception (`without-certificate.entitlements`), and the image has a text
+that says how to open it. An app from the Mac's Finder has a short `PATH`: the app has to take that of the user's shell for hooks, signing and Git LFS filters.
+
+## Releasing
+
+Only on the owner's word. What the owner makes once, on GitHub: the variable `RELEASES_ENABLED` = `true`, and the environment `release`, only for tags `v*`, with the
+owner as its reviewer. In that environment, and only there, these secrets, all optional:
+
+| Secret | What |
+| --- | --- |
+| `MACOS_CERTIFICATE` | the "Developer ID Application" certificate with its key, a `.p12` in base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | the password of that file |
+| `MACOS_IDENTITY` | its name, as `security find-identity` shows it |
+| `NOTARY_KEY`, `NOTARY_KEY_ID`, `NOTARY_ISSUER` | a key of App Store Connect: the text of the `.p8`, its id, its issuer |
+
+Then for each release:
+
+1. `newer.py` says nothing of security, and CI is green.
+2. `Cargo.toml`, `Cargo.lock`, a section `## [X.Y.Z] - <day>` in `CHANGELOG.md` and the newest entry of the AppStream data name the version:
+   `release.py check vX.Y.Z`.
+3. The owner makes the tag `vX.Y.Z` and starts `release.yml` on it. It builds and tests everything and leaves a draft with the packages, the source of what they
+   carry and `SHA256SUMS`.
+4. The files of the draft are installed and tried on Linux, Windows and a Mac. Then the owner publishes it.
+
+The app's own look for a new version can rely on `https://api.github.com/repos/dogusp/asya-git/releases/latest`, which never shows a draft, on tags of the form
+`vX.Y.Z`, and on the names of the files in `release.py`.
 
 ## The Git we ship
 
@@ -43,3 +107,6 @@ On Windows and macOS only (`git.sh`). Both are of the same version, and `pins/gi
 
 A new version: change `git-windows.txt`, `git-macos.txt` and `git-sources.txt` together, copy MinGit's `etc/package-versions.txt` to
 `pins/mingit-parts.txt`, and look for parts under the GPL whose version changed. A security release of Git is followed by one of ours.
+
+`newer.py` says when one of Git for Windows, dugite-native, Git LFS or Qt is out. It ends with 3 when a security hole is known that ours may have, and the release
+workflow stops at that. Nobody starts it by itself between releases.

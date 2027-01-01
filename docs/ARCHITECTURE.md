@@ -263,15 +263,18 @@ Each stands behind a trait in `crates/system` with one file for each system.
 | Opening | portals; desktop files | registry, `App Paths` | bundle ids |
 | One program | D-Bus name; without a session bus a locked file and a socket | locked file and a pipe with a key | locked file and a socket |
 | Folder for repositories | `~/Git` | `Git` in the user's folder | `~/Git`: not Documents, whose cloud copies can damage a `.git` |
-| Flatpak | editors and terminals are at the host, started through `flatpak-spawn --host`; that needs `--talk-name=org.freedesktop.Flatpak`. Where `git` runs is decided with the packages | | |
+| Flatpak | editors and terminals are at the host, started through `flatpak-spawn --host`; that needs `--talk-name=org.freedesktop.Flatpak`. `git` runs there too | | |
 | Started programs | editors and own commands start in the user's home, never in the repository, whose files Windows would find before those of `PATH`; only terminals start in it. The app itself goes to the user's home once it has read its arguments | | |
 
-**Packages** (2026-12-31; Linux written, the others decided and not written yet):
+**Packages** (all written by 2027-01-01, none built yet; `packaging/README.md` has the details):
 
 - **Linux:** one folder is built once on Rocky 9 (glibc 2.34) with Qt's own 6.12.1 and wrapped as `.deb`, `.rpm` and AppImage. The app uses private headers of Qt, which tie it to
   one minor version: a package on the system's Qt would hold up the distribution's updates. The path to our libraries stands in the program and in no variable, so `git`, hooks
   and editors never see them. Git is the computer's own, 2.39 or newer.
 - **Windows and macOS** bring Git along: MinGit with Git LFS, and dugite-native. Their security releases have to be followed by hand.
+- **Windows** installs for one user without an administrator; uninstalling asks about settings and sign-ins and never touches repositories. **macOS** is built in one job and
+  signed in another, so a certificate is never where other people's code is built; without one the image says plainly that it is unsigned.
+- **A release** is started by hand for a tag that exists and ends as a draft. It wants a passed CI run of that commit and stops if what we ship has a known security hole.
 - **Flatpak:** `git` and the helper run at the host through `flatpak-spawn --host`, since only there the user's hooks, signing, SSH agent and settings work. So the sandbox is no
   real barrier for this app, and its page says so.
 - Every download is pinned with its SHA-256 in `packaging/pins/`. What the GPL asks for, the sources of what we ship, stands on the release page.

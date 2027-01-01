@@ -1,7 +1,11 @@
 """What the workflows and the packages must not lose: python3 -I -m unittest discover -s packaging/tests"""
 
+import hashlib
 import importlib.util
+import json
+import plistlib
 import re
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -22,6 +26,9 @@ def load(place):
 
 licences = load("licences.py")
 lay_out = load("linux/lay_out.py")
+crates = load("flatpak/crates.py")
+newer = load("newer.py")
+release = load("release.py")
 
 
 def pins(name):
@@ -50,6 +57,24 @@ class Workflows(unittest.TestCase):
             jobs = text.split("\njobs:\n")[1]
             self.assertEqual(len(re.findall(r"^    runs-on:", jobs, re.MULTILINE)), len(re.findall(r"^    timeout-minutes:", jobs, re.MULTILINE)), name)
             self.assertIn("\npermissions:\n  contents: read\n", text, name)
+
+
+    def test_a_release_is_only_a_draft_and_only_by_hand(self):
+        text = dict(self.files())["release.yml"]
+        self.assertRegex(text, r"\non:\n  workflow_dispatch:\n    inputs:")
+        self.assertEqual(text.count("gh release create"), 1)
+        self.assertRegex(text, r"gh release create [^\n]*--draft --verify-tag")
+        for name, other in self.files():
+            self.assertNotRegex(other, r"gh release (edit|upload)|git push|git tag|--draft=false", name)
+            self.assertEqual(len(re.findall(r": write\b", other)), 1 if name == "release.yml" else 0, name)
+
+    def test_only_the_signing_has_secrets(self):
+        for name, text in self.files():
+            for job in re.split(r"^(?=  [\w-]+:$)", text.split("\njobs:\n")[1], flags=re.MULTILINE):
+                if "secrets." in job:
+                    self.assertEqual(name, "release.yml")
+                    self.assertTrue(job.startswith("  macos-sign:"), job[:30])
+                    self.assertNotIn("cargo", job)
 
 
 class Pins(unittest.TestCase):
@@ -103,6 +128,123 @@ class Shared(unittest.TestCase):
         single = (ROOT / "crates" / "system" / "src" / "single.rs").read_text(encoding="utf-8")
         self.assertIn('SCHEME: &str = "asya-for-git"', single)
         self.assertIn("\nMimeType=x-scheme-handler/asya-for-git;\n", desktop)
+
+
+    def test_each_system_knows_our_addresses(self):
+        plist = plistlib.loads((PACKAGING / "macos" / "Info.plist").read_bytes())
+        self.assertEqual(plist["CFBundleIdentifier"], APP_ID)
+        self.assertEqual(plist["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["asya-for-git"])
+        installer = (PACKAGING / "windows" / "asya-for-git.iss").read_text(encoding="utf-8")
+        self.assertIn(f'#define Id "{APP_ID}"', installer)
+        self.assertIn('ValueName: "URL Protocol"', installer)
+        self.assertIn("PrivilegesRequired=lowest", installer)
+
+    def test_the_flatpak_has_the_qt_of_the_others_and_nothing_hidden(self):
+        manifest = (PACKAGING / "flatpak" / f"{APP_ID}.yml").read_text(encoding="utf-8")
+        self.assertIn(f"runtime-version: '{'.'.join(re.findall('[0-9]+', pins('qt-sources')[0][2])[:2])}'", manifest)
+        given = set(re.findall(r"^  - --(?:socket|share|device|filesystem|talk-name)=(\S+)$", manifest, re.MULTILINE))
+        written = (PACKAGING / "flatpak" / "permissions.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual({line.removesuffix(" talk").split(" ")[-1] for line in written}, given)
+
+
+class Flatpak(unittest.TestCase):
+    def test_every_crate_comes_with_its_checksum(self):
+        ours = {"name": "asya-for-git", "version": "1.0.0"}
+        one = {"name": "one", "version": "1.2.3+4", "source": crates.CRATES_IO, "checksum": "a" * 64}
+        archive, mark, settings = crates.sources({"package": [ours, one]})
+        self.assertEqual((archive["url"], archive["sha256"]), ("https://static.crates.io/crates/one/one-1.2.3+4.crate", "a" * 64))
+        self.assertEqual(json.loads(mark["contents"])["package"], "a" * 64)
+        self.assertEqual((archive["dest"], settings["dest"]), ("cargo/vendor/one-1.2.3+4", "cargo"))
+        for wrong in (one | {"source": "git+https://example.org/one"}, one | {"name": "../one"}, one | {"checksum": "b"}):
+            with self.assertRaises(crates.LockError):
+                crates.sources({"package": [wrong]})
+
+
+class Newer(unittest.TestCase):
+    def test_versions_are_compared_by_number(self):
+        def made(tag, trial=False):
+            return {"tag_name": tag, "prerelease": trial, "draft": False}
+        releases = [made("v2.9.0.windows.1"), made("v2.56.1.windows.2"), made("v2.98.0-rc1.windows.1", True), made("continuous")]
+        self.assertEqual(newer.newest(releases), "v2.56.1.windows.2")
+
+    def test_our_own_lists_name_what_is_looked_for(self):
+        for _, name, project, _ in newer.SHIPPED:
+            self.assertRegex(newer.tag_of((PACKAGING / "pins" / f"{name}.txt").read_text(encoding="utf-8"), project), r"^v\d")
+
+    def test_a_hole_counts_until_ours_mends_it(self):
+        def hole(day, mended):
+            return {"published_at": f"2026-11-{day}T00:00:00Z", "vulnerabilities": [{"patched_versions": mended}]}
+        since = "2026-11-10T00:00:00Z"
+        ours = "v2.56.1.windows.2"
+        self.assertEqual(newer.holes([hole("09", None), hole("11", "2.55.1, 2.56.1")], ours, since), [])
+        for mended in (None, "", "2.56.10", "2.56.1(3)", "2.57.0"):
+            self.assertEqual(len(newer.holes([hole("11", mended)], ours, since)), 1, mended)
+
+    def test_only_our_series_of_qt_counts(self):
+        page = '<a href="6.12.0/"> <a href="6.12.1/"> <a href="6.12.10/"> <a href="6.12.2/">'
+        self.assertEqual(newer.series(page, "6.12.1"), ["6.12.2", "6.12.10"])
+        with self.assertRaises(ValueError):
+            newer.series("<html>", "6.12.1")
+
+
+class Release(unittest.TestCase):
+    CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2027-02-01\n\n### Added\n\n- New.\n\n## [1.1.0] - 2027-01-01\n\n- Old.\n"
+
+    def test_the_notes_are_those_of_the_version(self):
+        self.assertEqual(release.section(self.CHANGELOG, "1.2.0"), ("2027-02-01", "### Added\n\n- New.\n"))
+        for missing in ("1.3.0", "1.2"):
+            with self.assertRaises(release.ReleaseError):
+                release.section(self.CHANGELOG, missing)
+
+    def test_every_file_has_to_name_the_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "packaging" / "share").mkdir(parents=True)
+            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.0"\n', encoding="utf-8")
+            (root / "Cargo.lock").write_text('[[package]]\nname = "asya-for-git"\nversion = "1.2.0"\n', encoding="utf-8")
+            (root / "CHANGELOG.md").write_text(self.CHANGELOG, encoding="utf-8")
+            metainfo = root / "packaging" / "share" / f"{APP_ID}.metainfo.xml"
+            metainfo.write_text('<component><releases><release version="1.2.0" date="2027-02-01"/></releases></component>', encoding="utf-8")
+            release.check("v1.2.0", root)
+            metainfo.write_text('<component><releases><release version="1.2.0" date="2027-02-02"/></releases></component>', encoding="utf-8")
+            for tag in ("v1.2.0", "v1.1.0", "1.2.0", "v1.2.0-rc1"):
+                with self.assertRaises(release.ReleaseError):
+                    release.check(tag, root)
+
+    def test_only_what_was_built_goes_out(self):
+        with tempfile.TemporaryDirectory() as folder:
+            packages, out = Path(folder, "packages"), Path(folder, "out")
+            out.mkdir()
+            for name, files in release.packages_of("1.2.0").items():
+                (packages / name).mkdir(parents=True)
+                for file in files:
+                    (packages / name / file).write_text(file, encoding="utf-8")
+                # As Windows writes it.
+                sums = "".join(f"{hashlib.sha256(file.encode()).hexdigest()} *{file}\r\n" for file in files)
+                (packages / name / "SHA256SUMS").write_bytes(sums.encode())
+            release.take_packages("1.2.0", packages, out)
+            self.assertEqual(len(list(out.iterdir())), 7)
+            (packages / "package-windows" / "more.exe").touch()
+            with self.assertRaises(release.ReleaseError):
+                release.take_packages("1.2.0", packages, out)
+            (packages / "package-windows" / "more.exe").unlink()
+            next((packages / "package-macos").glob("*.dmg")).write_text("another", encoding="utf-8")
+            with self.assertRaises(release.ReleaseError):
+                release.take_packages("1.2.0", packages, out)
+
+    def test_the_sources_that_are_promised_go_along(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sources, out = Path(folder, "sources"), Path(folder, "out")
+            sources.mkdir()
+            out.mkdir()
+            for name in ("qt-sources", "appimage-sources", "git-sources"):
+                for file in release.listed(name):
+                    (sources / file).write_text(file, encoding="utf-8")
+            release.take_sources(sources, out)
+            (archive,) = out.glob("git-sources-*.tar")
+            with tarfile.open(archive) as opened:
+                self.assertEqual(len(opened.getnames()), len(release.listed("git-sources")) + 1)
+            self.assertTrue(list(out.glob("qtbase-everywhere-src-*.tar.xz")) and list(out.glob("appimage-fuse-*")))
 
 
 class Licences(unittest.TestCase):

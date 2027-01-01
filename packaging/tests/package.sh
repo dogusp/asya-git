@@ -71,7 +71,7 @@ missing=$(find "$app" -type f \( -name '*.so*' -o -path '*/bin/*' \) -exec env L
 
 say "the programs answer"
 [[ $(as_user "$program" --version) == "Asya for Git $version" ]] || fail "--version of the app"
-[[ $(as_user "$app/bin/asya-for-git-helper" capability) == "version 0" ]] || fail "the helper"
+[[ $(as_user "$app/bin/asya-for-git-helper" --version) == "Asya for Git helper $version" ]] || fail "--version of the helper"
 
 say "starts and closes"
 as_user sh /src/packaging/tests/start.sh "$program"
