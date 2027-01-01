@@ -28,6 +28,7 @@ use crate::{
     Command, Event, Outcome, Part, RemoteButton,
     app::{Engine, Inner, PROGRESS, Way, fell},
     branches::Branches,
+    doing::Taken,
     list::{Facts, Marks},
     lock,
     possible::{Possible, Seen},

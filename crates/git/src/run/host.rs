@@ -142,7 +142,7 @@ impl Host {
     }
 
     /// Looks for git in the `PATH` of the user's session, and what else of that session matters.
-    pub(crate) async fn look(&self) -> Result<Look, LaunchError> {
+    pub(super) async fn look(&self) -> Result<Look, LaunchError> {
         let said = process::launch(Launch {
             program: "/bin/sh".into(),
             arguments: vec!["-c".into(), LOOK.into()],
@@ -196,7 +196,7 @@ impl Host {
             cancel: CancellationToken::new(),
             host: Some(self.clone()),
         });
-        let said = said.await.map_err(|LaunchError::Start(error)| LaunchError::Talk(error) | error)?;
+        let said = said.await.map_err(|(LaunchError::Start(error) | LaunchError::Talk(error))| error)?;
         if said.code == Some(0) && said.end == End::Own {
             Ok(said.stdout)
         } else {

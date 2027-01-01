@@ -34,7 +34,7 @@ pub(crate) fn of_branch(all: Vec<Stash>, branch: Option<&BranchName>) -> Option<
 
 /// "3 files, put aside 2 hours ago".
 pub(crate) fn words(stash: &Stash, now: SystemTime) -> String {
-    format!("{}, put aside {}", files(stash.files.len()), ago(now.duration_since(stash.time).unwrap_or_default()))
+    format!("{}, put aside {}", files(stash.files.len()), ago(now.duration_since(stash.made).unwrap_or_default()))
 }
 
 /// Why it can't come back now. Empty if it can.

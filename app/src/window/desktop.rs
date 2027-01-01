@@ -2,10 +2,7 @@
 //! settings answer for them too, KDE Plasma among them; one that does not answer has the usual.
 
 use futures_util::StreamExt as _;
-use zbus::{
-    Connection, Proxy,
-    zvariant::{OwnedValue, Value},
-};
+use zbus::{Connection, OwnedVariant, Proxy, Variant};
 
 use super::buttons::{self, DoubleClick, Layout};
 
@@ -34,7 +31,7 @@ async fn follow_portal() -> zbus::Result<()> {
     }
     while let Some(change) = changes.next().await {
         let body = change.body();
-        if let Ok((space, name, value)) = body.deserialize::<(String, String, OwnedValue)>()
+        if let Ok((space, name, value)) = body.deserialize::<(String, String, OwnedVariant)>()
             && space == SETTINGS
         {
             take(&name, &value);
@@ -43,7 +40,7 @@ async fn follow_portal() -> zbus::Result<()> {
     Ok(())
 }
 
-async fn read(portal: &Proxy<'_>, name: &str) -> zbus::Result<OwnedValue> {
+async fn read(portal: &Proxy<'_>, name: &str) -> zbus::Result<OwnedVariant> {
     match portal.call("ReadOne", &(SETTINGS, name)).await {
         // Portals before 2023 have only this one, which packs the value twice.
         Err(zbus::Error::MethodError(..)) => portal.call("Read", &(SETTINGS, name)).await,
@@ -51,15 +48,15 @@ async fn read(portal: &Proxy<'_>, name: &str) -> zbus::Result<OwnedValue> {
     }
 }
 
-fn text<'a>(value: &'a Value<'a>) -> Option<&'a str> {
+fn text<'a>(value: &'a Variant<'a>) -> Option<&'a str> {
     match value {
-        Value::Str(text) => Some(text.as_str()),
-        Value::Value(inner) => text(inner),
+        Variant::Str(text) => Some(text.as_str()),
+        Variant::Variant(inner) => text(inner),
         _ => None,
     }
 }
 
-fn take(name: &str, value: &Value<'_>) {
+fn take(name: &str, value: &Variant<'_>) {
     let Some(text) = text(value) else { return };
     buttons::change(|buttons| match name {
         LAYOUT => buttons.layout = Layout::from_gnome(text).unwrap_or_default(),
@@ -74,10 +71,10 @@ mod tests {
 
     #[test]
     fn a_value_is_read_however_often_it_is_packed() {
-        let once = Value::from(":close");
+        let once = Variant::from(":close");
         assert_eq!(text(&once), Some(":close"));
-        let twice = Value::Value(Box::new(Value::Value(Box::new(Value::from(":close")))));
+        let twice = Variant::Variant(Box::new(Variant::Variant(Box::new(Variant::from(":close")))));
         assert_eq!(text(&twice), Some(":close"));
-        assert_eq!(text(&Value::from(7_u32)), None);
+        assert_eq!(text(&Variant::from(7_u32)), None);
     }
 }

@@ -81,7 +81,8 @@ impl Course<'_> {
         if !self.repository.layout().partial {
             return Ok(());
         }
-        self.bring_trees(steps.iter().flat_map(|(before, after)| [before, after]).flatten().chain([ours])).await?;
+        let commits: Vec<_> = steps.iter().flat_map(|(before, after)| [before, after]).flatten().chain([ours]).collect();
+        self.bring_trees(commits.into_iter()).await?;
         let left_out = self.left_out().await?;
         let mut wanted = HashSet::new();
         for (before, after) in steps {

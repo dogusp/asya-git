@@ -5,10 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::GitHub;
-use crate::{
-    api::{Ask, Partly},
-    reading::branch_text,
-};
+use crate::{api::Partly, reading::branch_text};
 
 const PROTECTION: &str = "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) {
     ref(qualifiedName: $ref) { refUpdateRule { requiredApprovingReviewCount requiresSignatures allowsForcePushes requiresLinearHistory

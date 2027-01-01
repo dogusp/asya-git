@@ -4,7 +4,7 @@
 use core::pin::Pin;
 
 use asya_for_git_core::{Action, Ahead, Compared, Event, FileChange, MergePreview, Part, Repo, Wanted};
-use asya_for_git_model::{BranchName, Failure, RepoPath, Revision};
+use asya_for_git_model::{Failure, RepoPath, Revision};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QVariant};
 

@@ -157,8 +157,8 @@ fn tag(typed: &str, taken: &[String]) -> Result<TagName, &'static str> {
 /// The folder a worktree can go to: one that is not there yet, or has nothing in it.
 fn free_folder(typed: &str) -> Result<PathBuf, String> {
     let folder = adding::folder(typed)?;
-    match folder.read_dir() {
-        Ok(mut entries) if entries.next().is_some() => Err("This folder has something in it. Choose another one.".into()),
+    match folder.read_dir().map(|mut entries| entries.next().is_some()) {
+        Ok(true) => Err("This folder has something in it. Choose another one.".into()),
         Err(_) if folder.symlink_metadata().is_ok() => Err("This is no folder that can be used. Choose another one.".into()),
         _ => Ok(folder),
     }

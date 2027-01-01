@@ -121,7 +121,7 @@ impl Course<'_> {
 /// Git asks for a message once for each group of joined commits and for each new message, and there is only one to give.
 fn one_message(steps: &[Step], given: bool) -> bool {
     let mut questions = 0;
-    let mut before = None;
+    let mut before: Option<&Step> = None;
     for step in steps {
         questions += match (step, before) {
             (Step::Squash(_), None | Some(Step::Reword(_))) => return false,

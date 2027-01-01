@@ -53,10 +53,7 @@ mod linux {
     };
 
     use futures_util::StreamExt as _;
-    use zbus::{
-        Connection, Proxy,
-        zvariant::{OwnedObjectPath, OwnedValue, Value},
-    };
+    use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
     use super::{Answer, Open};
 
@@ -79,17 +76,17 @@ mod linux {
 
         let mut folder = start.as_os_str().as_bytes().to_vec();
         folder.push(0);
-        let options: HashMap<&str, Value<'_>> = HashMap::from([
-            ("handle_token", Value::from(token.as_str())),
-            ("directory", Value::from(true)),
-            ("modal", Value::from(true)),
-            ("current_folder", Value::from(folder)),
+        let options: HashMap<&str, Variant<'_>> = HashMap::from([
+            ("handle_token", Variant::from(token.as_str())),
+            ("directory", Variant::from(true)),
+            ("modal", Variant::from(true)),
+            ("current_folder", Variant::from(folder)),
         ]);
         let portal = Proxy::new(&bus, PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser").await?;
         let _: OwnedObjectPath = portal.call("OpenFile", &("", title, options)).await?;
         let Some(answer) = answers.next().await else { return Ok(None) };
         let body = answer.body();
-        let (code, results): (u32, HashMap<String, OwnedValue>) = body.deserialize()?;
+        let (code, results): (u32, HashMap<String, OwnedVariant>) = body.deserialize()?;
         let chosen = results.get("uris").filter(|_| code == 0);
         let chosen = chosen.and_then(|uris| Vec::<String>::try_from(uris.try_clone().ok()?).ok()).unwrap_or_default();
         Ok(chosen.first().and_then(|uri| path_of(uri)))

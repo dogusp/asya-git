@@ -58,7 +58,7 @@ T.ToolTip {
         return false
     }
 
-    readonly property Shortcut escape: Shortcut {
+    readonly property Shortcut escapeKey: Shortcut {
         sequence: "Esc"
         enabled: control.visible && !control.isInPopup()
         onActivated: control.dismissed = true

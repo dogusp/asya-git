@@ -3,7 +3,7 @@
 use std::fmt;
 
 use asya_for_git_model::ServiceKind;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::{AuthError, Server};
 

@@ -3,7 +3,7 @@
 use core::pin::Pin;
 use std::time::Duration;
 
-use asya_for_git_core::{Client, Kept, Server, SigningIn, Stop};
+use asya_for_git_core::{Client, Kept, Server, Stop};
 use asya_for_git_model::{Account, AccountId, Failure, ServiceKind};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -244,7 +244,8 @@ impl qobject::SignIn {
                 }
             };
             // Dropped before it is waited for, it has ended.
-            if is_wanted(&thread, turn, &sign_in).await {
+            let begins = (sign_in.stopper(), sign_in.address(), sign_in.code());
+            if is_wanted(&thread, turn, begins).await {
                 let answer = sign_in.finish().await;
                 let _ = thread.queue(move |object| object.ended(turn, answer));
             }
@@ -303,9 +304,12 @@ impl qobject::SignIn {
 }
 
 /// Tells the object that the user's turn has come, and hears whether it still wants this one.
-async fn is_wanted(thread: &cxx_qt::CxxQtThread<qobject::SignIn>, turn: u64, sign_in: &SigningIn) -> bool {
+async fn is_wanted(
+    thread: &cxx_qt::CxxQtThread<qobject::SignIn>,
+    turn: u64,
+    (stop, address, code): (Stop, String, Option<(String, String)>),
+) -> bool {
     let (sender, answer) = oneshot::channel();
-    let (stop, address, code) = (sign_in.stopper(), sign_in.address(), sign_in.code());
     let told = thread.queue(move |object| {
         // The one that asks is there until it hears this.
         let _ = sender.send(object.begun(turn, stop, address, code));

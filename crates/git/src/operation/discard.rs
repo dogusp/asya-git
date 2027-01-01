@@ -114,7 +114,7 @@ impl Repository {
     pub async fn look_before_discard(&self, changes: &[Change]) -> Result<SeenChanges, Failure> {
         let mut files = Vec::new();
         for change in changes {
-            files.push((change.clone(), self.look_at(&change.path).await?));
+            files.push((change.clone(), self.look_of_file(&change.path).await?));
         }
         Ok(SeenChanges { files })
     }
@@ -129,7 +129,7 @@ impl Repository {
         Course::begin(self, control).await?.discard(&changes, Gone::ForGood, Some(seen)).await
     }
 
-    async fn look_at(&self, file: &RepoPath) -> Result<String, Failure> {
+    async fn look_of_file(&self, file: &RepoPath) -> Result<String, Failure> {
         let root = self.layout().root.clone().unwrap_or_default();
         let place = bytes::in_folder(&root, file).ok_or_else(|| Failure::new(FailureKind::AccessDenied(root.clone())))?;
         let named = place.clone();
@@ -265,13 +265,13 @@ impl Course<'_> {
     async fn still_as_seen(&self, file: &RepoPath, seen: Option<&SeenChanges>) -> Result<(), Failure> {
         let Some(seen) = seen else { return Ok(()) };
         let before = seen.files.iter().find(|(change, _)| change.path == *file).map(|(_, look)| look);
-        if before == Some(&self.repository.look_at(file).await?) { Ok(()) } else { Err(Failure::new(FailureKind::ChangedMeanwhile)) }
+        if before == Some(&self.repository.look_of_file(file).await?) { Ok(()) } else { Err(Failure::new(FailureKind::ChangedMeanwhile)) }
     }
 
     /// Lets the index and the disk say of these files what the commit says. None of them is on the disk now.
     async fn back_to_commit(&self, changes: &[Change], commit: Option<&asya_for_git_model::ObjectId>) -> Result<(), Failure> {
         let known = |change: &&Change| change.tracking == Tracking::Tracked;
-        let names: Vec<_> = changes.iter().filter(known).flat_map(|change| {
+        let names = changes.iter().filter(known).flat_map(|change| {
             let from = change.from.clone().filter(|_| change.kind == ChangeKind::Renamed);
             std::iter::once(change.path.clone()).chain(from)
         });

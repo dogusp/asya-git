@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::programs::{self, PLACEHOLDER, Start, StartError};
+use crate::programs::{self, Start, StartError};
 
 #[cfg(target_os = "linux")]
 #[path = "terminals/linux.rs"]
@@ -22,7 +22,7 @@ const ENCODED: &str = "%TARGET_ADDRESS%";
 /// How a terminal is told where to begin. It always begins in the folder, too: that is what it is opened for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct How {
-    /// With [`PLACEHOLDER`] or [`ENCODED`] for the folder.
+    /// With [`PLACEHOLDER`](programs::PLACEHOLDER) or [`ENCODED`] for the folder.
     arguments: &'static [&'static str],
     environment: &'static [(&'static str, &'static str)],
     /// Windows: it is no window of its own.
@@ -87,6 +87,7 @@ pub async fn find() -> Vec<Terminal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::programs::PLACEHOLDER;
 
     #[test]
     fn a_folder_is_one_argument_whatever_its_name() {

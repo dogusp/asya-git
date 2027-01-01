@@ -213,8 +213,8 @@ impl Git {
 
 /// The folder is not there, or nothing is in it.
 pub(super) fn free(folder: &Path) -> Result<(), Failure> {
-    match folder.read_dir() {
-        Ok(mut entries) if entries.next().is_none() => Ok(()),
+    match folder.read_dir().map(|mut entries| entries.next().is_none()) {
+        Ok(true) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound && folder.symlink_metadata().is_err() => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Err(of_system(folder, &error)),
         _ => Err(Failure::new(FailureKind::Exists(folder.display().to_string()))),
