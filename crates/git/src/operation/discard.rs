@@ -10,6 +10,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     pin::Pin,
+    time::SystemTime,
 };
 
 use asya_for_git_diff::discard_patch;
@@ -37,9 +38,25 @@ pub enum Gone<'a> {
     ForGood,
 }
 
+/// Files with changes as they stood on the disk when the user was asked whether they may go for good ([`Repository::look_before_discard`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenChanges {
+    files: Vec<(Change, String)>,
+}
+
+impl SeenChanges {
+    /// The files.
+    pub fn files(&self) -> impl Iterator<Item = &RepoPath> {
+        self.files.iter().map(|(change, _)| &change.path)
+    }
+}
+
 /// What was discarded. If it ended before all of it was, this says what stopped it; what is not discarded is still in the status.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Discarded {
+    /// These are discarded, or what was still to do for them stands in `failure`: nothing of their changes is on the disk any more. Whatever was chosen and is neither
+    /// here nor in `blocked` was not touched, so it can be tried again.
+    pub went: Vec<RepoPath>,
     /// Takes back what was staged of them; during a conflict it only keeps that.
     pub undo: Option<u64>,
     /// There is no trash for these. Nothing of them was changed; the user has to be asked before [`Gone::ForGood`].
@@ -60,7 +77,37 @@ impl Repository {
     /// and if a file that nobody chose stands where an old name comes back, `Conflicts` during a merge and the like. Nothing was changed then: what goes wrong later
     /// stands in the answer.
     pub async fn discard(&self, changes: &[Change], gone: Gone<'_>, control: &Control) -> Result<Discarded, Failure> {
-        Course::begin(self, control).await?.discard(changes, gone).await
+        Course::begin(self, control).await?.discard(changes, gone, None).await
+    }
+
+    /// Notes how these files stand on the disk, to be taken before the user is asked whether they may go for good.
+    ///
+    /// # Errors
+    /// `AccessDenied` if one can't be read.
+    pub async fn look_before_discard(&self, changes: &[Change]) -> Result<SeenChanges, Failure> {
+        let mut files = Vec::new();
+        for change in changes {
+            files.push((change.clone(), self.look_at(&change.path).await?));
+        }
+        Ok(SeenChanges { files })
+    }
+
+    /// Like [`discard`](Self::discard) with [`Gone::ForGood`], but only what the user said yes to: what was written since the look stays.
+    ///
+    /// # Errors
+    /// Those of [`discard`](Self::discard), and `ChangedMeanwhile` if one of the files is not as it was seen. If that happens after the first one went, it stands in
+    /// the answer.
+    pub async fn discard_for_good(&self, seen: &SeenChanges, control: &Control) -> Result<Discarded, Failure> {
+        let changes: Vec<_> = seen.files.iter().map(|(change, _)| change.clone()).collect();
+        Course::begin(self, control).await?.discard(&changes, Gone::ForGood, Some(seen)).await
+    }
+
+    async fn look_at(&self, file: &RepoPath) -> Result<String, Failure> {
+        let root = self.layout().root.clone().unwrap_or_default();
+        let place = bytes::in_folder(&root, file).ok_or_else(|| Failure::new(FailureKind::AccessDenied(root.clone())))?;
+        let named = place.clone();
+        let looked = tokio::task::spawn_blocking(move || look(&place)).await;
+        looked.unwrap_or_else(|error| Err(io::Error::other(error))).map_err(|error| of_system(&named, &error))
     }
 
     /// Throws away chosen lines of a file, for each hunk of this diff the places of its lines. The whole file goes to the trash as it was. What is left of it is
@@ -80,7 +127,7 @@ impl Repository {
 }
 
 impl Course<'_> {
-    async fn discard(&self, changes: &[Change], gone: Gone<'_>) -> Result<Discarded, Failure> {
+    async fn discard(&self, changes: &[Change], gone: Gone<'_>, seen: Option<&SeenChanges>) -> Result<Discarded, Failure> {
         let Some(root) = self.repository.layout().root.clone() else { return Ok(Discarded::default()) };
         let status = self.status().await?;
         nothing_waits_but_conflicts(&status)?;
@@ -108,6 +155,9 @@ impl Course<'_> {
             .collect();
         if !taken.is_empty() {
             return Err(Failure::new(FailureKind::WouldOverwrite(taken)));
+        }
+        for change in &now {
+            self.still_as_seen(&change.path, seen).await?;
         }
         self.go_on()?;
 
@@ -141,7 +191,12 @@ impl Course<'_> {
                 went.push(change);
                 continue;
             }
-            match throw(place.clone(), gone).await {
+            // Once more, right before it goes: the files before it took their time.
+            let thrown = match self.still_as_seen(&change.path, seen).await {
+                Ok(()) => throw(place.clone(), gone).await,
+                Err(failure) => Err(failure),
+            };
+            match thrown {
                 Ok(true) => {
                     without_empty_folders(&root, &place);
                     went.push(change);
@@ -164,6 +219,7 @@ impl Course<'_> {
         };
         let (blocked, went): (Vec<_>, Vec<_>) = went.into_iter().partition(blocked);
         outcome.blocked = blocked.into_iter().map(|change| change.path).collect();
+        outcome.went = went.iter().map(|change| change.path.clone()).collect();
         // From here on something went, and that is told whatever else fails.
         let back = self.back_to_commit(&went, status.head.commit()).await;
         outcome.failure = outcome.failure.or(back.err());
@@ -175,6 +231,12 @@ impl Course<'_> {
             }
         }
         Ok(outcome)
+    }
+
+    async fn still_as_seen(&self, file: &RepoPath, seen: Option<&SeenChanges>) -> Result<(), Failure> {
+        let Some(seen) = seen else { return Ok(()) };
+        let before = seen.files.iter().find(|(change, _)| change.path == *file).map(|(_, look)| look);
+        if before == Some(&self.repository.look_at(file).await?) { Ok(()) } else { Err(Failure::new(FailureKind::ChangedMeanwhile)) }
     }
 
     /// Lets the index and the disk say of these files what the commit says. None of them is on the disk now.
@@ -237,7 +299,7 @@ impl Course<'_> {
             }
             return went.map(|_| Discarded { no_trash: vec![file.path.clone()], ..Discarded::default() });
         }
-        let mut outcome = Discarded::default();
+        let mut outcome = Discarded { went: vec![file.path.clone()], ..Discarded::default() };
         if rest.is_none() {
             without_empty_folders(root, &place);
         }
@@ -316,6 +378,46 @@ fn nothing_waits_but_conflicts(status: &asya_for_git_model::Status) -> Result<()
     if status.operation.is_some() { nothing_waits(status) } else { Ok(()) }
 }
 
+/// How something stands on the disk: a file by its content, a link by where it leads, a folder by all that is in it. There the files count by size and time, since a
+/// whole repository can be in one.
+fn look(place: &Path) -> io::Result<String> {
+    let found = match place.symlink_metadata() {
+        Ok(found) => found,
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok("nothing".into()),
+        Err(error) => return Err(error),
+    };
+    if found.is_symlink() {
+        return Ok(format!("link {}", bytes::hex(bytes::of(fs::read_link(place)?.as_os_str()))));
+    }
+    if found.is_file() {
+        let content = bytes::hash_of_file(place)?;
+        let now = place.symlink_metadata()?;
+        // Somebody wrote while it was read, so nobody knows what this content is.
+        let is_steady = now.len() == found.len() && now.modified().ok() == found.modified().ok();
+        return if is_steady { Ok(format!("file {content}")) } else { Err(io::Error::other("the file is being written")) };
+    }
+    if !found.is_dir() {
+        return Ok("something else".into());
+    }
+    let (mut lines, mut waiting) = (Vec::new(), vec![place.to_path_buf()]);
+    while let Some(folder) = waiting.pop() {
+        for entry in folder.read_dir()? {
+            let inside = entry?.path();
+            let found = inside.symlink_metadata()?;
+            let name = bytes::hex(bytes::of(inside.as_os_str()));
+            if found.is_dir() {
+                lines.push(format!("{name} folder"));
+                waiting.push(inside);
+            } else {
+                let written = found.modified().ok().and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+                lines.push(format!("{name} {} {}", found.len(), written.map_or(0, |time| time.as_nanos())));
+            }
+        }
+    }
+    lines.sort();
+    Ok(format!("folder {}", lines.join("\n")))
+}
+
 /// Takes away the folders a file stood in, as git does. One with anything in it stays.
 fn without_empty_folders(root: &Path, file: &Path) {
     for folder in file.ancestors().skip(1).take_while(|folder| *folder != root) {
@@ -381,6 +483,26 @@ fn put(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_sees_every_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let place = folder.path().join("a");
+        let mut looks = vec![look(&place).unwrap()];
+        fs::write(&place, "1").unwrap();
+        looks.push(look(&place).unwrap());
+        assert_eq!(looks[1], look(&place).unwrap());
+        fs::write(&place, "2").unwrap();
+        looks.push(look(&place).unwrap());
+        fs::remove_file(&place).unwrap();
+        fs::create_dir_all(place.join("b")).unwrap();
+        looks.push(look(&place).unwrap());
+        for content in ["1", "12"] {
+            fs::write(place.join("b/c"), content).unwrap();
+            looks.push(look(&place).unwrap());
+        }
+        assert_eq!(looks.iter().collect::<HashSet<_>>().len(), looks.len(), "{looks:?}");
+    }
 
     #[test]
     fn a_file_is_put_only_where_none_is() {

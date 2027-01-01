@@ -229,3 +229,69 @@ async fn commits_in_the_submodules_of_a_worktree_are_told_of() {
     assert!(matches!(repository.remove_worktree(&side.root, found, gone, &Control::default()).await.unwrap(), Removed::Done(_)));
     assert_eq!(repository.worktrees().await.unwrap().len(), 1);
 }
+
+/// Before there is any repository: the first start of the app asks for these.
+#[tokio::test]
+async fn the_users_own_settings_need_no_repository() {
+    let harbour = Harbour::new();
+    let git = harbour.git().await;
+    for (name, value) in [("user.name", "Mara of the lamp"), ("user.email", "mara@lamp.example"), ("init.defaultBranch", "trunk")] {
+        let key = ConfigKey::new(name).unwrap();
+        git.set_global_setting(&key, Some(value)).await.unwrap();
+        assert_eq!(git.global_setting(&key).await.unwrap().as_deref(), Some(value));
+        git.set_global_setting(&key, None).await.unwrap();
+        assert_eq!(git.global_setting(&key).await.unwrap(), None);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_of_a_template_come_into_a_clone_and_see_no_sign_in() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let harbour = Harbour::new();
+    let server = harbour.init("server", &[]);
+    server.write("a", "1\n");
+    let tip = server.commit("One");
+    harbour.init("nothing", &[]);
+    fs::create_dir_all(harbour.path("template/hooks")).unwrap();
+    for name in ["post-checkout", "reference-transaction"] {
+        let hook = harbour.path("template/hooks").join(name);
+        let heard = harbour.path("heard");
+        fs::write(&hook, format!("#!/bin/sh\n{{ echo \"hook ${{0##*/}} $*\"; env; }} >>'{}'\n", heard.display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let git = harbour.git().await;
+    let template = harbour.path("template");
+    git.set_global_setting(&ConfigKey::new("init.templateDir").unwrap(), template.to_str()).await.unwrap();
+    let asking = asya_for_git_git::Asking {
+        helper: "/nowhere/helper".into(),
+        address: "address-of-the-app".into(),
+        key: "one-time".into(),
+        settings: Vec::new(),
+    };
+    let control = Control { asking: Some(asking), ..Control::default() };
+    let request = |from: &str, to: &str| CloneRequest {
+        address: RemoteAddress::parse(harbour.path(from).to_str().unwrap()).unwrap(),
+        folder: harbour.path(to),
+        branch: None,
+        submodules: true,
+    };
+    git.clone_repository(&request("server", "clone"), &control).await.unwrap();
+    let clone = harbour.boat("clone");
+    assert!(clone.root.join(".git/hooks/post-checkout").exists());
+    assert_eq!((read(&clone, "a").as_str(), clone.id("HEAD"), clone.git(&["status", "--porcelain"])), ("1\n", tip.clone(), String::new()));
+    let heard = fs::read_to_string(harbour.path("heard")).unwrap();
+    let hooks: Vec<_> = heard.lines().filter(|line| line.starts_with("hook ")).collect();
+    assert_eq!(hooks, [format!("hook post-checkout {} {tip} 1", "0".repeat(40))]);
+    assert!(!heard.contains("one-time") && !heard.contains("address-of-the-app"), "{heard}");
+    // The folder without hooks was only for the clone.
+    assert!(!fs::read_to_string(clone.root.join(".git/config")).unwrap().contains("hooksPath"));
+
+    // Nothing is checked out of an empty one.
+    git.clone_repository(&request("nothing", "empty"), &control).await.unwrap();
+    assert!(harbour.path("empty/.git").exists());
+    // A hook that fails leaves nothing behind, as before.
+    fs::write(harbour.path("template/hooks/post-checkout"), "#!/bin/sh\nexit 1\n").unwrap();
+    assert_eq!(kind(git.clone_repository(&request("server", "third"), &control).await), FailureKind::Hook("post-checkout".into()));
+    assert!(!harbour.path("third").exists());
+}

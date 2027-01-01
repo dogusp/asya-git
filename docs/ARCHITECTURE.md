@@ -140,6 +140,7 @@ repository would start is looked for where `git` runs: its hooks are listed and 
 
 **A fetch starts no hooks**, neither those of the repository nor those of its submodules: it has the way to the sign-in in its environment, and `reference-transaction` would see
 it there. This holds for the fetch of a pull and for the contents of a partial clone too. The merge or rebase after it runs hooks as always, without that way, and a push keeps `pre-push`.
+A clone starts none either, its checkout included, since LFS and submodules fetch there; `post-checkout` of the user's own template runs afterwards, without that way.
 
 ## 6. Strangers' repositories
 

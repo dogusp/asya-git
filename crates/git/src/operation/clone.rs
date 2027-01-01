@@ -8,10 +8,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use asya_for_git_model::{BranchName, ChangeKind, CommitText, Failure, FailureKind, RemoteAddress, RepoPath, Transport};
+use asya_for_git_model::{BranchName, ChangeKind, CommitText, Failure, FailureKind, ObjectId, RemoteAddress, RepoPath, Transport};
 
 use super::{CommitRequest, Control, Part, Picked};
-use crate::{ConfigKey, Found, Git, Wanted, bytes, failure::of_system, run::Folder};
+use crate::{
+    ConfigKey, Found, Git, Wanted, bytes,
+    failure::of_system,
+    run::{Folder, Words},
+};
 
 /// What is cloned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +56,8 @@ impl Git {
     /// Clones a repository and gives its folder.
     ///
     /// # Errors
-    /// `Exists` if the folder has something in it; `SignIn`, `NotFound`, `Offline`, `DiskFull` and the like. Nothing is left behind then.
+    /// `Exists` if the folder has something in it; `SignIn`, `NotFound`, `Offline`, `DiskFull`, `Hook` for a `post-checkout` of the user's
+    /// template and the like. Nothing is left behind then.
     pub async fn clone_repository(&self, request: &CloneRequest, control: &Control) -> Result<PathBuf, Failure> {
         free(&request.folder)?;
         let (Some(parent), Some(name)) = (request.folder.parent(), request.folder.file_name()) else {
@@ -64,14 +69,32 @@ impl Git {
         // It has the right name from the start, as programs that git starts may write it down.
         let growing = beside.path().join(name);
         let local = request.address.transport() == Transport::Local;
-        let command = control.asks(control.over(self.command("clone").at(beside.path(), None))).reaches(local).option("--progress");
+        // A hook of the user's template would see the way to the sign-in, so nothing that has it starts one. They are installed all the same.
+        let nothing = tempfile::Builder::new().prefix("no-hooks-").tempdir_in(beside.path()).map_err(refused)?;
+        let asking = |name: &'static str, folder: &Path| {
+            let command = control.asks(control.over(self.command(name).at(folder, None))).reaches(local);
+            // One in the user's configuration is not kept away by a folder.
+            command.without_hooks(nothing.path()).setting("hook.post-checkout.enabled=false")
+        };
+        let command = asking("clone", beside.path()).options(&["--progress", "--no-checkout"]);
         let command = match &request.branch {
             Some(branch) => command.glued("--branch=", branch),
             None => command,
         };
         // The user named this folder, but not those that its submodules name.
-        let command = if request.submodules && !local { command.option("--recurse-submodules") } else { command };
+        let submodules = request.submodules && !local;
+        let command = if submodules { command.option("--recurse-submodules") } else { command };
         command.end_of_options().value(&request.address).value(&Folder(&growing)).done().await?;
+        let head = self.command("rev-parse").at(&growing, None).options(&["--verify", "--quiet", "HEAD"]).done_with(&[0, 1]).await?;
+        // Without one it is a clone of an empty repository, or the branch of the server's `HEAD` is not there. Git checks nothing out then.
+        if let Some(head) = bytes::id(bytes::one_answer(&head.stdout)) {
+            // A filter such as Git LFS fetches here, so this needs the sign-in too.
+            asking("checkout", &growing).option("--progress").done().await?;
+            if submodules {
+                asking("submodule", &growing).options(&["update", "--init", "--recursive", "--progress"]).done().await?;
+            }
+            self.after_checkout(&growing, &head, submodules, control).await?;
+        }
         if control.cancel.is_cancelled() {
             return Err(Failure::new(FailureKind::Cancelled));
         }
@@ -84,6 +107,26 @@ impl Git {
         }
         fs::rename(&growing, &request.folder).map_err(refused)?;
         Ok(request.folder.clone())
+    }
+
+    /// Runs `post-checkout` as git does at the end of a clone (githooks(5)), without the way to the sign-in. In a submodule git names the same commit twice.
+    async fn after_checkout(&self, folder: &Path, head: &ObjectId, submodules: bool, control: &Control) -> Result<(), Failure> {
+        const IN_SUBMODULE: &str = "git hook run --ignore-missing post-checkout -- \"$sha1\" \"$sha1\" 1";
+        let command = |name: &'static str| control.over(self.command(name).at(folder, None));
+        let nothing = "0".repeat(head.as_str().len());
+        // `git hook` came with 2.36.
+        let own = command("hook").options(&["run", "--ignore-missing", "post-checkout", "--"]);
+        let mut runs = vec![own.value(&Words(&nothing)).value(head).value(&Words("1"))];
+        if submodules {
+            runs.push(command("submodule").options(&["--quiet", "foreach", "--recursive", IN_SUBMODULE]));
+        }
+        for run in runs {
+            run.done().await.map_err(|failure| match failure.kind {
+                FailureKind::Unknown => Failure { kind: FailureKind::Hook("post-checkout".into()), ..failure },
+                _ => failure,
+            })?;
+        }
+        Ok(())
     }
 
     /// Makes a new repository.

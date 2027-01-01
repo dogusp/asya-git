@@ -59,7 +59,7 @@ pub use branch::{Carry, Delete, PullBranch, Switch, Switched};
 pub use clone::{CloneRequest, Created, NewRepository};
 pub use commit::{Commit as CommitRequest, Committed, Part, Picked};
 pub use conflict::{Side, Solved};
-pub use discard::{Discarded, Gone, ToTrash, Trashed};
+pub use discard::{Discarded, Gone, SeenChanges, ToTrash, Trashed};
 pub use join::{Ahead, Joined, MergeKind};
 pub use keep::{Takes, Undo, UndoState};
 pub use remote::{Fetched, Lease, Pull, Pulled, Push};

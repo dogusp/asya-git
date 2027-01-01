@@ -461,3 +461,56 @@ async fn the_old_name_of_a_renamed_file_goes_however_much_it_changed() {
     assert_eq!(boat.git(&["show", "HEAD:new"]), "nothing of it is left");
     assert_eq!(status(&repository).await.changes, []);
 }
+
+#[tokio::test]
+async fn what_was_written_after_the_question_stays() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    for name in ["a", "b"] {
+        boat.write(name, "1\n");
+    }
+    boat.commit("One");
+    boat.write("a", "work on a\n");
+    boat.write("b", "work on b\n");
+    boat.write("new", "work on new\n");
+    let repository = harbour.open(&boat).await;
+    let files = changes(&repository, &["a", "b", "new"]).await;
+    let none = repository.discard(&files, Gone::Trash(&no_trash), &Control::default()).await.unwrap();
+    assert_eq!((none.went, none.no_trash.len()), (Vec::new(), 3));
+    let seen = repository.look_before_discard(&files).await.unwrap();
+    assert_eq!(seen.files().cloned().collect::<Vec<_>>(), files.iter().map(|change| change.path.clone()).collect::<Vec<_>>());
+    boat.write("new", "typed since\n");
+    assert_eq!(kind(repository.discard_for_good(&seen, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    assert_eq!((read(&boat, "a").as_str(), read(&boat, "new").as_str()), ("work on a\n", "typed since\n"));
+    let seen = repository.look_before_discard(&files).await.unwrap();
+    let done = repository.discard_for_good(&seen, &Control::default()).await.unwrap();
+    assert_eq!((done.went.len(), done.failure), (3, None));
+    assert_eq!((read(&boat, "a").as_str(), boat.root.join("new").exists()), ("1\n", false));
+}
+
+/// The trash takes one file and not the other, and only the other is asked for again.
+#[tokio::test]
+async fn those_that_went_are_named() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    for name in ["a", "b"] {
+        boat.write(name, "1\n");
+    }
+    boat.commit("One");
+    boat.write("a", "work on a\n");
+    boat.write("b", "work on b\n");
+    let repository = harbour.open(&boat).await;
+    let files = changes(&repository, &["a", "b"]).await;
+    let only_a = |places: Vec<PathBuf>| -> Pin<Box<dyn Future<Output = Trashed> + Send>> {
+        for place in places.iter().filter(|place| place.ends_with("a")) {
+            fs::remove_file(place).unwrap();
+        }
+        Box::pin(async { Trashed::default() })
+    };
+    let done = repository.discard(&files, Gone::Trash(&only_a), &Control::default()).await.unwrap();
+    assert_eq!((done.went, done.no_trash), (vec![path("a")], vec![path("b")]));
+    let rest = changes(&repository, &["b"]).await;
+    let seen = repository.look_before_discard(&rest).await.unwrap();
+    assert_eq!(repository.discard_for_good(&seen, &Control::default()).await.unwrap().went, [path("b")]);
+    assert_eq!((status(&repository).await.changes, read(&boat, "b").as_str()), (Vec::new(), "1\n"));
+}
