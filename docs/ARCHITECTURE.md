@@ -231,7 +231,8 @@ name. Words differ (`merge request` at GitLab) and come with the service.
 - Remote addresses are taken apart in one place, `model::RemoteAddress`: HTTPS, SSH and `scp` forms, ports, GitLab's nested groups, Data
   Center's `/scm/`.
 
-Read at the services' own documentation on 2026-12-31; the addresses stand at the head of each client. Not yet seen at a real service.
+Read at the services' own documentation on 2026-12-31; the addresses stand at the head of each client. Seen at the real github.com on 2027-01-01 (sign-in, list of
+repositories, publishing, clone, push and pull, pull requests, checks, issues and people); GitHub Enterprise, GitLab and Bitbucket not yet.
 
 - **Oldest supported:** GitHub Enterprise Server 3.19, GitLab 18.0, Bitbucket Data Center 8.19.
 - **GraphQL** only where it saves many calls: at GitHub for a single repository, owners, pull requests with their checks, checks with steps, talk, issues, people and classic
