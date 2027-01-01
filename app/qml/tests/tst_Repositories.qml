@@ -355,9 +355,10 @@ TestCase {
     function test_trust_is_given_only_by_its_own_button() {
         Repository.question = 4
         Repository.questionFolder = "/boats/<b>lamp</b>"
-        Repository.questionPrograms = ["The hook /boats/lamp/.git/hooks/pre-commit"]
+        Repository.questionPrograms = ["The hook /boats/lamp/.git/hooks/pre-commit", "The setting core.fsmonitor starts: ./look"]
         let dialog = open(trustMaker, { start: "4" })
         compare(part(dialog, "trustFolder").textFormat, Text.PlainText)
+        compare(part(dialog, "trustPrograms").text, "The hook /boats/lamp/.git/hooks/pre-commit\n\nThe setting core.fsmonitor starts: ./look")
         keyClick(Qt.Key_Return)
         tryVerify(() => !dialog.visible)
         compare(Repository.calls, ["answer 4 false"], "Enter is Cancel here")

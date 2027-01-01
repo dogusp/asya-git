@@ -62,7 +62,8 @@ Dialog {
         name: "What it would start or change"
         mono: true
         readOnly: true
-        text: dialog.programs.join("\n")
+        // An empty line between them: a long one is broken, and its rest must not look like the next. No value can bring an empty line itself.
+        text: dialog.programs.join("\n\n")
     }
     Label {
         width: parent.width
