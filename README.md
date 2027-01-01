@@ -3,7 +3,9 @@
 A desktop client for Git repositories, for Linux, Windows and macOS. Its layout and flows are those of GitHub Desktop, and it works with GitHub, GitLab and
 Bitbucket alike, and with every other Git remote.
 
-**Status:** the code of 1.0.0 is being written. It was not built or tried yet on any system, and there is nothing to install.
+**Status:** 1.0.0 is not released yet, so there is nothing to install. It runs on Linux and is being tested on Windows and macOS.
+
+![The changes of a repository, with two lines chosen for the next commit](docs/pictures/changes-dark.png)
 
 ## What it is made for
 
@@ -17,6 +19,8 @@ Bitbucket alike, and with every other Git remote.
 
 It runs the real `git`, so your hooks, signing, LFS and SSH keys are used as in a terminal. No account is needed for work on your own computer. There is no telemetry, no
 ads and no server of ours.
+
+![The history, with the files and lines that a commit changed](docs/pictures/history-dark.png)
 
 The [guide](docs/GUIDE.md) says how to work with it.
 

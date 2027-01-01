@@ -48,6 +48,20 @@
     <control>pointing</control>
   </supports>
 
+  <screenshots>
+    <screenshot type="default">
+      <caption>Choose what goes into a commit, line by line</caption>
+      <image type="source" width="1280" height="800">https://raw.githubusercontent.com/dogusp/asya-git/main/docs/pictures/changes-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Look through the history</caption>
+      <image type="source" width="1280" height="800">https://raw.githubusercontent.com/dogusp/asya-git/main/docs/pictures/history-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Switch, compare and merge branches</caption>
+      <image type="source" width="1280" height="800">https://raw.githubusercontent.com/dogusp/asya-git/main/docs/pictures/branches-dark.png</image>
+    </screenshot>
+  </screenshots>
   <releases>
     <release version="1.0.0" type="stable" date="2026-12-31">
       <description>

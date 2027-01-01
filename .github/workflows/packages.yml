@@ -51,8 +51,14 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Install what the build and the test need
-        run: dnf -y --setopt=install_weak_deps=False install git-core dbus-daemon procps-ng python3 binutils
+      # It is Flatpak's own SDK and has no package manager: what the build and the test need is there, or this says what is not.
+      - name: Look for the tools
+        run: |
+          missing=0
+          for tool in git python3 readelf objdump flatpak flatpak-builder dbus-run-session pkill diff; do
+            command -v "$tool" || { echo "::error::no $tool"; missing=1; }
+          done
+          exit "$missing"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

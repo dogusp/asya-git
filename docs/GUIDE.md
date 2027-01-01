@@ -127,7 +127,7 @@ Merge (`Ctrl+Shift+M`), squash and merge (`Ctrl+Shift+H`) and rebase (`Ctrl+Shif
 In "History" (`Ctrl+2`), right click a commit to change its message, squash, revert, cherry-pick, tag or reset. `Alt+Up` and `Alt+Down` move it.
 
 The last button of the toolbar always names the next step with the remote: fetch, pull, push or publish. After you changed commits that were pushed it says "Force push". That replaces
-commits at the remote; you see which ones first, and it is refused if somebody pushed since.
+commits at the remote; you see which ones first, and it is refused if somebody pushed since. It is not offered over commits of other people that you pulled and then undid here.
 
 ## Worktrees
 
@@ -148,7 +148,8 @@ When checks of your pull requests fail, or somebody reviews or comments, you get
 
 ## Conflicts
 
-If two sides changed the same lines, the merge or rebase stops and waits. Nothing is lost, also if you close the app. For each file in the list:
+If two sides changed the same lines, the merge or rebase stops and waits. Nothing is lost, also if you close the app. "Solve conflicts…" in "Changes" opens
+the list again. For each file in it:
 
 1. "Open in the editor", decide what stays, and delete the lines with `<<<<<<<`, `=======` and `>>>>>>>`. Or take one side as a whole with the buttons.
 2. Save.

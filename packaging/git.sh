@@ -16,11 +16,15 @@ out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# The tar of Windows itself reads .zip too; not every bash for Windows has an unzip.
+unpack() { "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$1")" -C "$(cygpath -w "$2")"; }
+
 windows() {
   # Unpacked whole and left as it is: its own starter, cmd\git.exe, finds everything from its place.
-  unzip -q "$downloads/mingit.zip" -d "$out"
+  unpack "$downloads/mingit.zip" "$out"
   # On the path of whatever Git starts. MinGit's settings have the filter of Git LFS already.
-  unzip -q -j "$downloads/git-lfs.zip" '*/git-lfs.exe' -d "$out/ucrt64/bin"
+  unpack "$downloads/git-lfs.zip" "$work"
+  cp "$work"/*/git-lfs.exe "$out/ucrt64/bin/"
   grep -q '^\[filter "lfs"\]' "$out/etc/gitconfig"
 }
 
