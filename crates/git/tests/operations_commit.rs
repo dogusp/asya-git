@@ -82,12 +82,60 @@ async fn the_first_commit_amend_and_empty_ones() {
 
     wanted = CommitRequest { empty: true, ..request(&repository, "Empty", &[]).await };
     let empty = repository.commit(&wanted, &Control::default()).await.unwrap();
-    repository.undo_commit(&empty.id, &Control::default()).await.unwrap();
-    let undo = repository.undo_commit(&first.id, &Control::default()).await.unwrap();
+    repository.undo_commit(wanted.on.as_ref(), &empty.id, &Control::default()).await.unwrap();
+    let undo = repository.undo_commit(wanted.on.as_ref(), &first.id, &Control::default()).await.unwrap();
     assert!(status(&repository).await.head.commit().is_none());
     assert_eq!(read(&boat, "a"), "1\n");
     repository.take_back(undo, &Control::default()).await.unwrap();
     assert_eq!(boat.id("HEAD"), first.id);
+}
+
+/// Two branches at one commit: the commit alone does not say which one the user saw.
+#[tokio::test]
+async fn a_commit_goes_only_to_the_branch_that_was_seen() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.git(&["branch", "side"]);
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    let wanted = request(&repository, "Two", &["a"]).await;
+    let amend = CommitRequest { amend: true, ..wanted.clone() };
+    for others in [&["checkout", "-q", "side"][..], &["checkout", "-q", "--detach"]] {
+        boat.git(others);
+        for wanted in [&wanted, &amend] {
+            assert_eq!(kind(repository.commit(wanted, &Control::default()).await), FailureKind::ChangedMeanwhile, "{others:?}");
+        }
+        let undone = repository.undo_commit(wanted.on.as_ref(), &first, &Control::default()).await;
+        assert_eq!(kind(undone), FailureKind::ChangedMeanwhile, "{others:?}");
+        assert_eq!((boat.id("HEAD"), boat.id("side"), boat.id("main")), (first.clone(), first.clone(), first.clone()));
+    }
+    assert_eq!((repository.undos().await.unwrap(), read(&boat, "a").as_str()), (vec![], "2\n"));
+
+    // None was seen, and one is there now.
+    let detached = request(&repository, "Two", &["a"]).await;
+    boat.git(&["checkout", "-q", "main"]);
+    assert_eq!(kind(repository.commit(&detached, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    repository.commit(&wanted, &Control::default()).await.unwrap();
+    assert_eq!((boat.id("main~1"), boat.id("side")), (first.clone(), first));
+}
+
+/// The look before is long over when a slow hook ends.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_switch_while_the_hooks_run_puts_no_commit_on_the_other_branch() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.git(&["branch", "side"]);
+    common::hook(&boat, "pre-commit", "git symbolic-ref HEAD refs/heads/side");
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    assert_eq!(kind(commit(&repository, "Two", &["a"]).await), FailureKind::ChangedMeanwhile);
+    assert_eq!((boat.id("main"), boat.id("side")), (first.clone(), first));
+    assert_eq!((repository.undos().await.unwrap(), read(&boat, "a").as_str()), (vec![], "2\n"));
 }
 
 #[tokio::test]

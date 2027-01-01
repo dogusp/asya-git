@@ -69,8 +69,29 @@ pub struct History {
 pub struct CommitRow {
     /// The commit.
     pub commit: Commit,
-    /// It is nowhere but here: it has the arrow, and may be rewritten without a question.
+    /// There is a remote, and it does not have it as far as is known here: it has the arrow, and may be rewritten without a question. Without any remote it is false for
+    /// all of them, for then an arrow says nothing; [`Repo::last_commit`] tells these apart.
     pub is_not_pushed: bool,
+}
+
+/// Whether others can have a commit, as far as is known here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pushed {
+    /// A branch of a remote has it. Undone or changed, the branch has to be force pushed.
+    Yes,
+    /// No branch of a remote has it.
+    No,
+    /// There is no remote.
+    NoRemote,
+}
+
+/// The newest commit of what is checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastCommit {
+    /// The commit.
+    pub commit: Commit,
+    /// Whether it is at a remote.
+    pub pushed: Pushed,
 }
 
 impl History {
@@ -280,7 +301,8 @@ impl Repo {
             HistoryOf::Ahead(other) => range(other, &Revision::Head),
         };
         let ids = self.read(|repository| async move { repository.history(from, HISTORY).await }).await?;
-        let not_pushed = if !ids.is_empty() && self.knows_a_remote().await {
+        // A remote that nothing was pushed to yet and nothing fetched from has none of them.
+        let not_pushed = if !ids.is_empty() && !self.remotes().is_empty() {
             self.read(|repository| async move { repository.on_no_remote(from, HISTORY).await }).await?
         } else {
             Vec::new()
@@ -288,10 +310,25 @@ impl Repo {
         Ok(History { ids: ids.into(), not_pushed: Arc::new(not_pushed.into_iter().collect()) })
     }
 
-    /// Whether a branch of any remote is known here. Without one nothing is marked as not pushed: it goes without saying.
-    async fn knows_a_remote(&self) -> bool {
-        let refs = self.read(|repository| async move { repository.refs().await }).await;
-        refs.is_ok_and(|refs| refs.branches.iter().any(|branch| branch.reference.branch().is_none()))
+    /// The newest commit, for the box: to be undone or changed. None before the first one. Only this one is read, so it can be asked after every [`Part::Refs`] and
+    /// [`Part::Settings`].
+    ///
+    /// # Errors
+    /// What `git` says.
+    pub async fn last_commit(&self) -> Result<Option<LastCommit>, Failure> {
+        let has_remote = !self.remotes().is_empty();
+        self.read(|repository| async move {
+            let Some(commit) = repository.log(&Revision::Head, 0, 1).await?.pop() else { return Ok(None) };
+            let pushed = if !has_remote {
+                Pushed::NoRemote
+            } else if repository.on_no_remote(&commit.id.clone().into(), 1).await?.is_empty() {
+                Pushed::Yes
+            } else {
+                Pushed::No
+            };
+            Ok(Some(LastCommit { commit, pushed }))
+        })
+        .await
     }
 
     /// The rows of a list from one on, as many as there are up to `count`.

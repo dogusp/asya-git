@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 
 use asya_for_git_diff::{PatchError, stage_patch};
-use asya_for_git_model::{ChangeKind, Chosen, CommitText, Failure, FailureKind, ObjectId, RepoPath, Revision, Status, Tracking};
+use asya_for_git_model::{
+    BranchName, ChangeKind, Chosen, CommitText, Failure, FailureKind, ObjectId, RepoPath, Revision, Status, Tracking,
+};
 
 use super::{Control, Course, Takes, branch_of, keep::Record, nothing_waits};
 use crate::{ReadDiff, Repository, Wanted, bytes, run::Words};
@@ -37,6 +39,8 @@ pub struct Commit {
     pub text: CommitText,
     /// What goes in. Everything else stays as it is, staged or not.
     pub files: Vec<Picked>,
+    /// The branch the user saw it go to. None if no branch was checked out.
+    pub on: Option<BranchName>,
     /// The newest commit as the user saw it. None in a repository without one.
     pub seen: Option<ObjectId>,
     /// It takes the place of the newest commit.
@@ -65,19 +69,19 @@ impl Repository {
     /// Makes a commit of the files and lines that were chosen, whatever is staged.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if the branch is not where the user saw it, a file with chosen lines is not the one shown or a deleted one is back as it was, `Conflicts` while a merge waits
+    /// `ChangedMeanwhile` if another branch is checked out or the branch is not where the user saw it, a file with chosen lines is not the one shown or a deleted one is back as it was, `Conflicts` while a merge waits
     /// ([`go_on`](Self::go_on) finishes it), `NothingToCommit`, `NoIdentity`, `Hook`, `Signing`. Nothing was changed then.
     pub async fn commit(&self, wanted: &Commit, control: &Control) -> Result<Committed, Failure> {
         Course::begin(self, control).await?.commit(wanted).await
     }
 
-    /// Undoes the newest commit. Its changes stay in the files and stand in the index.
+    /// Undoes the newest commit of the branch the user saw, or of no branch. Its changes stay in the files and stand in the index.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if `seen` is not the newest commit any more, `Conflicts` while a merge or the like waits.
-    pub async fn undo_commit(&self, seen: &ObjectId, control: &Control) -> Result<u64, Failure> {
+    /// `ChangedMeanwhile` if `on` is not checked out or `seen` is not the newest commit any more, `Conflicts` while a merge or the like waits.
+    pub async fn undo_commit(&self, on: Option<&BranchName>, seen: &ObjectId, control: &Control) -> Result<u64, Failure> {
         let course = Course::begin(self, control).await?;
-        let status = course.head_as_seen(Some(seen)).await?;
+        let status = course.branch_as_seen(on, Some(seen)).await?;
         nothing_waits(&status)?;
         let branch = branch_of(&status.head);
         let before = self.parents(seen).await?.into_iter().next();
@@ -135,7 +139,7 @@ impl Course<'_> {
     }
 
     async fn commit(&self, wanted: &Commit) -> Result<Committed, Failure> {
-        let status = self.head_as_seen(wanted.seen.as_ref()).await?;
+        let status = self.branch_as_seen(wanted.on.as_ref(), wanted.seen.as_ref()).await?;
         nothing_waits(&status)?;
         if wanted.amend && wanted.seen.is_none() {
             return Err(Failure::new(FailureKind::NothingToCommit));
@@ -177,6 +181,8 @@ impl Course<'_> {
         let mut record = Record::new(self, if wanted.amend { Takes::Amend } else { Takes::Commit });
         record = record.moving(branch_of(&status.head), wanted.seen.clone(), None);
         record.index = Some((staged, None));
+        // Reading large files takes a while.
+        self.is_still_on(wanted.on.as_ref(), wanted.seen.as_ref()).await?;
         let kept = self.keep(record).await?;
         let command = own.with(self.command("commit")).options(&["--file=-", "--cleanup=whitespace"]).input(wanted.text.message().into());
         let choices = [
@@ -189,9 +195,13 @@ impl Course<'_> {
         let command = choices.into_iter().filter(|(chosen, _)| *chosen).fold(command, |command, (_, option)| command.option(option));
         let ended = self.hooked(command).await;
 
-        let now = self.at(None).await?;
+        // Of the branch it was for: another one may be checked out by now.
+        let now = self.at(branch_of(&status.head).as_ref()).await?;
         let Some(id) = now.filter(|now| wanted.seen.as_ref() != Some(now)) else {
             self.forget(&kept).await?;
+            if ended.is_ok() && self.landed_elsewhere(wanted, &old_parents, &self.tree_of(&own).await?).await? {
+                return Err(Failure::new(FailureKind::ChangedMeanwhile));
+            }
             return Err(ended.err().unwrap_or_else(|| Failure::new(FailureKind::NothingToCommit)));
         };
         let parents = self.repository.parents(&id).await?;
@@ -214,6 +224,16 @@ impl Course<'_> {
         let index_behind = self.index_after(wanted.seen.as_ref(), &id).await.err();
         let undo = self.finish(kept).await?;
         Ok(Committed { id, undo, index_behind })
+    }
+
+    /// Somebody switched to another branch at the same commit while the hooks ran, and git put ours there. It is taken off again.
+    async fn landed_elsewhere(&self, wanted: &Commit, parents: &[ObjectId], tree: &ObjectId) -> Result<bool, Failure> {
+        let Some(here) = self.at(None).await?.filter(|here| wanted.seen.as_ref() != Some(here)) else { return Ok(false) };
+        if self.repository.parents(&here).await? != parents || self.commit_tree(&here).await? != *tree {
+            return Ok(false);
+        }
+        self.head_to(Some(&here), wanted.seen.as_ref(), false).await?;
+        Ok(true)
     }
 
     /// Where `HEAD` stood before its last move, if git keeps a log of that.

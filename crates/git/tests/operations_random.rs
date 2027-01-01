@@ -119,8 +119,9 @@ async fn step(
         }
         5 | 6 => {
             let files = now.changes.iter().skip(one % 2).map(|change| Picked { file: Wanted::from(change), part: Part::Whole }).collect();
+            let on = now.head.branch().cloned();
             let commit =
-                CommitRequest { text: text("More"), files, seen: head, amend: two == 0, sign_off: false, hooks: true, empty: false };
+                CommitRequest { text: text("More"), files, on, seen: head, amend: two == 0, sign_off: false, hooks: true, empty: false };
             repository.commit(&commit, control).await?;
         }
         7 => {
@@ -223,7 +224,7 @@ async fn step(
         }
         20 => {
             if let Some(head) = &head {
-                repository.undo_commit(head, control).await?;
+                repository.undo_commit(now.head.branch(), head, control).await?;
             }
         }
         21 => {

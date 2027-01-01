@@ -198,6 +198,7 @@ impl Git {
         let whole = |path| Picked { file: Wanted { path, from: None, kind: ChangeKind::Added, untracked: true }, part: Part::Whole };
         let commit = CommitRequest {
             text: text.clone(),
+            on: repository.status(1).await?.status.head.branch().cloned(),
             empty: files.is_empty(),
             files: files.into_iter().map(whole).collect(),
             seen: None,

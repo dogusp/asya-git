@@ -38,14 +38,16 @@ pub struct CommitOptions {
 pub struct Waiting {
     /// What it is and how far.
     pub operation: Operation,
-    /// What is checked out meanwhile.
+    /// The branch that is checked out meanwhile, if there is one. After a squash Git lets the user switch.
+    pub branch: Option<BranchName>,
+    /// The commit that is checked out meanwhile.
     pub head: Option<ObjectId>,
 }
 
 /// Something that changes a repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// A commit of what is chosen. The draft of the message goes once it is made.
+    /// A commit of what is chosen. The draft of the message goes once it is made. With [`CommitOptions::amend`] it stays: it is that of the next commit.
     Commit(CommitText, CommitOptions),
     /// Undoes the newest commit, which the user saw. Its message becomes the draft if there is none.
     UndoCommit(ObjectId),

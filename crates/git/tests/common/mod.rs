@@ -210,8 +210,9 @@ pub(crate) async fn changes(repository: &Repository, names: &[&str]) -> Vec<Chan
 /// A commit of whole files.
 pub(crate) async fn request(repository: &Repository, summary: &str, names: &[&str]) -> CommitRequest {
     let files = changes(repository, names).await.iter().map(|change| Picked { file: Wanted::from(change), part: Part::Whole }).collect();
-    let seen = status(repository).await.head.commit().cloned();
-    CommitRequest { text: text(summary), files, seen, amend: false, sign_off: false, hooks: true, empty: false }
+    let head = status(repository).await.head;
+    let (on, seen) = (head.branch().cloned(), head.commit().cloned());
+    CommitRequest { text: text(summary), files, on, seen, amend: false, sign_off: false, hooks: true, empty: false }
 }
 
 pub(crate) async fn commit(repository: &Repository, summary: &str, names: &[&str]) -> Result<Committed, Failure> {

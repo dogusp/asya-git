@@ -66,7 +66,7 @@ pub use self::{
     polling::News,
     possible::{Action, Possible},
     questions::Reply,
-    reading::{CommitRow, DiffWish, History, HistoryOf, Pictures, Replaced},
+    reading::{CommitRow, DiffWish, History, HistoryOf, LastCommit, Pictures, Pushed, Replaced},
     repo::{Repo, Running},
     selection::Tick,
     services::{ForkedFrom, Publish, SigningIn},

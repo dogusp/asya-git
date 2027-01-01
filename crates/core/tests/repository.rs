@@ -8,7 +8,7 @@ use std::{fs, time::Duration};
 
 use asya_for_git_core::{
     Ask, Carry, ChangeFilter, Command, CommitOptions, Compared, DiffLook, DiffRow, DiffView, DiffWish, Event, HistoryOf, MergeKind,
-    Outcome, RemoteButton, Repo, Switch, Tick, View, Waiting, Wanted,
+    Outcome, Pushed, RemoteButton, Repo, Switch, Tick, View, Waiting, Wanted,
 };
 use asya_for_git_model::{CommitText, FailureKind, LineKind, ObjectId, Operation, OperationKind, RemoteAddress, RemoteName};
 use asya_for_git_store::Draft;
@@ -170,7 +170,11 @@ async fn only_what_the_user_saw_waiting_is_given_up() {
     assert!(matches!(run(&repo, merge).await, Ok(Outcome::Ask(Ask::Solve { .. }))));
     let waiting = repo.waiting().unwrap();
     let rebase = Operation { kind: OperationKind::Rebase, ..waiting.operation.clone() };
-    for other in [Waiting { head: None, ..waiting.clone() }, Waiting { operation: rebase, head: waiting.head.clone() }] {
+    for other in [
+        Waiting { head: None, ..waiting.clone() },
+        Waiting { operation: rebase, ..waiting.clone() },
+        Waiting { branch: None, ..waiting.clone() },
+    ] {
         let go_on = Command::GoOn { waiting: other.clone(), message: None, without_hooks: false };
         for command in [go_on, Command::Skip(other.clone()), Command::GiveUp(other)] {
             assert_eq!(run(&repo, command).await.unwrap_err().kind, FailureKind::ChangedMeanwhile);
@@ -234,21 +238,28 @@ async fn the_button_follows_the_branch_to_its_remote() {
     let repo = yard.open(&root).await;
     let origin = RemoteName::origin();
     assert_eq!(repo.remote_button(), Some(RemoteButton::PublishRepository));
+    let pushed = async || repo.last_commit().await.unwrap().unwrap().pushed;
+    let marked = async || {
+        let history = repo.history(&HistoryOf::Here).await.unwrap();
+        repo.commits(&history, 0, 10).await.unwrap().iter().map(|row| row.is_not_pushed).collect::<Vec<_>>()
+    };
+    assert_eq!((pushed().await, marked().await), (Pushed::NoRemote, vec![false]));
     let address = RemoteAddress::parse(yard.path("bare").to_str().unwrap()).unwrap();
     done(&repo, Command::AddRemote(origin.clone(), address)).await;
     assert_eq!(repo.remote_button(), Some(RemoteButton::PublishBranch(origin.clone())));
+    // Nothing is known of this remote yet, and nothing was sent there.
+    assert_eq!((pushed().await, marked().await), (Pushed::No, vec![true]));
     let other = run(&repo, Command::Publish(origin.clone(), branch("bow"))).await;
     assert_eq!(other.unwrap_err().kind, FailureKind::ChangedMeanwhile, "the user saw another branch");
     done(&repo, Command::Publish(origin.clone(), branch("main"))).await;
     assert_eq!(repo.remote_button(), Some(RemoteButton::Fetch(origin.clone())));
+    assert_eq!((pushed().await, marked().await), (Pushed::Yes, vec![false]));
 
     fs::write(root.join("a"), "two\n").unwrap();
     repo.refresh().await.unwrap();
     done(&repo, commit("second")).await;
     assert_eq!(repo.remote_button(), Some(RemoteButton::Push { remote: origin.clone(), ahead: 1 }));
-    let history = repo.history(&HistoryOf::Here).await.unwrap();
-    let rows = repo.commits(&history, 0, 10).await.unwrap();
-    assert_eq!(rows.iter().map(|row| row.is_not_pushed).collect::<Vec<_>>(), [true, false]);
+    assert_eq!((pushed().await, marked().await), (Pushed::No, vec![true, false]));
     let push = |name: &str| Command::Push { branch: branch(name), without_hooks: false };
     assert_eq!(run(&repo, push("bow")).await.unwrap_err().kind, FailureKind::ChangedMeanwhile);
     done(&repo, push("main")).await;
@@ -471,4 +482,67 @@ async fn a_long_line_is_copied_whole() {
     assert_eq!(view.text_of(between.place, between.numbers), Some(long));
     assert_eq!(view.text_of(inside.place, inside.numbers), Some(longer));
     assert_eq!(view.text_of(None, asya_for_git_model::LineNumbers { old: None, new: Some(1_000) }), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn before_the_first_commit_there_is_no_last_one() {
+    let yard = yard();
+    let root = yard.path("lamp");
+    fs::create_dir(&root).unwrap();
+    yard.git(&root, &["init", "-q"]);
+    let repo = yard.open(&root).await;
+    assert_eq!(repo.last_commit().await.unwrap(), None);
+}
+
+/// While the last commit is changed its own message stands in the box. The draft waits for the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_last_commit_leaves_the_draft_alone() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let repo = yard.open(&root).await;
+    let amend = |summary: &str| {
+        let options = CommitOptions { amend: repo.status().unwrap().head.commit().cloned(), ..CommitOptions::default() };
+        Command::Commit(CommitText { summary: summary.into(), ..CommitText::default() }, options)
+    };
+    // The second time the draft even says the same.
+    for summary in ["First, again", "The next one"] {
+        repo.keep_draft(Draft::new("The next one", "It is long.", Vec::new()));
+        done(&repo, amend(summary)).await;
+        assert_eq!(yard.git(&root, &["log", "--format=%s"]), summary);
+        assert_eq!(repo.draft().unwrap().description, "It is long.");
+    }
+}
+
+/// The next commit would carry the message of the merge otherwise. What was typed since is for that next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_message_of_a_merge_is_no_draft_afterwards() {
+    for typed_since in [false, true] {
+        let yard = yard();
+        let root = yard.boat("lamp", &[("a", "one\n")]);
+        yard.git(&root, &["branch", "bow"]);
+        let commit_of = |text: &str| {
+            fs::write(root.join("a"), text).unwrap();
+            yard.git(&root, &["commit", "-qam", text]);
+            ObjectId::parse(&yard.git(&root, &["rev-parse", "HEAD"])).unwrap()
+        };
+        commit_of("two");
+        yard.git(&root, &["switch", "-q", "bow"]);
+        let seen = commit_of("three");
+        yard.git(&root, &["switch", "-q", "main"]);
+        let repo = yard.open(&root).await;
+        let merge = Command::Merge { other: branch("bow").to_ref(), seen, kind: MergeKind::Merge };
+        assert!(matches!(run(&repo, merge).await, Ok(Outcome::Ask(Ask::Solve { .. }))));
+        fs::write(root.join("a"), "both").unwrap();
+        yard.git(&root, &["add", "a"]);
+        repo.refresh().await.unwrap();
+
+        let sent = Draft::new("Join them ", "Both are right.\n", vec!["Ada <ada@boats.example>".into()]);
+        let next = Draft::new("The next one", "", Vec::new());
+        repo.keep_draft(if typed_since { next.clone() } else { sent });
+        let message = "Join them\n\nBoth are right.\n\nCo-authored-by: Ada <ada@boats.example>\n".to_owned();
+        let go_on = Command::GoOn { waiting: repo.waiting().unwrap(), message: Some(message.clone()), without_hooks: false };
+        done(&repo, go_on).await;
+        assert_eq!(yard.git(&root, &["log", "-1", "--format=%B"]), message.trim());
+        assert_eq!(repo.draft().map(|draft| draft.summary), typed_since.then(|| next.summary));
+    }
 }

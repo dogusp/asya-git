@@ -19,7 +19,11 @@ The only way from the interface to a repository or a service. No Qt in here.
   `ChangedMeanwhile`. A commit takes the files and lines that are chosen when `run` begins, and what is typed while it runs stays. What was
   taken out of the commit stays out as long as the app runs, also if another repository or worktree was open in between.
 - **A command counts for the branch the window showed** when `run` began. If another is checked out by its turn, the answer is `ChangedMeanwhile`. `Ask::Diverged` names its branch, and
-  the answer is `PullInto(branch, way)`.
+  the answer is `PullInto(branch, way)`. The engine looks once more right before a commit is written or undone: two branches can stand at the same commit.
+- **The draft** is forgotten by the core alone, and only once its message is in a commit: after `Commit`, and after `GoOn` with a message if the draft still says what was sent. An amend
+  never touches it. What is typed meanwhile stays.
+- **The last commit** for the box is `Repo::last_commit() -> Option<LastCommit { commit, pushed }>`, at `Changed(Refs)` and `Changed(Settings)`. It can be undone at `Pushed::No` and
+  `Pushed::NoRemote`; only at `Pushed::Yes` others may have it.
 - **Contents that a partial clone left out:** `Repo::diff` fails with `ContentMissing`. `BringContents(compared, file)` fetches them, with a sign-in and to be stopped like any command; then
   the diff is asked again.
 - **Copying from a diff:** `DiffView::text_of(cell.place, cell.numbers)` has the whole line, also of one that is cut or stands between the hunks.
@@ -41,7 +45,7 @@ The only way from the interface to a repository or a service. No Qt in here.
 | --- | --- | --- | --- |
 | Menus §9 | `possible` | | `Changed`, `Running`, `Accounts` |
 | Toolbar §3 | `remote_button`, `running`, `unanswered` (git at a Flatpak's host does not answer), `fetched`, `status`, `folder` | `Fetch`, `Pull`, `Push`, `ForcePush` after `force_push`, `Publish`; `Repo::publish` from its dialog | `Changed(Status)`, `Running` |
-| Changes §3 | `changes(filter)` and `Changes::window`, `hook_lines` (what the hooks say while it commits, and after one refused), `draft`, `identity`, `rules`, `people`, `issues` | `choose`, `choose_all`, `keep_draft`; `Commit`, `UndoCommit`, `Discard`, `Ignore` | `Changed(Status)`, `Running` |
+| Changes §3 | `changes(filter)` and `Changes::window`, `last_commit`, `hook_lines` (what the hooks say while it commits, and after one refused), `draft`, `identity`, `rules`, `people`, `issues` | `choose`, `choose_all`, `keep_draft`; `Commit`, `UndoCommit`, `Discard`, `Ignore` | `Changed(Status)`, `Running` |
 | Diff §3 | `diff`, `DiffView::window`, `chosen_lines`, `pictures`; `DiffView::search` on a thread of its own | `choose_lines`, `DiffView::expand`, the command of `DiffView::discard` | `Changed(Status)` |
 | History §3 | `possible` (`RewriteCommits`, `ResetToCommit`), `history`, `commits` by window, `files`, `diff`, `signature`, `look_ahead`, `tags`, `author_picture(commit)`, one question for each author | `CherryPick`, `Revert`, `Rewrite`, `Reset`, `CreateTag`, `DeleteTag`, `Switch` to a commit | `Changed(Refs)` |
 | Nothing to commit §3 | `remote_button`, `stashes`, `pull_request_here` | as the toolbar; `open_in_editor`, `show_in_folder`, `open_page` | `Changed(Status)` |

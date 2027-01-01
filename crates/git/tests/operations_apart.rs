@@ -183,7 +183,7 @@ async fn and_into_a_commit_that_is_made_again() {
     let repository = harbour.open(&boat).await;
     let before = boat.git(&["rev-parse", "HEAD^{tree}"]);
     for _ in 0..2 {
-        repository.undo_commit(&boat.id("HEAD"), &Control::default()).await.unwrap();
+        repository.undo_commit(Some(&common::branch("side")), &boat.id("HEAD"), &Control::default()).await.unwrap();
         commit(&repository, "Again", &["a", "out/b", "out/c"]).await.unwrap();
         assert_eq!(boat.git(&["rev-parse", "HEAD^{tree}"]), before);
         // They do not count as deleted afterwards, or the next commit would take them out.
@@ -204,7 +204,7 @@ async fn a_file_that_git_was_told_to_leave_alone_stays_in_the_commit() {
     boat.git(&["update-index", "--skip-worktree", "a"]);
     boat.write("a", "only here\n");
     let repository = harbour.open(&boat).await;
-    repository.undo_commit(&two, &Control::default()).await.unwrap();
+    repository.undo_commit(Some(&common::branch("main")), &two, &Control::default()).await.unwrap();
     commit(&repository, "Again", &["a"]).await.unwrap();
     assert_eq!((boat.git(&["show", "HEAD:a"]), read(&boat, "a").as_str()), ("2".into(), "only here\n"));
     assert_eq!(status(&repository).await.changes, []);

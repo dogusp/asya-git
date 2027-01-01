@@ -42,7 +42,8 @@ use std::{
 };
 
 use asya_for_git_model::{
-    ChangeKind, Failure, FailureKind, Head, ObjectId, Operation, OperationKind, Progress, RefName, RepoPath, Revision, Status, Tracking,
+    BranchName, ChangeKind, Failure, FailureKind, Head, ObjectId, Operation, OperationKind, Progress, RefName, RepoPath, Revision, Status,
+    Tracking,
 };
 use tempfile::TempDir;
 use tokio::sync::{
@@ -233,6 +234,21 @@ impl<'a> Course<'a> {
     pub(crate) async fn head_as_seen(&self, seen: Option<&ObjectId>) -> Result<Status, Failure> {
         let status = self.status().await?;
         if status.head.commit() == seen { Ok(status) } else { Err(Failure::new(FailureKind::ChangedMeanwhile)) }
+    }
+
+    /// The same with the branch, for what would else land on another one: two branches can stand at one commit. `on` is none if no branch was checked out.
+    pub(crate) async fn branch_as_seen(&self, on: Option<&BranchName>, seen: Option<&ObjectId>) -> Result<Status, Failure> {
+        let status = self.head_as_seen(seen).await?;
+        if status.head.branch() == on { Ok(status) } else { Err(Failure::new(FailureKind::ChangedMeanwhile)) }
+    }
+
+    /// Once more right before something is written, without reading all files again. Another program does not wait for its turn.
+    pub(crate) async fn is_still_on(&self, on: Option<&BranchName>, seen: Option<&ObjectId>) -> Result<(), Failure> {
+        // 1: `HEAD` stands at a commit itself.
+        let named = self.repository.command("symbolic-ref").options(&["--quiet", "HEAD"]).done_with(&[0, 1]).await?;
+        let branch = RefName::new(bytes::one_answer(&named.stdout)).ok().and_then(|name| name.branch());
+        let is_same = branch.as_ref() == on && self.at(None).await?.as_ref() == seen;
+        if is_same { Ok(()) } else { Err(Failure::new(FailureKind::ChangedMeanwhile)) }
     }
 
     /// Files that would be written over or taken away although Git does not know them, if the working tree goes from one commit to another. Git itself

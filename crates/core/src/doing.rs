@@ -11,7 +11,8 @@ use asya_for_git_git::{
     Trashed,
 };
 use asya_for_git_model::{
-    BranchName, Change, CommitText, Failure, FailureKind, Head, RemoteAddress, RemoteName, RepoPath, Status, TagName, Transport,
+    BranchName, Change, CommitText, Failure, FailureKind, Head, OperationKind, Person, RemoteAddress, RemoteName, RepoPath, Status,
+    TagName, Transport,
 };
 use asya_for_git_store::{Draft, Moment, OnSwitch};
 
@@ -196,6 +197,18 @@ fn says_the_same(draft: &Draft, text: &CommitText) -> bool {
         && draft.co_authors.iter().map(|person| person.trim().to_owned()).eq(people)
 }
 
+/// The same for what waits, whose message is sent as it is.
+fn is_message(draft: &Draft, message: &str) -> bool {
+    let person = |typed: &String| {
+        let (name, email) = typed.trim().strip_suffix('>')?.split_once('<')?;
+        Some(Person { name: name.trim().to_owned(), email: email.trim().to_owned() })
+    };
+    // Somebody who can't be read was not sent.
+    let Some(co_authors) = draft.co_authors.iter().map(person).collect::<Option<Vec<_>>>() else { return false };
+    let text = CommitText { summary: draft.summary.clone(), description: draft.description.clone(), co_authors };
+    text.message().trim() == message.trim()
+}
+
 impl Repo {
     /// What is seen now, for a command that is given now.
     pub(crate) fn taken(&self) -> Taken {
@@ -218,7 +231,7 @@ impl Repo {
             Command::Commit(text, options) => self.commit(text, options, taken, git, control).await,
             Command::UndoCommit(seen) => {
                 let message = git.commits(std::slice::from_ref(seen)).await?.pop();
-                let undo = git.undo_commit(seen, control).await?;
+                let undo = git.undo_commit(taken.branch(), seen, control).await?;
                 if let Some(commit) = message
                     && self.draft().is_none_or(|draft| draft.is_empty())
                 {
@@ -348,7 +361,11 @@ impl Repo {
             Command::MarkSolved { files, anyway } => Ok(solved(git.mark_solved(files, *anyway, control).await?, files.len())),
             Command::GoOn { waiting, message, without_hooks } => {
                 still_waits(git, waiting).await?;
-                joined(git.go_on(message.as_deref(), !without_hooks, control).await?, "It is done.")
+                let ended = git.go_on(message.as_deref(), !without_hooks, control).await?;
+                if let Some(message) = message {
+                    self.forget_message(message, waiting, git).await;
+                }
+                joined(ended, "It is done.")
             }
             Command::Skip(waiting) => {
                 still_waits(git, waiting).await?;
@@ -470,6 +487,7 @@ impl Repo {
         let request = CommitRequest {
             text: text.clone(),
             files: taken.selection.picked(status),
+            on: status.head.branch().cloned(),
             seen: seen.cloned(),
             amend: options.amend.is_some(),
             sign_off: options.sign_off,
@@ -477,14 +495,23 @@ impl Repo {
             empty: options.empty,
         };
         let committed = git.commit(&request, control).await?;
-        // What was typed while it ran is for the next one.
+        // The draft is that of the next commit, and so is what was typed while this one ran.
         let now = self.draft();
-        if now == taken.draft || now.is_some_and(|now| says_the_same(&now, text)) {
+        if options.amend.is_none() && (now == taken.draft || now.is_some_and(|now| says_the_same(&now, text))) {
             self.keep_draft(Draft::new("", "", Vec::new()));
         }
         let behind = "The commit is there, but Git could not note it in its index: its files may look changed until they are taken out of the index.";
         let notes = committed.index_behind.map(|failure| note(behind, Some(failure))).into_iter().collect();
         Ok(Outcome::Done(Done { undo: Some(committed.undo), notes, ..Done::default() }))
+    }
+
+    /// After what waited went on: its message is no draft any more once a commit has it. It may have stopped again before that, and a rebase takes no message.
+    async fn forget_message(&self, message: &str, waited: &Waiting, git: &Repository) {
+        let is_made = waited.operation.kind != OperationKind::Rebase
+            && git.status(1).await.is_ok_and(|found| found.status.head.commit() != waited.head.as_ref());
+        if is_made && self.draft().is_some_and(|now| is_message(&now, message)) {
+            self.keep_draft(Draft::new("", "", Vec::new()));
+        }
     }
 
     async fn switch(&self, to: &Switch, carry: Option<Carry>, git: &Repository, control: &Control) -> Result<Outcome, Failure> {
@@ -557,7 +584,7 @@ impl Repo {
 }
 
 fn waiting_in(status: &Status) -> Option<Waiting> {
-    Some(Waiting { operation: status.operation.clone()?, head: status.head.commit().cloned() })
+    Some(Waiting { operation: status.operation.clone()?, branch: status.head.branch().cloned(), head: status.head.commit().cloned() })
 }
 
 async fn still_waits(git: &Repository, seen: &Waiting) -> Result<(), Failure> {
@@ -649,6 +676,11 @@ mod tests {
         assert!(says_the_same(&draft("Turn the lamp", &["Mara <mara@boats.example>"]), &text));
         assert!(!says_the_same(&draft("Turn the lamp", &[]), &text));
         assert!(!says_the_same(&draft("Turn the lamps", &["Mara <mara@boats.example>"]), &text));
+        let message = text.message();
+        assert!(is_message(&draft(" Turn the lamp", &["Mara <mara@boats.example>"]), &message));
+        for other in [draft("Turn the lamp", &[]), draft("Turn the lamp", &["Mara"]), draft("", &["Mara <mara@boats.example>"])] {
+            assert!(!is_message(&other, &message));
+        }
     }
 
     #[test]
