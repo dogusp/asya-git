@@ -255,7 +255,7 @@ The view options of the diff are on the Appearance page, the warning about long 
 ## 7. First start
 
 Welcome (8): the three services, or "Continue without signing in". Then name and email for commits, filled from Git if it knows them. Then "Let's get started" (10).
-GitHub's sign-in shows its 8-character code large, already copied, with "Open the browser": the user confirms it there. Beside the code stands for which server it is, and that it belongs nowhere else.
+GitHub's sign-in shows its 8-character code large, with "Copy" beside it and "Copy the code and open the browser" (copied by the click, as Wayland ignores what no click stands behind): the user confirms it there. Beside the code stands for which server it is, and that it belongs nowhere else.
 
 The welcome comes once and ends with name and email or "Not now".
 

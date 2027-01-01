@@ -28,7 +28,7 @@ You need no account for work on this computer, nor for a remote that your own Gi
 
 Settings, Accounts. Signing in happens **only in your browser**:
 
-- **GitHub** shows a code of eight characters, which is copied already. Type it only on the page that opens, and give it to nobody who asks for it.
+- **GitHub** shows a code of eight characters, which is copied when you open the browser. Paste it only on the page that opens, and give it to nobody who asks for it.
 - **GitLab and Bitbucket** ask you in the browser whether you allow it. Then you can go back to the app.
 
 The app never asks for a password, an API token or an app password. If something does, it is not this app. The sign-in is kept in the password store of

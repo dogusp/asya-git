@@ -68,13 +68,30 @@ TestCase {
         steps.session.server = "github.com"
         steps.session.code = "ABCD-1234"
         steps.session.step = "code"
-        compare(Shell.copied, "ABCD-1234")
+        compare(Shell.copied, "", "nothing is copied before a click")
         compare([part(steps, "codeServer").text, part(steps, "code").text], ["github.com", "ABCD-1234"])
         compare(part(steps, "code").Accessible.name, "Code A B C D - 1 2 3 4")
         verify(!part(steps, "signInWaiting").visible)
         part(steps, "openBrowser").click()
+        compare(Shell.copied, "ABCD-1234")
         verify(part(steps, "signInWaiting").visible)
         compare(part(steps, "openBrowser").text, "Open the browser again")
+    }
+    function test_a_code_can_be_copied_by_itself_and_marked() {
+        const steps = make(stepsMaker)
+        steps.session.code = "ABCD-1234"
+        steps.session.step = "code"
+        part(steps, "copyCode").click()
+        compare([Shell.copied, steps.session.calls], ["ABCD-1234", []])
+        compare(part(steps, "copyCode").text, "Copied")
+        steps.session.code = "EFGH-5678"
+        compare(part(steps, "copyCode").text, "Copy")
+        const code = part(steps, "code")
+        tryVerify(() => code.x + code.width <= part(steps, "copyCode").x, 5000, "they stand beside each other")
+        mouseDoubleClickSequence(code, 5, code.height / 2)
+        verify(code.selectedText.length > 0)
+        keyClick(Qt.Key_X)
+        compare(code.text, "EFGH-5678")
     }
     function test_waiting_can_be_stopped_and_has_another_way() {
         const steps = make(stepsMaker)

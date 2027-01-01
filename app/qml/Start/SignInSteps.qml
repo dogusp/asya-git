@@ -26,8 +26,6 @@ FocusScope {
     implicitWidth: Theme.dialogNarrow
     implicitHeight: shown.implicitHeight
     onStepChanged: {
-        if (step === "code")
-            Shell.copy(signIn.code)
         if (activeFocus)
             Qt.callLater(takeKeyboard)
         // The words of this step are there only once everything that goes by it was brought up to date.
@@ -43,7 +41,7 @@ FocusScope {
     readonly property string spoken: {
         switch (step) {
         case "starting": return "Asking " + signIn.server
-        case "code": return "Your code for " + signIn.server + " is " + Array.from(signIn.code).join(" ") + ". It was copied."
+        case "code": return "Your code for " + signIn.server + " is " + Array.from(signIn.code).join(" ") + ". It is copied when you open the browser."
         case "waiting": return "Go on in your browser"
         case "done": return "Signed in as " + signIn.account
         case "failed": return signIn.problem
@@ -233,22 +231,50 @@ FocusScope {
                 text: signIn.server
                 wrapMode: Text.WrapAnywhere
             }
-            Label {
-                objectName: "code"
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
                 topPadding: Theme.space12
                 bottomPadding: Theme.space12
-                textStyle: Label.Display
-                font.family: Theme.monoFontFamily
-                text: signIn.code
-                Accessible.name: "Code " + Array.from(signIn.code).join(" ")
+                spacing: Theme.space14
+
+                // It can be marked with the mouse too.
+                TextInput {
+                    id: code
+
+                    objectName: "code"
+                    anchors.verticalCenter: parent.verticalCenter
+                    readOnly: true
+                    selectByMouse: true
+                    activeFocusOnTab: false
+                    color: Theme.text
+                    selectionColor: Theme.accent
+                    selectedTextColor: Theme.accentOn
+                    font.family: Theme.monoFontFamily
+                    font.pixelSize: Theme.display
+                    font.weight: Theme.weightSemiBold
+                    text: signIn.code
+                    onTextChanged: copied.stop()
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: "Code " + Array.from(signIn.code).join(" ")
+                }
+                Button {
+                    objectName: "copyCode"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: copied.running ? "Copied" : "Copy"
+                    Accessible.name: copied.running ? "Copied" : "Copy the code"
+                    onClicked: {
+                        Shell.copy(signIn.code)
+                        copied.restart()
+                    }
+
+                    Timer { id: copied; interval: 2000 }
+                }
             }
             Label {
                 width: parent.width
                 textStyle: Label.Md
                 tone: Label.Muted
-                text: "It is copied already. It belongs on that page and nowhere else: give it to nobody who asks for it."
+                text: "It belongs on that page and nowhere else: give it to nobody who asks for it."
                 wrapMode: Text.Wrap
             }
             Button {
@@ -259,8 +285,12 @@ FocusScope {
                 height: Theme.controlLg
                 kind: signIn.browserOpen ? Button.Ordinary : Button.Primary
                 glyph: "web"
-                text: signIn.browserOpen ? "Open the browser again" : "Open the browser"
-                onClicked: signIn.openBrowser()
+                text: signIn.browserOpen ? "Open the browser again" : "Copy the code and open the browser"
+                // Copied by this click: Wayland takes nothing for the clipboard that no click or key stands behind.
+                onClicked: {
+                    Shell.copy(signIn.code)
+                    signIn.openBrowser()
+                }
             }
         }
 
