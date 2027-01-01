@@ -15,8 +15,8 @@ workflow `packages.yml`, by hand. What all packages for Linux have is in `share/
 
 ## The icon
 
-It is not here yet, and every build stops without its own. The drawing is `share/io.github.dogusp.asya-for-git.svg`, square, drawn for 128 × 128, with only plain SVG
-(no text, no linked pictures). It has to be readable at 16 pixels.
+A branch leaving the main line (the owner, 2027-01-01). The drawing is `share/io.github.dogusp.asya-for-git.svg`, square, drawn for 128 × 128, with only plain SVG.
+`packaging/icons.py` makes the files of Windows and macOS from it, with thicker lines at 24 pixels and below, and they are committed: no build needs its tools.
 
 | Package | File | Sizes |
 | --- | --- | --- |

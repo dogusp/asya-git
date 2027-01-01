@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Asya for Git</title>
+  <!-- A branch leaving the main line, flat, in the light theme's default (blue) accent, as the icon of Asya Mail. Chosen by the owner on 2027-01-01. -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#005db9"/>
+  <path d="M46 34V94" fill="none" stroke="#ffffff" stroke-width="10"/>
+  <path d="M46 76C46 58 84 66 84 46" fill="none" stroke="#7db9f3" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="46" cy="34" r="11" fill="#ffffff"/>
+  <circle cx="46" cy="94" r="11" fill="#ffffff"/>
+  <circle cx="84" cy="42" r="11" fill="#7db9f3"/>
+</svg>

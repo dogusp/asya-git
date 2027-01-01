@@ -101,3 +101,4 @@ becomes a task. Nothing from the vault is copied into this repository.
 - **A native Git client** (2026-12-31, the owner): nothing that belongs to one service alone, such as Copilot, and no AI help. What all three
   services have stays: sign-in, lists of repositories, publishing, pull requests, checks.
 - **Packages** (2026-12-31, the owner): Flatpak, AppImage, `.deb`, `.rpm`, Windows `.exe`, macOS `.dmg`; CI as in Asya Mail and Asya Drive.
+- **Icon** (2027-01-01, the owner): a branch leaving the main line, in the blue of Asya Mail. The drawing is in `packaging/share/`; `packaging/icons.py` makes the other files from it.
