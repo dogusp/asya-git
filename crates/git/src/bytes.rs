@@ -78,9 +78,10 @@ pub(crate) fn mode_on_disk(found: &Metadata) -> u32 {
     if found.is_symlink() { 0o120_000 } else { 0o100_644 }
 }
 
-/// Where a path really leads, with every link on it followed. One that leads nowhere stays as it is.
+/// Where a path really leads, with every link on it followed. One that leads nowhere stays as it is. On Windows it has the usual form, as git and the user
+/// write it.
 pub(crate) fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The SHA-256 of a file as it stands on the disk.

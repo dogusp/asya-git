@@ -99,6 +99,20 @@ fn begun(folder: TempDir, setting: &Setting<'_>, secrets: Arc<MemoryStore>) -> Y
     Yard { core, store, secrets, events, folder }
 }
 
+/// Windows moves and deletes no folder that a program runs in, as git does for a moment after something was opened. A user would try it again.
+pub fn patiently(mut act: impl FnMut() -> std::io::Result<()>) {
+    for _ in 0..1000 {
+        match act() {
+            // `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_DIR_NOT_EMPTY`
+            Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 145)) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return done.unwrap(),
+        }
+    }
+    act().unwrap();
+}
+
 fn trash(folder: Option<PathBuf>) -> Trash {
     Arc::new(move |paths| {
         let mut outcome = Trashed::default();
@@ -107,7 +121,7 @@ fn trash(folder: Option<PathBuf>) -> Trash {
                 Some(folder) => {
                     let number = fs::read_dir(folder).unwrap().count();
                     let now = folder.join(format!("{number}-{}", path.file_name().unwrap().to_string_lossy()));
-                    fs::rename(&path, &now).unwrap();
+                    patiently(|| fs::rename(&path, &now));
                     outcome.went.push(Went { path, now: Some(now) });
                 }
                 None => outcome.stayed.push(Stayed { path, why: Why::NoTrash }),
@@ -137,7 +151,7 @@ impl Yard {
 
     pub fn path(&self, name: &str) -> PathBuf {
         let folder = self.folder.path();
-        if cfg!(windows) { folder.join(name) } else { folder.canonicalize().unwrap().join(name) }
+        dunce::canonicalize(folder).unwrap().join(name)
     }
 
     /// `git` as in a terminal.

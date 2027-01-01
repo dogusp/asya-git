@@ -21,6 +21,7 @@ tracing.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+dunce.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros"] }

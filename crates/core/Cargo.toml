@@ -33,6 +33,7 @@ asya-for-git-auth = { workspace = true, features = ["test-endpoints"] }
 asya-for-git-services = { workspace = true, features = ["test-endpoints"] }
 asya-for-git-system = { workspace = true, features = ["test-support"] }
 base64.workspace = true
+dunce.workspace = true
 proptest.workspace = true
 # A server with a certificate that refuses a sign-in, as in `asya-for-git-helper`, which tests with both too. MIT or Apache-2.0.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }

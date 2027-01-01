@@ -49,7 +49,7 @@ impl Harbour {
     }
 
     fn boat(&self, name: &str) -> Boat {
-        let home = self.0.path().canonicalize().unwrap();
+        let home = dunce::canonicalize(self.0.path()).unwrap();
         Boat { root: home.join(name), home }
     }
 

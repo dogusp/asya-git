@@ -10,7 +10,10 @@
 //! where the disk has none, and with [`Why::Refused`] where the desktop does not say why. Only then is there something to ask the user. Should
 //! Windows delete something all the same, [`Outcome::deleted`] says that too.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[cfg(target_os = "linux")]
 #[path = "trash/linux.rs"]
@@ -96,7 +99,7 @@ pub async fn to_trash(paths: Vec<PathBuf>) -> Outcome {
     for path in paths {
         let looked_at = path.clone();
         let done = match blocking(move || check(&looked_at)).await {
-            Ok(()) => here::take(&path).await,
+            Ok(()) => patiently(|| here::take(&path)).await,
             Err(why) => Err(why),
         };
         match done {
@@ -106,6 +109,21 @@ pub async fn to_trash(paths: Vec<PathBuf>) -> Outcome {
         }
     }
     outcome
+}
+
+/// The milliseconds after which something in use is tried again.
+const IN_USE: [u64; 6] = [50, 100, 200, 400, 800, 1600];
+
+/// Windows moves nothing that a program has open or runs in, were it for a moment: a git that only looks, or a scanner of viruses. So what is in use is tried
+/// again for some seconds. Nothing of it has moved then.
+async fn patiently<F: Future<Output = Result<Done, Why>>>(take: impl Fn() -> F) -> Result<Done, Why> {
+    for wait in IN_USE {
+        match take().await {
+            Err(Why::InUse) => tokio::time::sleep(Duration::from_millis(wait)).await,
+            done => return done,
+        }
+    }
+    take().await
 }
 
 fn check(path: &Path) -> Result<(), Why> {
@@ -150,6 +168,25 @@ mod tests {
             assert!(matches!(stayed.why, Why::Other(_)));
         }
         assert_eq!(to_trash(Vec::new()).await, Outcome::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_is_in_use_for_a_moment_goes_all_the_same() {
+        let tries = std::cell::Cell::new(0);
+        let free_after = |times: usize, then: Result<Done, Why>| {
+            tries.set(0);
+            let tries = &tries;
+            patiently(move || {
+                tries.set(tries.get() + 1);
+                let answer = if tries.get() > times { then.clone() } else { Err(Why::InUse) };
+                async { answer }
+            })
+        };
+        assert_eq!(free_after(3, Ok(Done::InTrash(None))).await, Ok(Done::InTrash(None)));
+        assert_eq!(tries.get(), 4);
+        assert_eq!(free_after(usize::MAX, Err(Why::Gone)).await, Err(Why::InUse), "somebody really works with it");
+        assert_eq!(free_after(0, Err(Why::Denied)).await, Err(Why::Denied));
+        assert_eq!(tries.get(), 1, "nothing else is tried twice");
     }
 
     #[test]

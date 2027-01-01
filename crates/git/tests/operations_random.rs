@@ -21,7 +21,7 @@ use proptest::{
     test_runner::{RngAlgorithm, TestRng, TestRunner},
 };
 
-const FILES: [&str; 3] = ["a", "b", "-c *"];
+const FILES: [&str; 3] = ["a", "b", if cfg!(windows) { "-c [ab]" } else { "-c *" }];
 const BRANCHES: [&str; 2] = ["main", "side"];
 
 /// One step: which operation, numbers that choose what it is about, and after how many times seven milliseconds it is stopped, if at all.

@@ -309,7 +309,13 @@ async fn who_signed_in_is_in_the_list_and_their_token_is_not() {
     yard.store.settle().await.unwrap();
     for file in std::fs::read_dir(yard.path("state")).unwrap().chain(std::fs::read_dir(yard.path("settings")).unwrap()) {
         let file = file.unwrap().path();
-        let content = if file.is_file() { std::fs::read(&file).unwrap() } else { Vec::new() };
+        let content = match std::fs::read(&file) {
+            Ok(content) => content,
+            // The lock of the store that is open: nobody else reads that on Windows.
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(33) => continue,
+            Err(_) if file.is_dir() => continue,
+            Err(error) => panic!("{}: {error}", file.display()),
+        };
         assert!(!String::from_utf8_lossy(&content).contains("made-up-access"), "{}", file.display());
     }
 }

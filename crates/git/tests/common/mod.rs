@@ -27,6 +27,9 @@ pub(crate) struct Harbour {
     _goes_with_it: Option<TempDir>,
 }
 
+/// A part of a file's name that git would take for a pattern. Windows has no `*` in names.
+pub(crate) const PATTERN: &str = if cfg!(windows) { "[abc]" } else { "*" };
+
 /// One repository, driven like in a terminal.
 pub(crate) struct Boat {
     pub(crate) root: PathBuf,
@@ -53,9 +56,9 @@ impl Harbour {
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
-        // Git gives the real path; the temporary folder of macOS is behind a link. On Windows the real path would have another form than that of Git.
+        // Git gives the real path; the temporary folder of macOS is behind a link, and that of Windows may have a short name.
         let folder = &self.folder;
-        if cfg!(windows) { folder.join(name) } else { folder.canonicalize().unwrap().join(name) }
+        dunce::canonicalize(folder).unwrap().join(name)
     }
 
     pub(crate) fn boat(&self, name: &str) -> Boat {

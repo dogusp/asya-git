@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 asya-for-git-diff.workspace = true
 asya-for-git-model.workspace = true
+dunce.workspace = true
 secrecy.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

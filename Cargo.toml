@@ -27,6 +27,8 @@ cxx = "1.0.206"
 cxx-qt = "0.10.0"
 cxx-qt-build = "0.10.0"
 cxx-qt-lib = { version = "0.10.0", default-features = false }
+# Real paths without `\\?\` on Windows, which git does not take. Nothing else is in it. CC0-1.0 or MIT-0.
+dunce = "1.0.5"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 getrandom = { version = "0.4.4", default-features = false }
 http-body-util = "0.1.5"

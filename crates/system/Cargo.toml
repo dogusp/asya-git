@@ -100,7 +100,7 @@ security-framework = "3.7.0"
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 
 # The workspace's lints, but `unsafe` is refused and not forbidden. Five small files allow it, each with its reason at the top:
 # `trash/windows.rs`, `single/windows_front.rs`, `single/windows_rights.rs`, `notify/macos.rs` and `appearance/macos.rs`. Nothing of them is

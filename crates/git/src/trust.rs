@@ -270,7 +270,7 @@ async fn waiting_commands(git_dir: PathBuf) -> Result<Vec<(Option<String>, Vec<u
             let place = git_dir.join(name);
             // Git makes no links here. One could lead to another list where git runs, or to one that comes later.
             let real = name.split('/').fold(bytes::real(&git_dir), |place, part| place.join(part));
-            if place.symlink_metadata().is_ok() && place.canonicalize().ok().as_ref() != Some(&real) {
+            if place.symlink_metadata().is_ok() && dunce::canonicalize(&place).ok().as_ref() != Some(&real) {
                 return Err(io::Error::other("the list of the rebase lies elsewhere"));
             }
             match place.metadata() {
@@ -342,7 +342,7 @@ fn files_in(command: &[u8], folders: &[PathBuf]) -> Vec<PathBuf> {
         .into_iter()
         .filter_map(bytes::path)
         .flat_map(|word| folders.iter().map(move |folder| folder.join(&word)))
-        .filter_map(|file| file.canonicalize().ok())
+        .filter_map(|file| dunce::canonicalize(file).ok())
         .filter(|file| file.is_file() && homes.iter().any(|home| file.starts_with(home)))
         .collect();
     files.into_iter().collect()

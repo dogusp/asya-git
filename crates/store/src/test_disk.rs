@@ -97,8 +97,9 @@ impl TestDisk {
         self.inner(|inner| inner.names.get(Path::new(file)).map(|&content| inner.contents[content].0.clone()))
     }
 
+    /// With `/` on every system.
     pub(crate) fn names(&self) -> Vec<String> {
-        self.inner(|inner| inner.names.keys().map(|name| name.display().to_string()).collect())
+        self.inner(|inner| inner.names.keys().map(|name| name.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")).collect())
     }
 
     pub(crate) fn holds(&self, bytes: &[u8]) -> bool {

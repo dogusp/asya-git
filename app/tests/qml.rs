@@ -172,8 +172,9 @@ fn run(file: &str) {
     assert!(output.status.success() && totals.contains(" 0 failed"), "{file}:\n{words}");
     assert!(!totals.starts_with("Totals: 0 passed"), "{file} has no tests:\n{words}");
     // Qt's platform without a screen has "Sans Serif" as its font, which no Mac has; the app has the one of the system. Qt says once that it looked
-    // for another.
-    let is_of_no_screen = |line: &str| cfg!(target_os = "macos") && line.contains(r#"uses of missing font family "Sans Serif""#);
+    // for another. On Windows that platform looks for fonts beside Qt's libraries, where there are none; the app has those of the system.
+    let of_no_screen = if cfg!(target_os = "macos") { r#"uses of missing font family "Sans Serif""# } else { "Cannot find font directory" };
+    let is_of_no_screen = |line: &str| !cfg!(target_os = "linux") && line.contains(of_no_screen);
     let warnings: Vec<_> = words
         .lines()
         .filter(|line| line.starts_with("QWARN") || line.contains("Warning:") || line.contains("Error: "))

@@ -8,10 +8,11 @@ use std::{fs, path::PathBuf, pin::Pin};
 
 use asya_for_git_git::{CommitRequest, Control, Gone, Part, Picked, Takes, Trashed, UndoState, Wanted};
 use asya_for_git_model::FailureKind;
-use common::{Harbour, changes, chosen, commit, contents, kind, no_trash, path, read, request, status, trash};
+use common::{Harbour, PATTERN, changes, chosen, commit, contents, kind, no_trash, path, read, request, status, trash};
 
 #[tokio::test]
 async fn only_what_was_chosen_goes_in() {
+    let new = &*format!("-new {PATTERN}");
     for format in ["sha1", "sha256"] {
         let harbour = Harbour::new();
         let boat = harbour.init("a", &[&format!("--object-format={format}")]);
@@ -24,20 +25,20 @@ async fn only_what_was_chosen_goes_in() {
         boat.git(&["add", "two"]);
         boat.write("two", "staged and more\n");
         fs::remove_file(boat.root.join("gone")).unwrap();
-        fs::rename(boat.root.join("old name"), boat.root.join("-new *")).unwrap();
-        boat.git(&["add", "-A", "--", "old name", "./-new *"]);
+        fs::rename(boat.root.join("old name"), boat.root.join(new)).unwrap();
+        boat.git(&["add", "-A", "--", "old name", &format!("./{new}")]);
         let repository = harbour.open(&boat).await;
-        let done = commit(&repository, "Two\nlines", &["one", "gone", "-new *"]).await.unwrap();
+        let done = commit(&repository, "Two\nlines", &["one", "gone", new]).await.unwrap();
         assert_eq!((boat.id("HEAD"), done.index_behind), (done.id, None));
         assert_eq!(boat.git(&["log", "-1", "--format=%s"]), "Two lines");
-        assert_eq!(boat.git(&["show", "--no-renames", "--name-status", "--format="]), "A\t-new *\nD\tgone\nD\told name\nM\tone");
+        assert_eq!(boat.git(&["show", "--no-renames", "--name-status", "--format="]), format!("A\t{new}\nD\tgone\nD\told name\nM\tone"));
         // What was staged of another file is as it was.
         assert_eq!((boat.git(&["show", ":two"]), read(&boat, "two").as_str()), ("staged".into(), "staged and more\n"));
         assert_eq!(status(&repository).await.changes.len(), 1);
 
         repository.take_back(done.undo, &Control::default()).await.unwrap();
         assert_eq!((boat.id("HEAD"), read(&boat, "one").as_str()), (first, "changed\n"));
-        assert_eq!(boat.git(&["diff", "--cached", "--name-only", "--no-renames"]), "-new *\nold name\ntwo");
+        assert_eq!(boat.git(&["diff", "--cached", "--name-only", "--no-renames"]), format!("{new}\nold name\ntwo"));
     }
 }
 

@@ -107,7 +107,7 @@ fn lock(text: &str, said: &Said<'_>) -> Option<FailureKind> {
             .map(PathBuf::from)
             .or_else(|| Some(format!("{}.lock", between(line, "could not lock config file ", ": File exists")?).into()))?;
         let file = said.folder.join(named);
-        let folder = file.parent()?.canonicalize().ok()?;
+        let folder = dunce::canonicalize(file.parent()?).ok()?;
         let is_lock = file.extension().is_some_and(|ending| ending == "lock");
         let is_ours = said.git_dirs.iter().any(|git_dir| folder.starts_with(bytes::real(git_dir)));
         (is_lock && is_ours).then_some(FailureKind::Locked(file))

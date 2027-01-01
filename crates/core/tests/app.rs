@@ -9,7 +9,7 @@ use std::{fs, time::Duration};
 use asya_for_git_core::{Arrival, ChangeFilter, Checkout, CloneRequest, Command, Event, Opening, OwnSettings, Revoked};
 use asya_for_git_model::{Account, AccountId, FailureKind, Host, RemoteAddress, RemoteName, Revision, ServiceKind};
 use asya_for_git_system::{secrets::SecretStore as _, single::Request};
-use common::{Yard, branch, commit, done, path, run, yard, yard_with};
+use common::{Yard, branch, commit, done, path, patiently, run, yard, yard_with};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use wiremock::{
@@ -40,7 +40,7 @@ async fn a_folder_that_is_gone_is_marked_and_can_be_found_again() {
     let root = yard.boat("lamp", &[]);
     let id = yard.core.add(&root).await.unwrap();
     assert_eq!(yard.core.add(&root).await.unwrap(), id, "it is in the list once");
-    fs::rename(&root, yard.path("moved")).unwrap();
+    patiently(|| fs::rename(&root, yard.path("moved")));
     let Err(failure) = yard.core.open(id).await else { panic!("it is gone") };
     assert!(matches!(failure.kind, FailureKind::RepositoryGone(_)));
     assert!(yard.core.repositories("")[0].rows[0].is_missing);
@@ -66,7 +66,7 @@ async fn a_worktree_that_is_gone_never_becomes_the_repository_around_it() {
     assert_eq!(repo.branch(), Some(branch("oar")));
     assert_eq!(main.branches("").await.unwrap_err().kind, FailureKind::Cancelled, "it was left");
 
-    fs::remove_dir_all(&tree).unwrap();
+    patiently(|| fs::remove_dir_all(&tree));
     fs::create_dir(&tree).unwrap();
     fs::write(root.join("a"), "two\n").unwrap();
     for failure in [run(&repo, commit("no")).await.unwrap_err(), repo.refresh().await.unwrap_err()] {
@@ -96,7 +96,7 @@ async fn another_repository_in_the_folder_of_a_worktree_is_not_this_one() {
     let Opening::Ready(repo) = yard.core.open_worktree(id, &tree).await.unwrap() else { panic!("it starts nothing") };
     assert_eq!(yard.store.state().repository(id).unwrap().last_worktree.as_deref(), Some(tree.as_path()));
     repo.leave();
-    fs::remove_dir_all(&tree).unwrap();
+    patiently(|| fs::remove_dir_all(&tree));
     yard.boat("oar", &[("other", "other\n")]);
 
     let Err(failure) = yard.core.open_worktree(id, &tree).await else { panic!("it is another one") };
@@ -204,7 +204,7 @@ async fn remotes_are_remembered_over_a_restart() {
     }
 
     fs::remove_dir_all(yard.path("copy")).unwrap();
-    fs::remove_dir_all(&strange).unwrap();
+    patiently(|| fs::remove_dir_all(&strange));
     let yard = yard.again().await;
     let Err(failure) = yard.core.open(id).await else { panic!("it is gone") };
     assert!(matches!(failure.kind, FailureKind::RepositoryGone(_)));

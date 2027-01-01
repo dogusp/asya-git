@@ -6,7 +6,7 @@ mod common;
 
 use asya_for_git_git::{Compared, Content, DiffOptions, MergePreview, ReadDiff, Repository, STASH_MARK, Seen, Source, Wanted};
 use asya_for_git_model::{ChangeKind, DiffContent, LineKind, NotShown, ObjectId, Revision};
-use common::{Harbour, object, path};
+use common::{Harbour, PATTERN, object, path};
 
 fn wanted(name: &str) -> Wanted {
     Wanted { path: path(name), from: None, kind: ChangeKind::Modified, untracked: false }
@@ -66,14 +66,15 @@ async fn new_files_that_git_does_not_know() {
     boat.commit("One");
     boat.write("-", "dash\n");
     boat.write("--output=x", "option\n");
-    boat.write("star *", "star\n");
+    let star = &format!("star {PATTERN}");
+    boat.write(star, "star\n");
     boat.write("empty", "");
     boat.write("picture", b"\x00\x01\x02");
     boat.write("nested/file", "x");
     boat.git(&["init", "-q", "nested"]);
     let repository = harbour.open(&boat).await;
     let new = |name: &str| Wanted { untracked: true, kind: ChangeKind::Added, ..wanted(name) };
-    for (name, line) in [("-", "+dash"), ("--output=x", "+option"), ("star *", "+star")] {
+    for (name, line) in [("-", "+dash"), ("--output=x", "+option"), (star.as_str(), "+star")] {
         let diff = one(&repository, &Compared::WorkingTree, &new(name)).await;
         assert_eq!((lines(&diff), &diff.file().path, diff.file().kind), (vec![line.to_owned()], &path(name), ChangeKind::Added));
         assert!(diff.lines_can_be_chosen());

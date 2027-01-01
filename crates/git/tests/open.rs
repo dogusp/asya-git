@@ -345,7 +345,7 @@ async fn a_script_counts_with_its_content() {
     program(&boat, "tools/clean", "ran");
     boat.git(&["config", "filter.own.clean", "sh 'tools/clean' %f"]);
     let before = programs(&harbour, &boat).await;
-    let scripts = vec![fs::canonicalize(boat.root.join("tools/clean")).unwrap()];
+    let scripts = vec![dunce::canonicalize(boat.root.join("tools/clean")).unwrap()];
     let wanted = Starts::Setting { key: "filter.own.clean".into(), value: "sh 'tools/clean' %f".into(), scripts };
     assert_eq!(before.list().iter().map(|program| &program.starts).collect::<Vec<_>>(), [&wanted]);
     program(&boat, "tools/clean", "something else");
@@ -363,7 +363,7 @@ async fn the_commands_of_a_waiting_rebase_are_seen() {
     let before = programs(&harbour, &boat).await;
     let starts: Vec<_> = before.list().iter().map(|program| program.starts.clone()).collect();
     let wanted = [
-        Starts::Rebase { command: "tools/check".into(), scripts: vec![fs::canonicalize(boat.root.join("tools/check")).unwrap()] },
+        Starts::Rebase { command: "tools/check".into(), scripts: vec![dunce::canonicalize(boat.root.join("tools/check")).unwrap()] },
         Starts::Rebase { command: "true".into(), scripts: Vec::new() },
     ];
     assert_eq!(starts, wanted);

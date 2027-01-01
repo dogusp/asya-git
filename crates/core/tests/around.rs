@@ -12,7 +12,7 @@ use asya_for_git_core::{
     View, Wanted,
 };
 use asya_for_git_model::{FailureKind, ObjectId, RefName, RemoteAddress, RemoteName};
-use common::{Setting, Yard, branch, commit, done, path, run, yard, yard_of};
+use common::{Setting, Yard, branch, commit, done, path, patiently, run, yard, yard_of};
 use tokio_util::sync::CancellationToken;
 
 /// A clone of a folder that the user chose.
@@ -49,7 +49,7 @@ async fn a_folder_that_was_deleted_for_good_is_told() {
     let root = yard.boat("lamp", &[("a", "one\n")]);
     let id = yard.core.add(&root).await.unwrap();
     let repo = yard.open(&root).await;
-    fs::remove_dir_all(&root).unwrap();
+    patiently(|| fs::remove_dir_all(&root));
     yard.until(|| yard.heard(&Event::Gone(id))).await;
     assert!(yard.store.state().repository(id).unwrap().missing);
     assert!(matches!(run(&repo, commit("second")).await.unwrap_err().kind, FailureKind::RepositoryGone(_)));
