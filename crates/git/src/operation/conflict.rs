@@ -36,7 +36,7 @@ pub struct Solved {
 
 impl Repository {
     /// Takes one side of a file whole. If that side deleted it, it goes. The answer is the number of the [`Undo`](super::Undo) that keeps the file as it was; what is
-    /// solved one after the other shares it, each file as a tree of its own in the order they were solved.
+    /// solved one after the other shares it, each file in a commit of its own in the order they were solved.
     ///
     /// # Errors
     /// `ChangedMeanwhile` if the file is not in conflict any more.
@@ -51,17 +51,18 @@ impl Repository {
         let own = course.own_index().await?;
         course.reset_index(&own, None).await?;
         course.take_from_disk(Some(&own), std::slice::from_ref(file)).await?;
-        let tree = course.tree_of(&own).await?;
+        // As a commit from the start: a record of trees would make one for each of them every time it is written.
+        let held = course.held(&course.tree_of(&own).await?).await?;
         // Many files are solved one after the other. As one record they don't push out what was done before.
         let kept = if let Some(mut kept) = course.newest(Takes::Solve).await? {
-            if !kept.record.kept.contains(&tree) {
-                kept.record.kept.push(tree);
+            if !kept.record.kept.contains(&held) {
+                kept.record.kept.push(held);
                 course.rewrite_record(&mut kept).await?;
             }
             kept
         } else {
             let mut record = Record::new(&course, Takes::Solve);
-            record.kept.push(tree);
+            record.kept.push(held);
             record.finished = true;
             course.keep(record).await?
         };
@@ -83,7 +84,8 @@ impl Repository {
     /// Takes the files as they stand on the disk; one that is gone is deleted. With `anyway` also those that still have marks in them.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if one of them is not in conflict any more.
+    /// `ChangedMeanwhile` if one of them is not in conflict any more, `Conflicts` with submodules that are not here: for them a side has to be chosen
+    /// ([`solve_with`](Self::solve_with)). The others are solved then.
     pub async fn mark_solved(&self, files: &[RepoPath], anyway: bool, control: &Control) -> Result<Solved, Failure> {
         let course = Course::begin(self, control).await?;
         let status = course.status().await?;
@@ -93,8 +95,9 @@ impl Repository {
             change.and_then(|change| change.conflict).and_then(|conflict| conflict.marks).is_some_and(|marks| marks > 0)
         };
         let (marks, good): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|file| !anyway && marked(file));
-        course.take_from_disk(None, &good).await?;
-        Ok(Solved { marks })
+        // The folder of a submodule that was not fetched says nothing, so a side has to be chosen.
+        let stays = course.take_from_disk(None, &good).await?;
+        if stays.is_empty() { Ok(Solved { marks }) } else { Err(Failure::new(FailureKind::Conflicts(stays))) }
     }
 }
 

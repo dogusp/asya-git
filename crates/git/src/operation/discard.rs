@@ -300,6 +300,12 @@ impl Course<'_> {
             FailureKind::Unknown => Failure { kind: FailureKind::ChangedMeanwhile, ..failure },
             _ => failure,
         })?;
+        let is_file = |place: &Path| place.symlink_metadata().is_ok_and(|found| found.is_file());
+        if is_there && is_file(&from) && is_file(&made) {
+            // Git knows only whether a file can be run. One that nobody else may read stays so.
+            let kept = from.metadata().and_then(|found| fs::set_permissions(&made, found.permissions()));
+            kept.map_err(|error| of_system(&from, &error))?;
+        }
         Ok(Some(made).filter(|made| made.symlink_metadata().is_ok()))
     }
 }
@@ -360,7 +366,11 @@ fn bring(from: &Path, to: &Path, over: bool) -> io::Result<()> {
 /// Moves a file to a place where none is. If there is one by now, somebody else wrote it, and it stays.
 fn put(from: &Path, to: &Path) -> io::Result<()> {
     match fs::hard_link(from, to) {
-        Ok(()) => fs::remove_file(from),
+        Ok(()) => {
+            // It is in its place. Its first name is in a folder of ours, which goes anyway; Windows may keep that of a read-only file a little longer.
+            let _ = fs::remove_file(from);
+            Ok(())
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
         // Not every disk has a second name for a file.
         Err(_) if to.symlink_metadata().is_err() => fs::rename(from, to),

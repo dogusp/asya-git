@@ -3,10 +3,10 @@
 //! It does not matter who began it, this app or a terminal.
 //! *Can lose*: what was solved so far, when it is given up or a commit is left out. That is behind an [`Undo`](super::Undo) that only keeps.
 
-use asya_for_git_model::{Failure, FailureKind, ObjectId, Operation, OperationKind, RepoPath, Status, Tracking};
+use asya_for_git_model::{Change, Failure, FailureKind, ObjectId, Operation, OperationKind, RepoPath, Status, Tracking};
 
 use super::{
-    Control, Course, Joined, Takes,
+    Control, Course, Joined, NO_FOLDER_RENAMES, Takes,
     keep::{Kept, Record},
 };
 use crate::{Repository, run::Output};
@@ -28,7 +28,9 @@ impl Repository {
         let mut kept = course.record_of(&status, &operation).await?;
         // Somebody may have worked on a file after it was marked as solved. In a rebase git wants everything that changed.
         let all = operation.kind == OperationKind::Rebase;
-        let changes = status.changes.iter().filter(|change| change.tracking == Tracking::Tracked && (change.staged || all));
+        // What is staged of a submodule is the commit that is wanted. Its folder is still at the old one, and nobody has to bring it along before.
+        let is_wanted = |change: &&Change| change.tracking == Tracking::Tracked && change.submodule.is_none() && (change.staged || all);
+        let changes = status.changes.iter().filter(is_wanted);
         let before = course.staged_tree().await?;
         course.take_changes(None, changes.map(|change| (&change.path, change.from.as_ref(), change.kind))).await?;
         if course.staged_tree().await? != before {
@@ -60,7 +62,7 @@ impl Repository {
         let kept = course.record_of(&status, &operation).await?;
         course.keep_solutions(&status, &operation, None).await?;
         course.go_on()?;
-        let (command, _message) = course.with_message(course.command(name).option("--skip"), &kept)?;
+        let (command, _message) = course.with_message(course.command(name).setting(NO_FOLDER_RENAMES).option("--skip"), &kept)?;
         let ended = course.hooked(command).await;
         let other = operation.other.or(operation.before).ok_or_else(|| Failure::new(FailureKind::ChangedMeanwhile))?;
         course.still_waits(&ended).await?;
@@ -113,7 +115,8 @@ impl Course<'_> {
         };
         let (name, own_commit) = match operation.kind {
             OperationKind::Rebase => {
-                let (command, _space) = self.with_message(self.command("rebase").option("--continue"), kept)?;
+                let command = self.command("rebase").setting(NO_FOLDER_RENAMES).option("--continue");
+                let (command, _space) = self.with_message(command, kept)?;
                 return self.hooked(command).await;
             }
             OperationKind::CherryPick => ("cherry-pick", message.is_some() || !hooks),
@@ -127,7 +130,7 @@ impl Course<'_> {
                 return Ok(ended);
             }
         }
-        self.hooked(self.command(name).option("--continue")).await
+        self.hooked(self.command(name).setting(NO_FOLDER_RENAMES).option("--continue")).await
     }
 
     /// The record that was made when it began, or one for what began in a terminal.
@@ -193,7 +196,7 @@ fn conflicts(status: &Status) -> Vec<RepoPath> {
 }
 
 /// Files with changes that Git knows, with the old names of those that have a new one.
-fn tracked(status: &Status, wanted: impl Fn(&asya_for_git_model::Change) -> bool) -> Vec<RepoPath> {
+fn tracked(status: &Status, wanted: impl Fn(&Change) -> bool) -> Vec<RepoPath> {
     let known = status.changes.iter().filter(|change| change.tracking == Tracking::Tracked && wanted(change));
     known.flat_map(|change| std::iter::once(change.path.clone()).chain(change.from.clone())).collect()
 }

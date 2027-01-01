@@ -23,6 +23,7 @@ mod discard;
 mod index;
 mod join;
 mod keep;
+mod missing;
 mod remote;
 mod reset;
 mod rewrite;
@@ -48,7 +49,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard, mpsc::UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Repository, bytes,
+    Repository,
+    bytes::{self, Malformed},
     failure::of_system,
     run::{Asking, Command, Output},
 };
@@ -106,6 +108,11 @@ impl Control {
         }
     }
 }
+
+/// For commits that are made again one by one and for a stash that comes back. If a folder has another name here, git would carry a new file of theirs into it, and
+/// onto an ignored one that stands there. No look beforehand can tell where. So each file comes back under the name it has in its commit. A merge keeps what
+/// git does: there the whole result is known before it begins.
+pub(crate) const NO_FOLDER_RENAMES: &str = "merge.directoryRenames=false";
 
 /// Whose turn it is, for each repository that is open: by the folder all its worktrees share.
 static TURNS: LazyLock<Lock<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(Lock::default);
@@ -228,21 +235,25 @@ impl<'a> Course<'a> {
         self.unknown(crate::read::parse_paths(&command.no_paths().done().await?.stdout)?).await
     }
 
-    /// The same for commits that are made again or taken back one by one. Every file they touch can come to the disk: one that a commit adds and a later one
-    /// deletes, and one that is changed there and gone here, which git writes for the user to decide.
-    pub(crate) async fn in_the_way_of_steps(&self, commits: &[ObjectId]) -> Result<Vec<RepoPath>, Failure> {
+    /// The same for commits that are made again, or taken back with `back`, one by one. Every file they touch can come to the disk: one that a commit adds and a
+    /// later one deletes, and one that is changed there and gone here, which git writes for the user to decide. Only what every one of them takes away never does.
+    pub(crate) async fn in_the_way_of_steps(&self, commits: &[ObjectId], back: bool) -> Result<Vec<RepoPath>, Failure> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let command = self.repository.command("log").options(&["--stdin", "--no-walk=unsorted", "--format=", "--name-only", "-z"]);
+        let command = self.repository.command("log").options(&["--stdin", "--no-walk=unsorted", "--format=", "--name-status", "-z"]);
         let command = command.options(&["--no-renames", "--diff-merges=first-parent", "--root", "--no-ext-diff", "--no-show-signature"]);
         let input = commits.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
-        self.unknown(crate::read::parse_paths(&command.input(input).done().await?.stdout)?).await
+        let answer = command.input(input).done().await?;
+        let takes_away: &[u8] = if back { b"A" } else { b"D" };
+        let steps = bytes::records(&answer.stdout, 2)?.into_iter().filter(|step| step[0] != takes_away);
+        let files = steps.map(|step| RepoPath::new(step[1]).map_err(|_| Malformed("the path of a file"))).collect::<Result<Vec<_>, _>>()?;
+        self.unknown(files).await
     }
 
     /// Files that nothing would keep if git put the changes of tracked files aside or gave them up: those that Git does not know and that stand where a
     /// tracked one is gone, as in a folder that took its place. `git stash` and `git reset` take them away without a word. What stands under the name of a
-    /// changed file itself goes along with the changes, and with `new_files` so does what the status calls new.
+    /// changed file itself, its old one too, goes along with the changes, and with `new_files` so does what the status calls new.
     pub(crate) async fn beside_changes(&self, status: &Status, new_files: bool) -> Result<Vec<RepoPath>, Failure> {
         let files = self.unknown(busy(status)).await?;
         Ok(self.without_those_along(files, status, new_files))
@@ -256,10 +267,13 @@ impl<'a> Course<'a> {
             root.and_then(|root| bytes::in_folder(root, file))
                 .is_none_or(|place| place.symlink_metadata().is_ok_and(|found| found.is_dir()))
         };
-        files.retain(|file| {
-            is_folder(file)
-                || !status.changes.iter().any(|change| change.path == *file && (new_files || change.tracking == Tracking::Tracked))
-        });
+        let goes_along = |file: &RepoPath| {
+            status.changes.iter().any(|change| {
+                let is_old_name = change.kind == ChangeKind::Renamed && change.from.as_ref() == Some(file);
+                is_old_name || (change.path == *file && (new_files || change.tracking == Tracking::Tracked))
+            })
+        };
+        files.retain(|file| is_folder(file) || !goes_along(file));
         files
     }
 

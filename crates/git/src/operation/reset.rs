@@ -33,6 +33,7 @@ impl Repository {
         let to = course.commit_of(&Revision::Object(to.clone())).await?;
         let changed = status.changes.iter().any(|change| change.tracking == Tracking::Tracked);
         if kind == ResetKind::Hard {
+            course.bring_files(Some(seen), &to).await?;
             course.nothing_in_the_way(Some(seen), &to).await?;
             if changed {
                 course.can_be_put_aside(&status, false).await?;

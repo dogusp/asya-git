@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs,
     path::Path,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use asya_for_git_git::{
@@ -16,7 +16,10 @@ use asya_for_git_git::{
 };
 use asya_for_git_model::{ChangeKind, Failure, ObjectId, RefName, Revision, Tracking};
 use common::{Boat, Harbour, branch, chosen, contents, look, status, text, trash};
-use proptest::prelude::*;
+use proptest::{
+    prelude::*,
+    test_runner::{RngAlgorithm, TestRng, TestRunner},
+};
 
 const FILES: [&str; 3] = ["a", "b", "-c *"];
 const BRANCHES: [&str; 2] = ["main", "side"];
@@ -24,7 +27,7 @@ const BRANCHES: [&str; 2] = ["main", "side"];
 /// One step: which operation, numbers that choose what it is about, and after how many times seven milliseconds it is stopped, if at all.
 type Choice = (u8, usize, usize, Option<u8>);
 /// The steps of the user, who may do what they like with their own files. All others are ours.
-const USERS: [u8; 12] = [0, 1, 2, 3, 4, 23, 24, 25, 26, 27, 28, 29];
+const USERS: [u8; 15] = [0, 1, 2, 3, 4, 23, 24, 25, 26, 27, 28, 29, 33, 34, 35];
 
 /// Whatever stands there goes: a file, a link or a folder. That is the user's own doing.
 fn clear(place: &Path) {
@@ -99,6 +102,21 @@ async fn step(
         31 => {
             repository.unstage(&[common::path(file)], control).await?;
         }
+        // A submodule at one of its commits, and a folder that a sparse checkout leaves out.
+        33 => {
+            boat.try_git(&["-C", "part", "checkout", "-q", if two == 0 { "main" } else { "main^" }]);
+        }
+        34 => {
+            let whole = ["sparse-checkout", "disable"];
+            let less = ["sparse-checkout", "set", "--no-cone", "/*", "!/out/"];
+            boat.try_git(if two == 0 { &less[..] } else { &whole });
+        }
+        35 => {
+            if boat.root.join("out/c").is_file() {
+                let old = fs::read_to_string(boat.root.join("out/c")).unwrap();
+                boat.write("out/c", format!("{old}line {count}\n"));
+            }
+        }
         5 | 6 => {
             let files = now.changes.iter().skip(one % 2).map(|change| Picked { file: Wanted::from(change), part: Part::Whole }).collect();
             let commit =
@@ -106,7 +124,16 @@ async fn step(
             repository.commit(&commit, control).await?;
         }
         7 => {
-            let changes: Vec<_> = now.changes.iter().skip(one % 2).cloned().collect();
+            // One with a submodule in it is refused as a whole, and `out/c` is never to be deleted.
+            let changes: Vec<_> = now
+                .changes
+                .iter()
+                .filter(|change| {
+                    change.submodule.is_none() && (change.path != common::path("out/c") || change.kind == ChangeKind::Modified)
+                })
+                .skip(one % 2)
+                .cloned()
+                .collect();
             repository.discard(&changes, trash, control).await?;
         }
         8 => {
@@ -147,6 +174,10 @@ async fn step(
         }
         14 => {
             if two == 0 {
+                if boat.git(&["rev-list", "--max-parents=0", "--branches"]).contains(some.as_str()) {
+                    // The way back of a first commit deletes everything, also what the check below looks for.
+                    return Ok(());
+                }
                 repository.revert(&[some], control).await?
             } else {
                 repository.cherry_pick(&[some], None, control).await?
@@ -201,6 +232,11 @@ async fn run(choices: Vec<Choice>) {
     for file in FILES {
         boat.write(file, format!("{file}\n1\n2\n3\n"));
     }
+    boat.write("out/c", "out\n");
+    let part = harbour.init("part", &[]);
+    part.commit("One of the part");
+    part.commit("Two of the part");
+    boat.git(&["submodule", "add", "-q", part.root.to_str().unwrap(), "part"]);
     boat.commit("One");
     boat.git(&["branch", "side"]);
     boat.write(".git/info/exclude", ".env\n");
@@ -231,21 +267,35 @@ async fn run(choices: Vec<Choice>) {
             let gone: Vec<_> = before.commits.iter().filter(|id| !now.objects.contains(*id)).collect();
             assert!(gone.is_empty(), "{choice:?} {answer:?} lost {gone:?}");
         }
+        // Nobody ever deletes these two. So no commit is without them, wherever they stand on the disk.
+        let there =
+            boat.git(&["log", "--branches", "--format=", "--diff-filter=D", "--name-only", "--no-renames", "-m", "--", "part", "out/c"]);
+        assert!(there.is_empty(), "{choice:?} {answer:?} took out {there}");
         assert!(!boat.git_dir().join("index.lock").exists(), "{choice:?} {answer:?} left a lock");
         before = now;
     }
 }
 
 fn choice() -> impl Strategy<Value = Choice> {
-    (0..33_u8, 0..3_usize, 0..2_usize, proptest::option::weighted(0.2, 0..20_u8))
+    (0..36_u8, 0..3_usize, 0..2_usize, proptest::option::weighted(0.2, 0..20_u8))
 }
 
-proptest! {
+/// Chance decides, but each run says with what it began: `ASYA_TEST_SEED` with that number makes the same steps again.
+#[test]
+fn nothing_is_ever_lost() {
+    let given = std::env::var("ASYA_TEST_SEED").ok().map(|seed| seed.parse::<u64>().unwrap());
+    let now = || u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() % u128::from(u64::MAX)).unwrap();
+    let seed = given.unwrap_or_else(now);
+    let mut bytes = [0; 32];
+    bytes[..8].copy_from_slice(&seed.to_le_bytes());
     // Each case starts git some hundred times. Few long ones find more than many short ones, and with so few steps no record is given up for a newer one.
-    #![proptest_config(ProptestConfig { cases: 12, max_shrink_iters: 60, ..ProptestConfig::default() })]
-
-    #[test]
-    fn nothing_is_ever_lost(choices in proptest::collection::vec(choice(), 5..12)) {
+    let config = ProptestConfig { cases: 12, max_shrink_iters: 60, failure_persistence: None, ..ProptestConfig::default() };
+    let mut runner = TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &bytes));
+    let ended = runner.run(&proptest::collection::vec(choice(), 5..12), |choices| {
         tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(run(choices));
+        Ok(())
+    });
+    if let Err(error) = ended {
+        panic!("ASYA_TEST_SEED={seed}\n{error}");
     }
 }

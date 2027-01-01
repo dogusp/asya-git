@@ -27,6 +27,11 @@ process-wrap = { version = "11.1.0", default-features = false, features = ["toki
 [target."cfg(windows)".dependencies]
 process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "job-object", "creation-flags"] }
 
+# In a Flatpak git runs at the host. `flatpak-spawn` takes what it must not show to everybody from a descriptor, and giving one to a program needs `unsafe`.
+[target."cfg(target_os = \"linux\")".dependencies]
+command-fds = { version = "0.3.3", features = ["tokio"] }
+tokio = { workspace = true, features = ["net"] }
+
 [dev-dependencies]
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

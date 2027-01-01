@@ -44,12 +44,13 @@ Which package it is, for the notice of a new version, says one word in a file:
 Git, editors and terminals run at the host; the manifest says why, and each permission has its reason there. `flatpak/permissions.txt` is what the test
 expects of the finished package: a permission more or less fails it. The list of the crates is made from `Cargo.lock` at each build. What the app does for it:
 
-- **Git** is started as `/usr/bin/flatpak-spawn --host --watch-bus --env-fd=<n> --directory=<folder> git ...`. The environment goes through the descriptor, each
-  variable as `NAME=value` with a zero byte at its end, and not by `--env=`, which every user of the computer could read in the list of processes. At the host only
-  these variables and those of the user's session are set.
+- **Git** is started as `flatpak-spawn --host --watch-bus --env-fd=8 --forward-fd=9 --unset-env=... --directory=<folder> /bin/sh -c <script> sh <count> [<name=value>...] <git> ...`
+  (flatpak-xdg-utils 1.0.5 or newer; `crates/git/src/run/host.rs`). The environment goes through descriptor 8, each variable as `NAME=value` with a zero byte at its end, and
+  not by `--env=`, which every user of the computer could read in the list of processes. Only a value that is not Unicode, a path, goes as an argument: the bus can't carry it.
+- **The end of a run** is when the script closes descriptor 9, which Git does not get. `flatpak-spawn` itself can end, even with 0, while Git still writes at the host.
 - **Variables that Git must not see** are taken out with `--unset-env=<name>`: the session at the host can have some, and an empty value is not the same as none.
-- **To stop Git,** SIGINT: `flatpak-spawn` hands it to the whole group at the host, hooks included, and SIGTERM to Git alone. SIGKILL ends only `flatpak-spawn`; with
-  `--watch-bus` the group at the host gets SIGINT then, and nobody waits for its end.
+- **To stop Git,** SIGINT: `flatpak-spawn` hands it to the whole group at the host, hooks included, and SIGTERM to Git alone. After five seconds the host is asked to kill
+  the group, and its end is still awaited. Only if the app itself is killed nobody waits: with `--watch-bus` the group gets SIGINT then.
 - **The helper** is named to Git by its path at the host: `app-path` in `/.flatpak-info`, then `/bin/asya-for-git-helper`. That path changes with each update, so
   it is read at every start. Its socket is in `$XDG_RUNTIME_DIR/app/<id>`, which is the same place on both sides.
 - **Files for Git** (messages, lists, an index of our own) have to be where both sides see the same: in the repository, in `/tmp`, in `$XDG_RUNTIME_DIR/app/<id>` or in

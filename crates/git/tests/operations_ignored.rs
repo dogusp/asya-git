@@ -217,3 +217,135 @@ async fn a_folder_that_became_a_link_is_committed() {
     repository.take_back(undo, &Control::default()).await.unwrap();
     assert!(exists(&boat.root.join("real/a")) && fs::read_link(boat.root.join("folder")).is_ok());
 }
+
+/// `main` gave the folder `old` another name. `side` puts a new file into it, and where git would carry that an ignored one stands.
+fn renamed_folder(harbour: &Harbour) -> (Boat, ObjectId) {
+    let boat = harbour.init("a", &[]);
+    boat.write("old/a", "1\n2\n3\n4\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.write("old/kept", "theirs\n");
+    let side = boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    boat.git(&["mv", "old", "renamed"]);
+    boat.commit("Another name");
+    boat.write(".git/info/exclude", "renamed/kept\n");
+    boat.write("renamed/kept", "mine\n");
+    (boat, side)
+}
+
+#[tokio::test]
+async fn a_folder_with_another_name_leads_nothing_onto_one() {
+    for what in ["pick", "rebase", "stash"] {
+        let harbour = Harbour::new();
+        let (boat, side) = renamed_folder(&harbour);
+        // For the rebase a commit of ours puts the file into the folder, and the new ground has the other name.
+        if what == "rebase" {
+            boat.git(&["branch", "ground"]);
+            boat.git(&["checkout", "-q", "side"]);
+            boat.write("renamed/kept", "mine\n");
+        }
+        let repository = harbour.open(&boat).await;
+        let control = Control::default();
+        match what {
+            "pick" => drop(repository.cherry_pick(&[side], None, &control).await.unwrap()),
+            "rebase" => drop(repository.rebase(&object(&boat.id("ground")), &control).await.unwrap()),
+            _ => {
+                boat.git(&["checkout", "-q", "--detach", "side^"]);
+                boat.write("old/kept", "theirs\n");
+                boat.git(&["add", "old/kept"]);
+                let stash = repository.stash(false, &control).await.unwrap();
+                boat.git(&["checkout", "-q", "main"]);
+                repository.unstash(&stash, &control).await.unwrap();
+            }
+        }
+        assert_eq!((read(&boat, "renamed/kept").as_str(), read(&boat, "old/kept").as_str()), ("mine\n", "theirs\n"), "{what}");
+        assert_eq!(status(&repository).await.operation, None, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_that_only_deletes_one_is_picked() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write(".env", "example\n");
+    boat.write("a", "1\n");
+    boat.commit("One");
+    boat.git(&["branch", "side"]);
+    boat.git(&["rm", "-q", "--cached", ".env"]);
+    boat.git(&["commit", "-q", "-m", "Without it"]);
+    boat.git(&["checkout", "-q", "--force", "side"]);
+    boat.git(&["rm", "-q", ".env"]);
+    boat.write("a", "2\n");
+    let gone = boat.commit("Without it here too");
+    boat.git(&["checkout", "-q", "main"]);
+    boat.write(".git/info/exclude", ".env\n");
+    boat.write(".env", "secret\n");
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    repository.cherry_pick(&[gone], None, &control).await.unwrap();
+    assert_eq!((read(&boat, "a").as_str(), read(&boat, ".env").as_str()), ("2\n", "secret\n"));
+
+    // The way back of a commit that only added it takes it away, and it is not there.
+    boat.git(&["checkout", "-q", "--orphan", "other"]);
+    boat.git(&["rm", "-q", "-r", "--cached", "."]);
+    boat.git(&["add", "a"]);
+    boat.git(&["commit", "-q", "-m", "Other"]);
+    boat.write("a", "3\n");
+    boat.git(&["add", "--force", ".env", "a"]);
+    boat.git(&["commit", "-q", "-m", "With it"]);
+    let added = boat.id("HEAD");
+    boat.git(&["rm", "-q", "--cached", ".env"]);
+    boat.git(&["commit", "-q", "-m", "And without"]);
+    repository.revert(&[added], &control).await.unwrap();
+    assert_eq!((read(&boat, "a").as_str(), read(&boat, ".env").as_str()), ("2\n", "secret\n"));
+}
+
+/// `.env` has another name now, and a new one that is ignored stands in its place.
+#[tokio::test]
+async fn one_under_the_old_name_of_a_renamed_file_goes_along() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write(".env", "example\n");
+    boat.write("a", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.write("a", "side\n");
+    let tip = boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    boat.write("a", "main\n");
+    boat.commit("Main");
+    boat.write(".git/info/exclude", ".env\n");
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    let rename = |content: &str| {
+        boat.git(&["mv", ".env", ".env.example"]);
+        boat.write(".env", content);
+    };
+    rename("secret\n");
+    let stash = repository.stash(false, &control).await.unwrap();
+    assert_eq!(read(&boat, ".env"), "example\n");
+    repository.unstash(&stash, &control).await.unwrap();
+    assert_eq!((read(&boat, ".env").as_str(), read(&boat, ".env.example").as_str()), ("secret\n", "example\n"));
+    boat.git(&["reset", "-q", "--hard"]);
+
+    for skip in [true, false] {
+        repository.cherry_pick(std::slice::from_ref(&tip), None, &control).await.unwrap();
+        repository.solve_with(&path("a"), Side::Theirs, &control).await.unwrap();
+        let secret = format!("secret {skip}\n");
+        rename(&secret);
+        if skip {
+            repository.skip(&control).await.unwrap();
+        } else {
+            repository.give_up(&control).await.unwrap();
+        }
+        assert_eq!((status(&repository).await.operation, read(&boat, ".env").as_str()), (None, "example\n"));
+        // Nobody else has it, so it is kept.
+        let undos = repository.undos().await.unwrap();
+        let held = undos
+            .iter()
+            .flat_map(|undo| &undo.kept)
+            .any(|kept| boat.try_git(&["show", &format!("{kept}:.env")]).stdout == secret.as_bytes());
+        assert!(held, "{skip}");
+    }
+}

@@ -18,11 +18,17 @@
 
 mod common;
 
-use std::{collections::HashMap, env, fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
+use std::{
+    collections::HashMap,
+    env, fs,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use asya_for_git_git::{Carry, CommitRequest, Control, Git, Gone, Install, MergeKind, Repository, ResetKind, Side, Switch};
-use asya_for_git_model::{Failure, RefName};
-use common::{Boat, Harbour, branch, changes, chosen, look, object, open, path, read, request, status, trash};
+use asya_for_git_model::{Failure, ObjectId, RefName};
+use common::{Boat, Harbour, State, branch, changes, chosen, look, object, open, path, read, request, status, trash};
 
 const FOLDER: &str = "KILLED_FOLDER";
 const WHAT: &str = "KILLED_WHAT";
@@ -227,31 +233,66 @@ fn run(harbour: &Harbour, git: &Path, what: What, at: Option<(usize, &str)>) -> 
     (said, fs::read_to_string(folder.join("count")).unwrap().trim().parse().unwrap())
 }
 
+/// What an operation begins with. It is made once and laid down again for each round, in the same place, since records of the app name the folder.
+struct Ready {
+    harbour: Harbour,
+    boat: Boat,
+    git: PathBuf,
+    what: What,
+    before: State,
+    head: ObjectId,
+    files: HashMap<String, Vec<u8>>,
+}
+
+impl Ready {
+    async fn new(what: What, known: &mut HashMap<String, Vec<u8>>) -> Self {
+        let harbour = Harbour::new();
+        let git = harbour.git().await.program().to_path_buf();
+        let boat = prepare(&harbour, what).await;
+        let before = look(&boat, &harbour.path("trash"), known);
+        copy(&boat.root, &harbour.path("as it was"));
+        Self { before, head: boat.id("HEAD"), files: files(&boat), harbour, boat, git, what }
+    }
+
+    fn again(&self) {
+        let trash = self.harbour.path("trash");
+        if trash.exists() {
+            fs::remove_dir_all(trash).unwrap();
+        }
+        fs::remove_dir_all(&self.boat.root).unwrap();
+        copy(&self.harbour.path("as it was"), &self.boat.root);
+        // The index knows its files by more than their times, and they are new ones now.
+        self.boat.try_git(&["update-index", "-q", "--refresh"]);
+    }
+}
+
+/// With rights and times.
+fn copy(from: &Path, to: &Path) {
+    assert!(Command::new("cp").args(["-R", "-p"]).args([from, to]).status().unwrap().success());
+}
+
 /// The files that are there, by their names.
 fn files(boat: &Boat) -> HashMap<String, Vec<u8>> {
     let entries = fs::read_dir(&boat.root).unwrap().map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_file());
     entries.map(|entry| (entry.file_name().into_string().unwrap(), fs::read(entry.path()).unwrap())).collect()
 }
 
-/// One round on a repository of its own. False if the operation has no such step.
-async fn round(git: &Path, what: What, at: Option<(usize, &str)>) -> bool {
-    let harbour = Harbour::new();
-    let boat = prepare(&harbour, what).await;
-    let trash = harbour.path("trash");
-    let mut known = HashMap::new();
-    let before = look(&boat, &trash, &mut known);
-    let (head, were) = (boat.id("HEAD"), files(&boat));
-    let (said, steps) = run(&harbour, git, what, at);
+/// One round. False if the operation has no such step.
+async fn round(ready: &Ready, known: &mut HashMap<String, Vec<u8>>, at: Option<(usize, &str)>) -> bool {
+    ready.again();
+    let Ready { harbour, boat, git, what, before, .. } = ready;
+    let what = *what;
+    let (said, steps) = run(harbour, git, what, at);
     let place = format!("{what:?} {at:?}: {said}");
     if at.is_some_and(|(step, _)| steps < step) {
         assert!(said.contains(DONE), "{place}");
         return false;
     }
-    let now = look(&boat, &trash, &mut known);
+    let now = look(boat, &harbour.path("trash"), known);
     let lost: Vec<_> = before.contents.difference(&now.contents).map(|lost| String::from_utf8_lossy(&lost[..lost.len().min(40)])).collect();
     assert!(lost.is_empty(), "{place} lost {lost:?}");
     assert!(before.commits.iter().all(|id| now.objects.contains(id)), "{place} lost a commit");
-    assert_eq!(read(&boat, ".env"), "secret\n", "{place}");
+    assert_eq!(read(boat, ".env"), "secret\n", "{place}");
     let is_whole = [What::ReplaceStash, What::SwitchWithStash, What::DiscardLines].contains(&what);
     if at.is_none() && what == What::DiscardLines {
         // The rest of the file is too large to be written, so it must not have been begun in the place of the file.
@@ -259,10 +300,10 @@ async fn round(git: &Path, what: What, at: Option<(usize, &str)>) -> bool {
     }
     if (at.is_some() || what == What::DiscardLines) && is_whole && said.contains(REFUSED) {
         // With the limit on one step the way back is free, and chosen lines need no way back. "Refused" has to mean that nothing has changed.
-        assert!(boat.id("HEAD") == head && files(&boat) == were, "{place} left something else");
+        assert!(boat.id("HEAD") == ready.head && files(boat) == ready.files, "{place} left something else");
     }
     // The next run of the app can work with what it finds.
-    let repository = harbour.open(&boat).await;
+    let repository = harbour.open(boat).await;
     if status(&repository).await.operation.is_some() {
         repository.give_up(&Control::default()).await.unwrap_or_else(|failure| panic!("{place}: {failure:?}"));
     }
@@ -270,16 +311,17 @@ async fn round(git: &Path, what: What, at: Option<(usize, &str)>) -> bool {
 }
 
 async fn at_every_step(what: What) {
-    let git = Harbour::new().git().await.program().to_path_buf();
+    let mut known = HashMap::new();
+    let ready = Ready::new(what, &mut known).await;
     for how in ["before", "after", "full"] {
         let mut step = 1;
-        while round(&git, what, Some((step, how))).await {
+        while round(&ready, &mut known, Some((step, how))).await {
             step += 1;
             assert!(step < STEPS, "{what:?} has more steps than any operation should");
         }
         assert!(step > 1, "{what:?} has no step, so the script was not asked");
     }
-    round(&git, what, None).await;
+    round(&ready, &mut known, None).await;
 }
 
 macro_rules! every {

@@ -7,7 +7,7 @@
 
 use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, RepoPath, Revision, StashOrigin, Status};
 
-use super::{Control, Course, Takes, dirty, keep::Record, nothing_waits, portions};
+use super::{Control, Course, NO_FOLDER_RENAMES, Takes, dirty, keep::Record, nothing_waits, portions};
 use crate::{
     Repository, STASH_MARK, bytes,
     read::parse_paths,
@@ -126,7 +126,7 @@ impl Course<'_> {
         }
         let was_clean = dirty(&self.status().await?).is_empty();
         let apply = |index: bool| {
-            let command = self.changing("stash").option("apply");
+            let command = self.changing("stash").setting(NO_FOLDER_RENAMES).option("apply");
             if index { command.option("--index") } else { command }.value(stash)
         };
         let Err(failure) = apply(true).done().await else { return Ok(()) };

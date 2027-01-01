@@ -73,6 +73,14 @@ impl Repository {
             }
             _ => None,
         };
+        if self.layout().partial {
+            let wanted = match checkout {
+                Checkout::Branch(name) => Revision::Ref(name.to_ref()),
+                Checkout::New { from, .. } => from.clone(),
+                Checkout::Commit(id) => Revision::Object(id.clone()),
+            };
+            course.bring_files(None, &course.commit_of(&wanted).await?).await?;
+        }
         let command = course.command("worktree").options(&["add", "--no-guess-remote"]);
         let command = match checkout {
             Checkout::Branch(name) => command.value(&Folder(folder)).value(name),

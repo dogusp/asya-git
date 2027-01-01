@@ -27,7 +27,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::progress;
+use super::{
+    host::{Far, Host},
+    progress,
+};
 
 /// How long git may take to tidy up after it was asked to end.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -53,6 +56,8 @@ pub(crate) struct Launch {
     pub(crate) limit: usize,
     pub(crate) progress: Option<UnboundedSender<Progress>>,
     pub(crate) cancel: CancellationToken,
+    /// None: it runs here.
+    pub(crate) host: Option<Host>,
 }
 
 /// Why it ended.
@@ -89,9 +94,26 @@ pub(crate) enum LaunchError {
 
 /// Runs a program to its end. If this future is dropped, the program is stopped as if it was cancelled, and its end is awaited in the background.
 pub(crate) async fn launch(launch: Launch) -> Result<Output, LaunchError> {
-    let mut command = Command::new(&launch.program);
-    command.args(&launch.arguments).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if launch.cancel.is_cancelled() {
+        return Ok(Output { code: None, end: End::Cancelled, stdout: Vec::new(), stderr: Vec::new() });
+    }
+    let (mut command, far) = match &launch.host {
+        None => (here(&launch), None),
+        Some(host) => host.command(&launch).map(|(command, far)| (command, Some(far))).map_err(LaunchError::Start)?,
+    };
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.stdin(if launch.input.is_empty() { Stdio::null() } else { Stdio::piped() });
+    let child = system::prepare(command).spawn().map_err(LaunchError::Start)?;
+    let stop = launch.cancel.child_token();
+    let _dropped = stop.clone().drop_guard();
+    // A task of its own, as it has to outlive this future.
+    let attending = tokio::spawn(attend(Leash { child, far, ended: false }, launch.input, launch.limit, launch.progress, stop));
+    attending.await.map_err(|error| LaunchError::Talk(io::Error::other(error)))?
+}
+
+fn here(launch: &Launch) -> Command {
+    let mut command = Command::new(&launch.program);
+    command.args(&launch.arguments);
     for (name, value) in &launch.environment {
         match value {
             Some(value) => command.env(name, value),
@@ -101,40 +123,78 @@ pub(crate) async fn launch(launch: Launch) -> Result<Output, LaunchError> {
     if let Some(folder) = &launch.folder {
         command.current_dir(folder);
     }
-    if launch.cancel.is_cancelled() {
-        return Ok(Output { code: None, end: End::Cancelled, stdout: Vec::new(), stderr: Vec::new() });
-    }
-    let child = system::prepare(command).spawn().map_err(LaunchError::Start)?;
-    let stop = launch.cancel.child_token();
-    let _dropped = stop.clone().drop_guard();
-    // A task of its own, as it has to outlive this future.
-    let attending = tokio::spawn(attend(child, launch.input, launch.limit, launch.progress, stop));
-    attending.await.map_err(|error| LaunchError::Talk(io::Error::other(error)))?.map_err(LaunchError::Talk)
+    command
 }
 
 /// Holds a program while it runs. If the app ends, nobody is left to wait for it, so it is asked to end with all it started; where it can't be asked, it is
 /// ended.
 struct Leash {
     child: Box<dyn ChildWrapper>,
+    /// The run itself, if it is at the host: `child` is only who started it there.
+    far: Option<Far>,
     ended: bool,
+}
+
+impl Leash {
+    /// The end of git itself. What it leaves running on purpose, such as its own watcher of files, is not waited for.
+    async fn over(&mut self) -> io::Result<ExitStatus> {
+        let status = self.child.inner_mut().wait().await?;
+        if let Some(far) = &mut self.far {
+            // Who started it can go before it does. It may still be writing then, so nobody goes on before it has ended, however long that takes.
+            far.ended().await?;
+        }
+        Ok(status)
+    }
+
+    /// Asks it and all it started to end. Gives whether waiting for that makes sense.
+    fn ask_to_end(&self) -> bool {
+        match &self.far {
+            Some(far) => far.ask_to_end(self.child.as_ref()),
+            None => system::ask_to_end(self.child.as_ref()),
+        }
+    }
+
+    async fn stopped(&mut self) -> io::Result<ExitStatus> {
+        if self.ask_to_end()
+            && let Ok(status) = timeout(PATIENCE, self.over()).await
+        {
+            self.end_rest();
+            return status;
+        }
+        let by_the_host = match &mut self.far {
+            Some(far) => far.end_hard().await,
+            None => false,
+        };
+        if !by_the_host {
+            // It fails only if all of them are gone already, and then the wait below ends at once.
+            let _ = self.child.start_kill();
+        }
+        self.over().await
+    }
+
+    /// Git has ended and tidied up, so nothing is lost. What it started may not have heard the wish. At the host the script around git does this.
+    fn end_rest(&mut self) {
+        if self.far.is_none() {
+            let _ = self.child.start_kill();
+        }
+    }
 }
 
 impl Drop for Leash {
     fn drop(&mut self) {
-        if !self.ended && !system::ask_to_end(self.child.as_ref()) {
+        if !self.ended && !self.ask_to_end() {
             let _ = self.child.start_kill();
         }
     }
 }
 
 async fn attend(
-    child: Box<dyn ChildWrapper>,
+    mut leash: Leash,
     input: Vec<u8>,
     limit: usize,
     progress: Option<UnboundedSender<Progress>>,
     stop: CancellationToken,
-) -> io::Result<Output> {
-    let mut leash = Leash { child, ended: false };
+) -> Result<Output, LaunchError> {
     let child = &mut leash.child;
     let (exited, full) = (CancellationToken::new(), CancellationToken::new());
     let feeding = child.stdin().take().map(|pipe| tokio::spawn(feed(pipe, input)));
@@ -143,14 +203,14 @@ async fn attend(
 
     let mut end = End::Own;
     let status = tokio::select! {
-        status = leader(child.as_mut()) => status,
+        status = leash.over() => status,
         () = stop.cancelled() => {
             end = End::Cancelled;
-            stopped(child.as_mut()).await
+            leash.stopped().await
         }
         () = full.cancelled() => {
             end = End::Full;
-            stopped(child.as_mut()).await
+            leash.stopped().await
         }
     };
     exited.cancel();
@@ -162,40 +222,28 @@ async fn attend(
         heard = &mut heard => heard,
         // Git itself has ended; the wish is for what it left behind.
         () = stop.cancelled(), if end == End::Own => {
-            let _ = child.start_kill();
+            leash.end_rest();
             heard.await
         }
     };
+    let status = status.map_err(LaunchError::Talk)?;
     leash.ended = true;
-    let (stdout, cut) = stdout.map_err(io::Error::other)??;
-    let stderr = stderr.map_err(io::Error::other)??;
-    let status = status?;
+    let (stdout, cut) = stdout.map_err(io::Error::other).flatten().map_err(LaunchError::Talk)?;
+    let stderr = stderr.map_err(io::Error::other).flatten().map_err(LaunchError::Talk)?;
+    let code = match leash.far.as_ref().map(|far| far.code(&stderr)) {
+        None => status.code(),
+        Some(Ok(code)) => code,
+        Some(Err(_)) if end == End::Cancelled => None,
+        Some(Err(error)) => return Err(LaunchError::Start(error)),
+    };
     // It was done before the wish to stop reached it: what happened is told, not what was wished.
-    if end == End::Cancelled && status.success() {
+    if end == End::Cancelled && code == Some(0) {
         end = End::Own;
     }
     if cut && end == End::Own {
         end = End::Full;
     }
-    Ok(Output { code: status.code(), end, stdout, stderr })
-}
-
-/// The end of git itself. What it leaves running on purpose, such as its own watcher of files, is not waited for.
-async fn leader(child: &mut dyn ChildWrapper) -> io::Result<ExitStatus> {
-    child.inner_mut().wait().await
-}
-
-async fn stopped(child: &mut dyn ChildWrapper) -> io::Result<ExitStatus> {
-    if system::ask_to_end(child)
-        && let Ok(status) = timeout(PATIENCE, leader(child)).await
-    {
-        // What it started may not have heard the wish. Git has tidied up, so nothing is lost.
-        let _ = child.start_kill();
-        return status;
-    }
-    // It fails only if all of them are gone already, and then the wait below ends at once.
-    let _ = child.start_kill();
-    leader(child).await
+    Ok(Output { code, end, stdout, stderr })
 }
 
 async fn feed(mut pipe: ChildStdin, input: Vec<u8>) {
@@ -393,6 +441,7 @@ mod tests {
                 limit: 1 << 20,
                 progress: None,
                 cancel: CancellationToken::new(),
+                host: None,
             }
         }
 

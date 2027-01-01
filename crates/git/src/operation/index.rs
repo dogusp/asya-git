@@ -49,6 +49,22 @@ fn is_there(root: &Path, file: &RepoPath) -> bool {
     place.symlink_metadata().is_ok_and(|found| !found.is_dir() || place.join(".git").symlink_metadata().is_ok())
 }
 
+/// Whether an empty folder stands there instead of the repository of a submodule, which was not fetched.
+fn is_without_repository(root: &Path, file: &RepoPath) -> bool {
+    let Some(place) = bytes::in_folder(root, file) else { return false };
+    place.symlink_metadata().is_ok_and(|found| found.is_dir()) && !is_there(root, file)
+}
+
+/// What the user's index says of a name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Indexed {
+    /// Git does not look at the disk for it: a sparse checkout left it out, or the user said so (`--skip-worktree`).
+    left_out: bool,
+    is_submodule: bool,
+    /// None also while it is in conflict.
+    entry: Entry,
+}
+
 impl Course<'_> {
     /// A copy of the user's index.
     pub(super) async fn own_index(&self) -> Result<OwnIndex, Failure> {
@@ -93,20 +109,47 @@ impl Course<'_> {
 
     /// Puts these files into an index, our own or without one the user's, as they stand on the disk; one that is gone is taken out. `update-index` takes names
     /// as they are, no patterns, and asks no `.gitignore`.
-    pub(super) async fn take_from_disk(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<(), Failure> {
-        let Some(root) = &self.repository.layout().root else { return Ok(()) };
-        // Git fails at a name behind a link, and at one where a folder stands now.
-        let (there, gone): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|file| is_there(root, file));
+    ///
+    /// Of files that a sparse checkout leaves out and of submodules that were not fetched the disk says nothing: these are the answer, and for them the user's
+    /// index counts. It stays as it is, and one of ours gets what stands there.
+    pub(super) async fn take_from_disk(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
+        let Some(root) = &self.repository.layout().root else { return Ok(Vec::new()) };
+        let known = self.indexed(files).await?;
+        let (mut there, mut gone, mut stays) = (Vec::new(), Vec::new(), HashMap::new());
+        for file in files {
+            let on_its_own = |known: &&Indexed| known.left_out || (known.is_submodule && is_without_repository(root, file));
+            if let Some(known) = known.get(file).filter(on_its_own) {
+                stays.insert(file.clone(), known.entry.clone());
+            } else if is_there(root, file) {
+                there.push(file.clone());
+            } else {
+                // Also one behind a link, and one where a folder stands now: git would fail at both.
+                gone.push(file.clone());
+            }
+        }
         self.take_out_of(index, &gone).await?;
+        if let Some(own) = index.filter(|_| !stays.is_empty()) {
+            own.with(self.tidy("update-index")).options(&["-z", "--index-info"]).input(self.lines_of(&stays)).done().await?;
+        }
+        let stays = stays.into_keys().collect();
         if there.is_empty() {
-            return Ok(());
+            return Ok(stays);
         }
         let command = || {
             let command = self.command("update-index").options(&["--add", "--remove", "--replace", "-z", "--stdin"]).input(listed(&there));
             within(index, command)
         };
         self.unlocked(command).await?;
-        Ok(())
+        Ok(stays)
+    }
+
+    async fn indexed(&self, files: &[RepoPath]) -> Result<HashMap<RepoPath, Indexed>, Failure> {
+        let mut known = HashMap::new();
+        for names in portions(files) {
+            let command = self.repository.command("ls-files").options(&["-t", "--stage", "-z"]);
+            known.extend(parse_indexed(&names.iter().fold(command, Command::path).done().await?.stdout)?);
+        }
+        Ok(known)
     }
 
     /// Takes names out of an index, whatever stands on the disk.
@@ -133,7 +176,8 @@ impl Course<'_> {
         }
         // A name that is new for one file can be the old one of another. Git takes names out first, so such a one is put in again.
         self.take_out_of(index, &gone).await?;
-        self.take_from_disk(index, &there).await
+        self.take_from_disk(index, &there).await?;
+        Ok(())
     }
 
     /// What a commit has under these names.
@@ -155,6 +199,22 @@ impl Course<'_> {
         if entries.is_empty() {
             return Ok(());
         }
+        // A new entry does not know that a sparse checkout left the file out, and it would count as deleted.
+        let names: Vec<_> = entries.iter().filter(|(_, entry)| entry.is_some()).map(|(file, _)| file.clone()).collect();
+        let known = self.indexed(&names).await?;
+        let left_out: Vec<_> = names.into_iter().filter(|name| known.get(name).is_some_and(|known| known.left_out)).collect();
+        let lines = self.lines_of(entries);
+        self.unlocked(|| self.tidy("update-index").options(&["-z", "--index-info"]).input(lines.clone())).await?;
+        if !left_out.is_empty() {
+            let options = ["--skip-worktree", "-z", "--stdin"];
+            self.unlocked(|| self.tidy("update-index").options(&options).input(listed(&left_out))).await?;
+        }
+        self.refresh().await;
+        Ok(())
+    }
+
+    /// Entries as `update-index --index-info` reads them.
+    fn lines_of(&self, entries: &HashMap<RepoPath, Entry>) -> Vec<u8> {
         let nothing = "0".repeat(self.repository.layout().objects.digits());
         let mut lines = Vec::new();
         // First those that go: a folder can become a file.
@@ -166,9 +226,7 @@ impl Course<'_> {
             };
             lines.extend([line.as_bytes(), file.as_bytes(), b"\0"].concat());
         }
-        self.unlocked(|| self.tidy("update-index").options(&["-z", "--index-info"]).input(lines.clone())).await?;
-        self.refresh().await;
-        Ok(())
+        lines
     }
 
     /// Lets the user's index know again which files it has read, so that the next status is quick. Nothing depends on it.
@@ -250,7 +308,7 @@ impl Course<'_> {
     }
 
     /// The files that a sparse checkout leaves out, in order. `S` is their mark (git-ls-files(1), `-t`).
-    async fn left_out(&self) -> Result<Vec<RepoPath>, Failure> {
+    pub(super) async fn left_out(&self) -> Result<Vec<RepoPath>, Failure> {
         let answer = self.repository.command("ls-files").options(&["-t", "-z"]).done().await?;
         let names: Vec<u8> =
             answer.stdout.split_inclusive(|&byte| byte == 0).filter_map(|line| line.strip_prefix(b"S ")).flatten().copied().collect();
@@ -278,6 +336,24 @@ fn parse_tree(answer: &[u8]) -> Result<Vec<(RepoPath, Entry)>, Malformed> {
     Ok(entries)
 }
 
+/// `tag SP mode SP id SP stage TAB path NUL`, for a file in conflict once for each stage.
+fn parse_indexed(answer: &[u8]) -> Result<HashMap<RepoPath, Indexed>, Malformed> {
+    let mut known: HashMap<RepoPath, Indexed> = HashMap::new();
+    for line in answer.split(|&byte| byte == 0).filter(|line| !line.is_empty()) {
+        let wrong = || Malformed("a file of the index");
+        let (what, path) = bytes::split_once(line, b'\t').ok_or_else(wrong)?;
+        let words: Vec<_> = what.split(|&byte| byte == b' ').collect();
+        let [tag, mode, id, stage] = words[..] else { return Err(wrong()) };
+        let found = known.entry(RepoPath::new(path).map_err(|_| wrong())?).or_default();
+        found.left_out |= tag == b"S";
+        found.is_submodule |= bytes::mode(mode) == Some(SUBMODULE);
+        if stage == b"0" {
+            found.entry = bytes::mode(mode).zip(bytes::id(id));
+        }
+    }
+    Ok(known)
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -295,10 +371,23 @@ mod tests {
         assert!(parse_tree(b"100644 blob x").is_err());
     }
 
+    #[test]
+    fn what_an_index_says_is_read() {
+        let id = "7c41e9a0b1c2d3e4f5061728394a5b6c7d8e9f00";
+        let text = format!("S 100644 {id} 0\ta b\n\0M 160000 {id} 2\tpart\0M 160000 {id} 3\tpart\0H 100755 {id} 0\tc\0");
+        let known = parse_indexed(text.as_bytes()).unwrap();
+        let of = |name: &str| known[&RepoPath::new(name).unwrap()].clone();
+        let entry = |mode| Some((mode, ObjectId::parse(id).unwrap()));
+        assert_eq!(of("a b\n"), Indexed { left_out: true, is_submodule: false, entry: entry(0o100_644) });
+        assert_eq!(of("part"), Indexed { left_out: false, is_submodule: true, entry: None });
+        assert_eq!(of("c"), Indexed { left_out: false, is_submodule: false, entry: entry(0o100_755) });
+        assert!(parse_indexed(b"H 100644 x\ta").is_err());
+    }
+
     proptest! {
         #[test]
         fn nothing_breaks_it(bytes in proptest::collection::vec(any::<u8>(), 0..80)) {
-            let _ = parse_tree(&bytes);
+            let _ = (parse_tree(&bytes), parse_indexed(&bytes));
         }
     }
 }

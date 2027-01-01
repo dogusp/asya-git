@@ -3,10 +3,10 @@
 //! *Can lose*: what is staged of the files that go in, if it differs from them; and the old commit of an amend. Both are behind an [`Undo`](super::Undo).
 //! *Cut off*: the commit is there or it is not. The user's index and files are untouched until it is.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use asya_for_git_diff::{PatchError, stage_patch};
-use asya_for_git_model::{ChangeKind, Chosen, CommitText, Failure, FailureKind, ObjectId, RepoPath, Revision};
+use asya_for_git_model::{ChangeKind, Chosen, CommitText, Failure, FailureKind, ObjectId, RepoPath, Revision, Status, Tracking};
 
 use super::{Control, Course, Takes, branch_of, keep::Record, nothing_waits};
 use crate::{ReadDiff, Repository, Wanted, bytes, run::Words};
@@ -65,7 +65,7 @@ impl Repository {
     /// Makes a commit of the files and lines that were chosen, whatever is staged.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if the branch is not where the user saw it or a file with chosen lines is not the one shown, `Conflicts` while a merge waits
+    /// `ChangedMeanwhile` if the branch is not where the user saw it, a file with chosen lines is not the one shown or a deleted one is back as it was, `Conflicts` while a merge waits
     /// ([`go_on`](Self::go_on) finishes it), `NothingToCommit`, `NoIdentity`, `Hook`, `Signing`. Nothing was changed then.
     pub async fn commit(&self, wanted: &Commit, control: &Control) -> Result<Committed, Failure> {
         Course::begin(self, control).await?.commit(wanted).await
@@ -148,13 +148,19 @@ impl Course<'_> {
         let own = self.own_index().await?;
         let staged = self.tree_of(&own).await?;
         self.reset_index(&own, wanted.seen.as_ref()).await?;
-        // One that somebody took out of the index since the user looked is deleted too.
-        let deleted: HashSet<_> =
-            status.changes.iter().filter(|change| change.kind == ChangeKind::Deleted).map(|change| &change.path).collect();
-        let whole = wanted.files.iter().filter(|picked| picked.part == Part::Whole).map(|Picked { file, .. }| {
-            (&file.path, file.from.as_ref(), if deleted.contains(&file.path) { ChangeKind::Deleted } else { file.kind })
-        });
-        self.take_changes(Some(&own), whole).await?;
+        let fresh = fresh_kinds(&status);
+        let mut whole = Vec::new();
+        for Picked { file, .. } in wanted.files.iter().filter(|picked| picked.part == Part::Whole) {
+            let now = fresh.get(&(&file.path, file.untracked)).or_else(|| fresh.get(&(&file.path, !file.untracked)));
+            let kind = match now {
+                Some(kind) => *kind,
+                // It is back as it was, and the user wanted it gone.
+                None if file.kind == ChangeKind::Deleted => return Err(Failure::new(FailureKind::ChangedMeanwhile)),
+                None => file.kind,
+            };
+            whole.push((&file.path, file.from.as_ref(), kind));
+        }
+        self.take_changes(Some(&own), whole.into_iter()).await?;
         for picked in &wanted.files {
             let Part::Lines(parts) = &picked.part else { continue };
             for (diff, lines) in parts {
@@ -250,6 +256,19 @@ impl Course<'_> {
         let answer = self.repository.command("rev-parse").option("--verify").value(&Revision::Tree(commit.clone())).done().await?;
         bytes::id(bytes::one_answer(&answer.stdout)).ok_or_else(|| Failure::new(FailureKind::NotFound))
     }
+}
+
+/// What became of each file since the user looked: one that was taken out of the index is deleted by now, and a deleted one can be back. A name can stand for two, one
+/// that git knows and a new one, so each is found with whether it is new.
+fn fresh_kinds(status: &Status) -> HashMap<(&RepoPath, bool), ChangeKind> {
+    let changes = status.changes.iter();
+    let mut kinds: HashMap<_, _> = changes.map(|change| ((&change.path, change.tracking == Tracking::Untracked), change.kind)).collect();
+    for change in status.changes.iter().filter(|change| change.kind == ChangeKind::Renamed) {
+        if let Some(from) = &change.from {
+            kinds.entry((from, false)).or_insert(ChangeKind::Deleted);
+        }
+    }
+    kinds
 }
 
 /// The interface offers no such choice, so what was shown and what is there differ.

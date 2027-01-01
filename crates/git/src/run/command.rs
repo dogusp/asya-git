@@ -1,7 +1,6 @@
 //! Putting a command together. A text from outside can't get in: every method takes a fixed text of this crate or a checked type.
 
 use std::{
-    env,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
@@ -17,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Asking, Git,
     environment::{self, Access, Named},
-    not_started,
-    process::{self, End, Launch, LaunchError, Output},
+    not_run,
+    process::{self, End, Launch, Output},
 };
 use crate::{
     bytes::{self, Malformed},
@@ -313,7 +312,7 @@ impl Command {
             if let Some(setting) = own_certificates.filter(|_| !asking.settings.is_empty()) {
                 return Err(no_sign_in(&asking, &setting));
             }
-            let count = env::var("GIT_CONFIG_COUNT").ok().and_then(|count| count.parse().ok()).unwrap_or(0);
+            let count = self.git.variable("GIT_CONFIG_COUNT").and_then(|count| count.to_str()?.parse().ok()).unwrap_or(0);
             more = environment::asking(&asking, self.own_askpass().await?, count);
             key = Some(asking.key);
         }
@@ -329,7 +328,7 @@ impl Command {
         let settings = settings.start(Vec::new(), None).await?;
         // 1: it is not set.
         let configured = if settings.code == Some(0) { parse_askpass(&settings.stdout)? } else { None };
-        Ok(environment::own_askpass(|name| env::var_os(name), configured))
+        Ok(environment::own_askpass(|name| self.git.variable(name), configured))
     }
 
     /// Runs it. Any exit code but 0 is a failure, and so is an answer over the limit.
@@ -359,7 +358,7 @@ impl Command {
             return Err(Failure::new(FailureKind::RepositoryGone(folder.clone())));
         }
         let program = self.git.program().to_path_buf();
-        let mut environment = environment::fixed(self.git.install(), self.named.as_ref(), self.access);
+        let mut environment = environment::fixed(self.git.install(), self.named.as_ref(), self.access, self.git.variable("LC_ALL"));
         environment.extend(more);
         environment.extend(self.variables.into_iter().map(|(name, value)| (name.into(), Some(value))));
         let mut output = process::launch(Launch {
@@ -371,12 +370,10 @@ impl Command {
             limit: self.limit,
             progress: self.progress,
             cancel: self.cancel,
+            host: self.git.found.host.clone(),
         })
         .await
-        .map_err(|error| match error {
-            LaunchError::Start(error) => not_started(&program, &error),
-            LaunchError::Talk(error) => Failure::with_details(FailureKind::Unknown, error.to_string()),
-        })?;
+        .map_err(|error| not_run(&program, &error))?;
         if let Some(key) = key {
             output.stderr = without(&output.stderr, key.expose_secret().as_bytes());
         }

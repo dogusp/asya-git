@@ -215,6 +215,7 @@ impl Course<'_> {
         }
         let from = status.head.commit().cloned();
         let busy = busy(&status);
+        self.bring_files(from.as_ref(), &target).await?;
         let mut in_the_way = self.in_the_way(from.as_ref(), &target).await?;
         if matches!(carry, Carry::Stash { .. }) {
             // New files go into the stash; ignored ones stay where they are.
@@ -273,14 +274,15 @@ impl Course<'_> {
         busy: &[RepoPath],
     ) -> Result<Option<Failure>, Failure> {
         let (Some(output), Some(from)) = (output, from) else { return Ok(None) };
-        if !output.stderr.split(|&byte| byte == b'\n').any(|line| line.starts_with(b"error: ")) {
+        let said = before_it_moved(&output.stderr);
+        if !said.split(|&byte| byte == b'\n').any(|line| line.starts_with(b"error: ")) {
             return Ok(None);
         }
-        // A hook can say something of this kind too, so the files decide.
+        // A filter can say something of this kind too, so the files decide.
         let differ = self.differ_from(target).await?;
         let changed = self.repository.changed(&[Revision::Object(from.clone()), Revision::Object(target.clone())], None).await?;
         let wrong = changed.iter().any(|file| differ.binary_search(&file.path).is_ok() && busy.binary_search(&file.path).is_err());
-        Ok(wrong.then(|| self.repository.refused(&output.stderr)))
+        Ok(wrong.then(|| self.repository.refused(said)))
     }
 
     /// The way back from such a half switch: to `head`, with what was staged then.
@@ -390,5 +392,27 @@ impl Course<'_> {
     pub(super) async fn followed(&self) -> Result<(RefName, Upstream), Failure> {
         let status = self.status().await?;
         branch_of(&status.head).zip(status.upstream).ok_or_else(|| Failure::new(FailureKind::NotFound))
+    }
+}
+
+/// What git said before it was on the other branch. `post-checkout` runs after these words, and what it says is not git's.
+fn before_it_moved(stderr: &[u8]) -> &[u8] {
+    let moved = |line: &&[u8]| line.starts_with(b"Switched to ") || line.starts_with(b"HEAD is now at ");
+    let length = stderr.split_inclusive(|&byte| byte == b'\n').take_while(|line| !moved(line)).map(<[u8]>::len).sum();
+    &stderr[..length]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_hook_says_is_not_taken_for_git() {
+        let git = "error: unable to write file x\n";
+        for moved in ["Switched to branch 'side'\n", "HEAD is now at 7c41e9a One\n"] {
+            assert_eq!(before_it_moved(format!("{git}{moved}error: mine\n").as_bytes()), git.as_bytes());
+            assert_eq!(before_it_moved(format!("{moved}error: mine\n").as_bytes()), b"");
+        }
+        assert_eq!(before_it_moved(git.as_bytes()), git.as_bytes());
     }
 }

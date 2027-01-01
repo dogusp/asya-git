@@ -256,7 +256,7 @@ impl Course<'_> {
     }
 
     /// A command that goes to this address, if the app opens addresses of its kind.
-    fn reaching(&self, name: &'static str, address: Option<&RemoteAddress>) -> Result<Command, Failure> {
+    pub(super) fn reaching(&self, name: &'static str, address: Option<&RemoteAddress>) -> Result<Command, Failure> {
         let address = address.ok_or_else(|| Failure::new(FailureKind::NotFound))?;
         let command = self.control.asks(self.command(name)).option("--progress");
         if address.transport() != Transport::Local {

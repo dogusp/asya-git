@@ -343,6 +343,11 @@ async fn many_solved_conflicts_push_nothing_out() {
     let wanted = [(Takes::Solve, UndoState::OnlyKept), (Takes::Merge, UndoState::Unfinished), (Takes::Commit, UndoState::Ready)];
     assert_eq!((found, numbers), (wanted.to_vec(), vec![undos[0].number]));
     assert_eq!((undos[0].kept.len(), undos[2].number), (25, before.undo));
+    // The record leads to them as they are. If it had to make a commit for each again, the last of many files would take as long as all before it.
+    let parents = boat.git(&["rev-parse", &format!("refs/asya-for-git/undo/{}^@", undos[0].number)]);
+    let mut kept: Vec<_> = undos[0].kept.iter().map(ToString::to_string).collect();
+    kept.sort();
+    assert_eq!(parents.lines().collect::<Vec<_>>(), kept);
     for (kept, name) in undos[0].kept.iter().zip(&names) {
         assert_eq!(boat.git(&["show", &format!("{kept}:{name}")]), format!("{name} typed"));
     }

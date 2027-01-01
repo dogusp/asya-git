@@ -94,13 +94,18 @@ const TAKEN_OUT: &[&str] = &[
     "GIT_TRACE_SHALLOW",
 ];
 
-/// The variables every run has. None takes one out.
-pub(crate) fn fixed(install: &Install, named: Option<&Named>, access: Access) -> Vec<(OsString, Option<OsString>)> {
+/// The variables every run has. None takes one out. `letters` is what the user has as `LC_ALL`.
+pub(crate) fn fixed(
+    install: &Install,
+    named: Option<&Named>,
+    access: Access,
+    letters: Option<OsString>,
+) -> Vec<(OsString, Option<OsString>)> {
     // The later one of two counts, so ours come after those of the user.
     let of_the_user = install.of_the_user.iter().filter(|(name, _)| !name.starts_with(OURS));
     let mut variables: Vec<(OsString, Option<OsString>)> = of_the_user.map(|(name, value)| (name.into(), value.clone())).collect();
     variables.extend(TAKEN_OUT.iter().map(|name| (name.into(), None)));
-    variables.extend(language(std::env::var_os("LC_ALL")));
+    variables.extend(language(letters));
     let mut set = |name: &str, value: &OsStr| variables.push((name.into(), Some(value.into())));
     // Nobody sits at a terminal.
     set("GIT_TERMINAL_PROMPT", "0".as_ref());
@@ -195,7 +200,7 @@ mod tests {
 
     #[test]
     fn nothing_of_the_shell_leads_elsewhere() {
-        let variables = fixed(&Install::default(), None, READ);
+        let variables = fixed(&Install::default(), None, READ, None);
         for name in ["GIT_DIR", "GIT_WORK_TREE", "LC_ALL", "SSH_ASKPASS_PROMPT"] {
             assert!(variables.iter().any(|(found, value)| found == name && value.is_none()), "{name}");
         }
@@ -206,14 +211,14 @@ mod tests {
     #[test]
     fn only_what_asks_reaches_other_computers() {
         let protocols = |writes, asks| {
-            let variables = fixed(&Install::default(), None, Access { writes, reaches: asks, folders: false });
+            let variables = fixed(&Install::default(), None, Access { writes, reaches: asks, folders: false }, None);
             (find(&variables, "GIT_ALLOW_PROTOCOL").map(str::to_owned), find(&variables, "GIT_NO_LAZY_FETCH").is_some())
         };
         assert_eq!(protocols(false, false), (Some("none".into()), true));
         assert_eq!(protocols(true, true), (Some("http:https:ssh".into()), false));
         // A hook has the user's own.
         assert_eq!(protocols(true, false), (None, false));
-        let chosen = fixed(&Install::default(), None, Access { writes: true, reaches: true, folders: true });
+        let chosen = fixed(&Install::default(), None, Access { writes: true, reaches: true, folders: true }, None);
         assert_eq!(find(&chosen, "GIT_ALLOW_PROTOCOL"), Some("file:http:https:ssh"));
         // Nobody would see an editor.
         assert_eq!((find(&chosen, "GIT_EDITOR"), find(&chosen, "GIT_SEQUENCE_EDITOR")), (Some(":"), Some(":")));
@@ -222,10 +227,10 @@ mod tests {
     #[test]
     fn a_repository_can_be_named() {
         let named = Named { git_dir: "/srv/a.git".into(), root: None };
-        let variables = fixed(&Install::default(), Some(&named), READ);
+        let variables = fixed(&Install::default(), Some(&named), READ, None);
         assert_eq!((find(&variables, "GIT_DIR"), find(&variables, "GIT_WORK_TREE")), (Some("/srv/a.git"), None));
         let named = Named { root: Some("/home/mara".into()), ..named };
-        assert_eq!(find(&fixed(&Install::default(), Some(&named), READ), "GIT_WORK_TREE"), Some("/home/mara"));
+        assert_eq!(find(&fixed(&Install::default(), Some(&named), READ, None), "GIT_WORK_TREE"), Some("/home/mara"));
     }
 
     #[test]
@@ -266,7 +271,7 @@ mod tests {
             ],
             ..Install::default()
         };
-        let variables = fixed(&install, None, Access { writes: true, ..READ });
+        let variables = fixed(&install, None, Access { writes: true, ..READ }, None);
         assert_eq!(find(&variables, "QT_PLUGIN_PATH"), Some("/opt/qt"));
         assert!(variables.contains(&("QML_IMPORT_PATH".into(), None)));
         assert_eq!((find(&variables, "GIT_DIR"), find(&variables, "GIT_TERMINAL_PROMPT")), (None, Some("0")));

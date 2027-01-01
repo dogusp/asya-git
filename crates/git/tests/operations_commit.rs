@@ -422,3 +422,25 @@ async fn lines_are_discarded_with_the_line_ends_of_the_disk() {
     assert_eq!((done.failure, read(&boat, "folder/a.txt").as_str()), (None, "1\r\n2\r\ny\r\n"));
     assert_eq!(status(&repository).await.changes.len(), 1);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_loses_lines_stays_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for to_trash in [true, false] {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[]);
+        boat.write("a", "1\n");
+        boat.commit("One");
+        boat.write("a", "1\nmore\n");
+        fs::set_permissions(boat.root.join("a"), fs::Permissions::from_mode(0o600)).unwrap();
+        let repository = harbour.open(&boat).await;
+        let change = changes(&repository, &["a"]).await.remove(0);
+        let (diff, lines) = chosen(&repository, &change, &["more"]).await;
+        let trash = trash(harbour.path("trash"));
+        let gone = if to_trash { Gone::Trash(&trash) } else { Gone::ForGood };
+        repository.discard_lines(&diff, &lines, gone, &Control::default()).await.unwrap();
+        assert_eq!(read(&boat, "a"), "1\n");
+        assert_eq!(fs::metadata(boat.root.join("a")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}

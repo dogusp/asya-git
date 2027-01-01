@@ -495,7 +495,7 @@ impl Course<'_> {
         for (id, kind) in self.kinds(&record.holds()).await? {
             match kind.as_str() {
                 "commit" => parents.push(id),
-                "tree" => parents.push(self.own_commit(&Revision::Object(id), &[], "asya-for-git: files that are kept\n").await?),
+                "tree" => parents.push(self.held(&id).await?),
                 // A tag gets a ref of its own; a file never stands here.
                 _ => {}
             }
@@ -513,6 +513,11 @@ impl Course<'_> {
         self.own_commit(&empty, &parents, &record.write()).await
     }
 
+    /// A commit that holds a tree.
+    pub(super) async fn held(&self, tree: &ObjectId) -> Result<ObjectId, Failure> {
+        self.own_commit(&Revision::Object(tree.clone()), &[], "asya-for-git: files that are kept\n").await
+    }
+
     /// A commit of ours. `commit-tree` starts no hook and signs nothing.
     async fn own_commit(&self, tree: &Revision, parents: &[ObjectId], message: &str) -> Result<ObjectId, Failure> {
         let command =
@@ -528,7 +533,7 @@ impl Course<'_> {
     }
 
     /// What kind each of these objects is. Those that are not there are left out: a ref can stand at nothing in a damaged repository.
-    async fn kinds(&self, ids: &[&ObjectId]) -> Result<Vec<(ObjectId, String)>, Failure> {
+    pub(super) async fn kinds(&self, ids: &[&ObjectId]) -> Result<Vec<(ObjectId, String)>, Failure> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -570,8 +575,11 @@ impl Course<'_> {
         let bare = self.repository.layout().bare;
         let status = if bare { None } else { Some(self.status().await?) };
         let place = Place { files: status.is_some(), here, on: status.as_ref().and_then(|status| branch_of(&status.head)) };
-        self.stands_as_left(record, status.as_ref(), &place).await?;
         let head = record.moves.iter().find(|moved| place.is_head(moved));
+        if let Some(Move { before: Some(before), after, .. }) = head.filter(|_| record.follow) {
+            self.bring_files(after.as_ref(), before).await?;
+        }
+        self.stands_as_left(record, status.as_ref(), &place).await?;
         self.go_on()?;
 
         // It can be done again after that, and whatever only the state of now holds is still there if this is cut off.

@@ -126,6 +126,14 @@ or before a restart is taken up. Bisect is shown, not driven.
 **Errors.** Each has a kind for the interface (rejected, sign-in needed, conflict, hook failed, disk full, locked, offline…), a sentence, a way
 out and Git's full text behind "Details". An unknown failure shows the text; it is never guessed at.
 
+**Folder renames.** Copying, taking back, rebasing and rewriting commits and bringing back a stash run with `merge.directoryRenames=false`, also when they go on or skip: a
+new file comes back under the name its commit has and is never carried into a folder that was renamed here, where an ignored file could stand. A merge keeps Git's behaviour,
+since `merge-tree` shows its whole result first.
+
+**Partial clones.** An operation first fetches the contents it will need, in a command of its own that may ask for a sign-in and starts no hook; without a connection nothing begins.
+
+**In a Flatpak** a run at the host is over only when the script around `git` closes its pipe, never because `flatpak-spawn` ended: that can end while `git` still writes.
+
 ## 6. Strangers' repositories
 
 - Before anything of a repository runs, the user agrees to what its own configuration, its includes (also of files that don't exist yet), its hooks and its submodules would

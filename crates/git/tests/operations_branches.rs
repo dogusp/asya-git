@@ -476,3 +476,21 @@ async fn where_a_branch_is_pushed_to_comes_back_with_the_remote() {
         assert_eq!(ours.git(&["config", "--get-all", key]), "origin");
     }
 }
+
+/// It says what git says of a file it could not write, and it changes one. Still it is only a hook.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_hook_says_after_a_switch_takes_nothing_back() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.write("a", "side\n");
+    boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    common::hook(&boat, "post-checkout", "echo built >a; echo 'error: unable to write file a' >&2");
+    let repository = harbour.open(&boat).await;
+    repository.switch(&Switch::Branch(branch("side")), Carry::Bring, &Control::default()).await.unwrap();
+    assert_eq!((boat.git(&["branch", "--show-current"]).as_str(), read(&boat, "a").as_str()), ("side", "built\n"));
+}

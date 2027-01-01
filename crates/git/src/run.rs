@@ -2,6 +2,11 @@
 
 mod command;
 mod environment;
+#[cfg(target_os = "linux")]
+mod host;
+#[cfg(not(target_os = "linux"))]
+#[path = "run/no_host.rs"]
+mod host;
 mod process;
 mod progress;
 
@@ -19,8 +24,9 @@ use asya_for_git_model::{Failure, FailureKind};
 pub(crate) use command::{Argument, Command, Folder, NO_FOUND_BARE, Raw, Words};
 pub use environment::Asking;
 pub(crate) use environment::Named;
-use process::system;
+use host::Host;
 pub(crate) use process::{End, Output};
+use process::{LaunchError, system};
 
 /// The oldest version with everything the engine uses: `merge-tree --write-tree` and `cat-file -z` came with 2.38, `worktree list -z` with 2.36, and
 /// Debian 12 has 2.39.
@@ -97,27 +103,56 @@ struct Program {
     path: PathBuf,
     version: Version,
     install: Install,
+    /// Where it runs, if not here.
+    host: Option<Host>,
+    /// The variables of the user's session there, as far as they matter here.
+    session: Vec<(&'static str, OsString)>,
+}
+
+/// What the host says before anything else runs there.
+#[derive(Debug, PartialEq, Eq)]
+struct Look {
+    /// The `git` in the `PATH` of the user's session.
+    git: Option<PathBuf>,
+    session: Vec<(&'static str, OsString)>,
 }
 
 impl Git {
-    /// Finds the program and asks it for its version. A program that was named is the only one tried: another one in its place would surprise.
+    /// Finds the program and asks it for its version. In a Flatpak it is that of the host, and everything runs there. A program that
+    /// was named is the only one tried: another one in its place would surprise.
     ///
     /// # Errors
     /// `GitMissing` or `GitTooOld`; `Unknown` if the program is something else.
     pub async fn find(install: Install) -> Result<Self, Failure> {
-        let path = match &install.program {
-            Some(chosen) if system::is_program(chosen) => chosen.clone(),
-            Some(chosen) => return Err(Failure::with_details(FailureKind::GitMissing, chosen.display().to_string())),
-            None => in_path(&env::var_os("PATH").unwrap_or_default()).ok_or_else(|| Failure::new(FailureKind::GitMissing))?,
+        Self::find_at(Host::of_this_sandbox(), install).await
+    }
+
+    async fn find_at(host: Option<Host>, mut install: Install) -> Result<Self, Failure> {
+        let look = match &host {
+            Some(host) => {
+                // What the app changed is the environment of the sandbox. At the host the session is as the user has it.
+                install.of_the_user.clear();
+                host.look().await.map_err(|error| not_run(Path::new("/bin/sh"), &error))?
+            }
+            None => Look { git: in_path(&env::var_os("PATH").unwrap_or_default()), session: Vec::new() },
         };
-        let asked = Self { found: Arc::new(Program { path: path.clone(), version: OLDEST, install: install.clone() }) };
+        let path = match &install.program {
+            Some(chosen) if host.is_none() && system::is_program(chosen) => chosen.clone(),
+            // Only the host can say what is a program there, and it does below.
+            Some(chosen) if host.is_some() && chosen.is_absolute() => chosen.clone(),
+            Some(chosen) => return Err(Failure::with_details(FailureKind::GitMissing, chosen.display().to_string())),
+            None => look.git.ok_or_else(|| Failure::new(FailureKind::GitMissing))?,
+        };
+        let program =
+            |version| Program { path: path.clone(), version, install: install.clone(), host: host.clone(), session: look.session.clone() };
+        let asked = Self { found: Arc::new(program(OLDEST)) };
         let answer = asked.command("version").done().await?.stdout;
         let version =
             Version::parse(&answer).ok_or_else(|| Failure::with_details(FailureKind::Unknown, format!("{} is not Git", path.display())))?;
         if version < OLDEST {
             return Err(Failure::new(FailureKind::GitTooOld(version.to_string())));
         }
-        Ok(Self { found: Arc::new(Program { path, version, install }) })
+        Ok(Self { found: Arc::new(program(version)) })
     }
 
     /// Its version.
@@ -130,6 +165,13 @@ impl Git {
     #[must_use]
     pub fn program(&self) -> &Path {
         &self.found.path
+    }
+
+    /// What a file of the app is called where git runs: in a Flatpak the host has another name for it, and the helper has to be named to git by that one, in
+    /// [`Asking`] and its settings. It can change while the app runs, so ask before each run. Everywhere else, and for every other file, it is the same name.
+    #[must_use]
+    pub fn name_of(&self, file: &Path) -> PathBuf {
+        self.found.host.as_ref().map_or_else(|| file.to_path_buf(), |host| host.name_of(file))
     }
 
     /// What the `ssh` that git starts outside of any repository says about its version. None if it says nothing.
@@ -146,6 +188,14 @@ impl Git {
 
     pub(crate) fn command(&self, name: &'static str) -> Command {
         Command::new(self.clone(), name)
+    }
+
+    /// A variable as the user has it where git runs. At the host only those that it was asked for are known.
+    fn variable(&self, name: &str) -> Option<OsString> {
+        match &self.found.host {
+            Some(_) => self.found.session.iter().find(|(known, _)| *known == name).map(|(_, value)| value.clone()),
+            None => env::var_os(name),
+        }
     }
 
     fn install(&self) -> &Install {
@@ -165,8 +215,12 @@ pub(crate) fn is_program(file: &Path) -> bool {
     system::is_program(file)
 }
 
-/// What the system says when it can't start `git`.
-fn not_started(program: &Path, error: &io::Error) -> Failure {
+/// Why there is no answer of a program.
+fn not_run(program: &Path, error: &LaunchError) -> Failure {
+    let error = match error {
+        LaunchError::Start(error) => error,
+        LaunchError::Talk(error) => return Failure::with_details(FailureKind::Unknown, error.to_string()),
+    };
     let kind = match error.kind() {
         io::ErrorKind::NotFound => FailureKind::GitMissing,
         io::ErrorKind::PermissionDenied => FailureKind::AccessDenied(program.to_path_buf()),

@@ -9,7 +9,7 @@ use asya_for_git_model::{CommitText, Failure, FailureKind, ObjectId, OperationKi
 use tempfile::TempDir;
 
 use super::{
-    Control, Course, Joined, Takes, branch_of,
+    Control, Course, Joined, NO_FOLDER_RENAMES, Takes, branch_of,
     keep::{Kept, Record},
     nothing_waits,
 };
@@ -68,7 +68,11 @@ impl Repository {
                 return Err(Failure::with_details(FailureKind::Unknown, format!("{commit} is a merge and can't be made again.")));
             }
         }
-        let in_the_way = course.in_the_way_of_steps(&commits).await?;
+        if let Some(base) = base {
+            course.bring_files(Some(seen), base).await?;
+        }
+        course.bring_steps(seen, &commits, false).await?;
+        let in_the_way = course.in_the_way_of_steps(&commits, false).await?;
         if !in_the_way.is_empty() {
             return Err(Failure::new(FailureKind::WouldOverwrite(in_the_way)));
         }
@@ -83,7 +87,12 @@ impl Repository {
         let space = course.space()?;
         let todo = space.path().join("todo");
         std::fs::write(&todo, list(steps)).map_err(|error| of_system(&todo, &error))?;
-        let command = course.command("rebase").options(&["--interactive", "--empty=keep", "--no-autosquash", "--no-update-refs"]);
+        let command = course.command("rebase").setting(NO_FOLDER_RENAMES).options(&[
+            "--interactive",
+            "--empty=keep",
+            "--no-autosquash",
+            "--no-update-refs",
+        ]);
         let command = match base {
             Some(base) => command.value(&Revision::Object(base.clone())),
             None => command.option("--root"),

@@ -6,7 +6,7 @@
 use asya_for_git_model::{Failure, FailureKind, ObjectId, OperationKind, RefName, RepoPath, Revision, Status};
 
 use super::{
-    Carry, Control, Course, Switch, Takes, branch_of, busy,
+    Carry, Control, Course, NO_FOLDER_RENAMES, Switch, Takes, branch_of, busy,
     keep::{Kept, Record},
     nothing_waits,
 };
@@ -165,6 +165,7 @@ impl Course<'_> {
         let branch = branch_of(&status.head);
         let Some(head) = status.head.commit().cloned() else {
             // Nothing was committed yet, so there is nothing to join: the branch begins with what comes.
+            self.bring_files(None, other).await?;
             self.nothing_in_the_way(None, other).await?;
             let kept = self.keep(Record::new(self, takes).moving(branch.clone(), None, None)).await?;
             let ended = self.hooked(self.command("merge").options(&["--ff-only", "--no-edit"]).value(other)).await;
@@ -188,6 +189,7 @@ impl Course<'_> {
         if self.puts_aside_itself("merge.autoStash").await? {
             self.can_be_put_aside(&status, false).await?;
         }
+        self.bring_sides(&head, &[(self.parted(&head, other).await?, Some(other.clone()))]).await?;
         let preview = self.repository.merge_preview(&Revision::Head, &theirs).await?;
         let in_the_way = self.in_the_way_of_merge(&head, other, &preview).await?;
         if !in_the_way.is_empty() {
@@ -239,8 +241,11 @@ impl Course<'_> {
         if self.repository.ahead_behind(&ours, &theirs).await?.1 == 0 {
             return Ok(Joined::UpToDate);
         }
+        let commits = self.between(Some(onto), &head).await?;
+        self.bring_files(Some(&head), onto).await?;
+        self.bring_steps(onto, &commits, false).await?;
         let mut in_the_way = self.in_the_way(Some(&head), onto).await?;
-        in_the_way.extend(self.in_the_way_of_steps(&self.between(Some(onto), &head).await?).await?);
+        in_the_way.extend(self.in_the_way_of_steps(&commits, false).await?);
         in_the_way.sort();
         in_the_way.dedup();
         if !in_the_way.is_empty() {
@@ -251,7 +256,7 @@ impl Course<'_> {
         record.follow = true;
         record.other = Some(onto.clone());
         let kept = self.keep(record).await?;
-        let command = self.command("rebase").options(&["--merge", "--no-update-refs", "--no-autosquash"]);
+        let command = self.command("rebase").setting(NO_FOLDER_RENAMES).options(&["--merge", "--no-update-refs", "--no-autosquash"]);
         let command = if merges { command.option("--rebase-merges") } else { command };
         let ended = self.hooked(command.value(onto)).await;
         self.settle(kept, ended, OperationKind::Rebase, onto, &busy(&status)).await
@@ -280,7 +285,8 @@ impl Course<'_> {
             return Err(Failure::new(FailureKind::WouldOverwrite(staged)));
         }
         let revert = kind == OperationKind::Revert;
-        let in_the_way = self.in_the_way_of_steps(commits).await?;
+        self.bring_steps(&head, commits, revert).await?;
+        let in_the_way = self.in_the_way_of_steps(commits, revert).await?;
         if !in_the_way.is_empty() {
             return Err(Failure::new(FailureKind::WouldOverwrite(in_the_way)));
         }
@@ -299,6 +305,7 @@ impl Course<'_> {
             // One that was empty from the beginning was meant so.
             self.command("cherry-pick").option("--allow-empty")
         };
+        let command = command.setting(NO_FOLDER_RENAMES);
         // Of a merge it is what it brought to its first line that is copied. Git takes this for ordinary commits too (2.21).
         let command = if merges { command.option("--mainline=1") } else { command };
         let ended = self.hooked(commits.iter().fold(command, Command::value)).await;
