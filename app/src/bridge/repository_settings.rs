@@ -3,7 +3,7 @@
 
 use core::pin::Pin;
 
-use asya_for_git_core::{Command, ConfigKey, Event, Ignored, Repo, Scope};
+use asya_for_git_core::{Command, ConfigKey, Event, ForkedFrom, Ignored, Part, Repo, Scope};
 use asya_for_git_model::{Remote, RemoteName, RepoPath};
 use asya_for_git_store::ForkUse;
 use cxx_qt::{CxxQtType, Threading};
@@ -15,7 +15,7 @@ use crate::{
     asking::Asking,
     desk, doing, notices, open,
     questions::{self, Question},
-    signing,
+    shown, signing,
 };
 
 #[cxx_qt::bridge]
@@ -45,15 +45,24 @@ pub mod qobject {
         #[qproperty(QString, account, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, forked, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, for_parent, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, parent_name, READ, NOTIFY = shown_changed)]
         type RepositorySettings = super::RepositorySettingsRust;
 
         /// Something of it is another than before.
         #[qsignal]
         fn shown_changed(self: Pin<&mut RepositorySettings>);
 
-        /// Adds a remote, or gives the one of this name another address. False: what is wrong is in `remoteProblem`.
+        /// The new remote of this name is there.
+        #[qsignal]
+        fn remote_added(self: Pin<&mut RepositorySettings>, name: &QString);
+
+        /// What was typed like this stands in .gitignore.
+        #[qsignal]
+        fn ignored_added(self: Pin<&mut RepositorySettings>, typed: &QString);
+
+        /// Adds a remote, or gives the one of this name another address. What is wrong is in `remoteProblem`; if it fails, that is told over the window.
         #[qinvokable]
-        fn set_remote(self: Pin<&mut RepositorySettings>, name: &QString, address: &QString, is_new: bool) -> bool;
+        fn set_remote(self: Pin<&mut RepositorySettings>, name: &QString, address: &QString, is_new: bool);
 
         /// Takes a remote out, after a question.
         #[qinvokable]
@@ -63,9 +72,9 @@ pub mod qobject {
         #[qinvokable]
         fn save_identity(self: Pin<&mut RepositorySettings>, name: &QString, email: &QString);
 
-        /// Adds a file, a folder ("build/") or all with an ending ("*.log") to .gitignore. False: what is wrong is in `ignoreProblem`.
+        /// Adds a file, a folder ("build/") or all with an ending ("*.log") to .gitignore. What is wrong is in `ignoreProblem`.
         #[qinvokable]
-        fn ignore(self: Pin<&mut RepositorySettings>, pattern: &QString) -> bool;
+        fn ignore(self: Pin<&mut RepositorySettings>, pattern: &QString);
 
         /// Opens .gitignore in the editor.
         #[qinvokable]
@@ -103,6 +112,8 @@ pub struct RepositorySettingsRust {
     account: QString,
     forked: bool,
     for_parent: bool,
+    /// What it is a fork of, if its service told. Empty otherwise.
+    parent_name: QString,
 }
 
 /// What a typed line of .gitignore stands for, as far as it can be added here.
@@ -142,6 +153,15 @@ fn wrong(name: &str, email: &str) -> &'static str {
     }
 }
 
+/// Whether the page about forks makes sense. While the service has not answered, a remote with the usual name speaks for it.
+const fn is_fork(from: &ForkedFrom, has_use: bool, has_upstream: bool) -> bool {
+    match from {
+        ForkedFrom::Repository(_) => true,
+        ForkedFrom::Nothing => has_use,
+        ForkedFrom::NotKnown => has_use || has_upstream,
+    }
+}
+
 impl qobject::RepositorySettings {
     fn change(mut self: Pin<&mut Self>, change: impl FnOnce(&mut RepositorySettingsRust)) {
         change(&mut self.as_mut().rust_mut());
@@ -160,7 +180,12 @@ impl qobject::RepositorySettings {
             object.addresses = texts(addresses.iter().map(String::as_str));
             object.account = repo.account().map(|account| QString::from(&signing::account_key(&account))).unwrap_or_default();
             let fork_use = repo.fork_use();
-            object.forked = fork_use.is_some() || names.iter().any(|name| name == "upstream");
+            let from = repo.forked_from();
+            object.forked = is_fork(&from, fork_use.is_some(), names.iter().any(|name| name == "upstream"));
+            object.parent_name = match &from {
+                ForkedFrom::Repository(parent) => QString::from(&shown::line(parent)),
+                ForkedFrom::NotKnown | ForkedFrom::Nothing => QString::default(),
+            };
             object.for_parent = fork_use != Some(ForkUse::Own);
         });
         let thread = self.qt_thread();
@@ -178,24 +203,29 @@ impl qobject::RepositorySettings {
         });
     }
 
-    fn set_remote(self: Pin<&mut Self>, name: &QString, address: &QString, is_new: bool) -> bool {
-        let Some(repo) = self.repo.clone() else { return false };
+    fn set_remote(self: Pin<&mut Self>, name: &QString, address: &QString, is_new: bool) {
+        let Some(repo) = self.repo.clone() else { return };
         let typed = name.to_string();
         let is_taken = repo.remotes().iter().any(|remote| remote.name.to_string() == typed.trim());
         let name = RemoteName::new(typed.trim()).map_err(|_| "Git takes no remote with this name.".to_owned());
         let name =
             name.and_then(|name| if is_new && is_taken { Err("There is a remote of this name already.".to_owned()) } else { Ok(name) });
         let wanted = name.and_then(|name| adding::address(&address.to_string()).map(|address| (name, address)));
-        let is_good = wanted.is_ok();
         let problem = match wanted {
             Ok((name, address)) => {
-                doing::run_in(repo, if is_new { Command::AddRemote(name, address) } else { Command::ChangeRemote(name, address) });
+                let (thread, added) = (self.qt_thread(), name.to_string());
+                let command = if is_new { Command::AddRemote(name, address) } else { Command::ChangeRemote(name, address) };
+                doing::run_then(repo, command, move |is_done| {
+                    if is_done && is_new {
+                        // The window may be closed by then.
+                        let _ = thread.queue(move |object| object.remote_added(&QString::from(&added)));
+                    }
+                });
                 String::new()
             }
             Err(problem) => problem,
         };
         self.change(|object| object.remote_problem = QString::from(&problem));
-        is_good
     }
 
     fn remove_remote(&self, name: &QString) {
@@ -226,19 +256,21 @@ impl qobject::RepositorySettings {
         self.change(|object| object.identity_problem = QString::from(problem));
     }
 
-    fn ignore(self: Pin<&mut Self>, pattern: &QString) -> bool {
-        let Some(repo) = self.repo.clone() else { return false };
-        let wanted = ignored(&pattern.to_string());
-        let is_good = wanted.is_ok();
-        let problem = match wanted {
+    fn ignore(self: Pin<&mut Self>, pattern: &QString) {
+        let Some(repo) = self.repo.clone() else { return };
+        let problem = match ignored(&pattern.to_string()) {
             Ok(wanted) => {
-                doing::run_in(repo, Command::Ignore(vec![wanted]));
+                let (thread, typed) = (self.qt_thread(), pattern.clone());
+                doing::run_then(repo, Command::Ignore(vec![wanted]), move |is_done| {
+                    if is_done {
+                        let _ = thread.queue(move |object| object.ignored_added(&typed));
+                    }
+                });
                 ""
             }
             Err(problem) => problem,
         };
         self.change(|object| object.ignore_problem = QString::from(problem));
-        is_good
     }
 
     fn open_ignored(&self) {
@@ -272,7 +304,10 @@ impl cxx_qt::Initialize for qobject::RepositorySettings {
     fn initialize(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().repo = open::repo();
         open::events().listen(self.qt_thread(), |object, event| match event {
-            Event::Changed(id, _) if object.repo.as_ref().is_some_and(|repo| repo.id() == id) => object.read(),
+            // What is changed in files is nothing of this.
+            Event::Changed(id, Part::Settings | Part::Refs | Part::Service) if object.repo.as_ref().is_some_and(|repo| repo.id() == id) => {
+                object.read()
+            }
             Event::Accounts => object.read(),
             _ => {}
         });
@@ -293,6 +328,15 @@ mod tests {
         for other in ["", "a*b", "!kept", "*.", "*.a/b", "../out", "/"] {
             assert!(ignored(other).is_err(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn what_the_service_says_of_a_fork_counts_more_than_a_remote() {
+        let parent = ForkedFrom::Repository("boats/bow".into());
+        assert!(is_fork(&parent, false, false));
+        assert!(is_fork(&ForkedFrom::NotKnown, false, true) && !is_fork(&ForkedFrom::NotKnown, false, false));
+        assert!(!is_fork(&ForkedFrom::Nothing, false, true), "it was asked and names none");
+        assert!(is_fork(&ForkedFrom::Nothing, true, false), "what was chosen can be changed");
     }
 
     #[test]

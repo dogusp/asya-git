@@ -127,6 +127,19 @@ TestCase {
         press(dialog, "addCreate")
         compare(wanted, ["new-repository /boats/raft"])
     }
+    function test_what_is_being_looked_at_is_waited_for() {
+        const add = open(addMaker)
+        add.finder.busy = true
+        verify(add.locked && !part(add, "addCancel").enabled)
+        keyClick(Qt.Key_Escape)
+        verify(add.visible, "its outcome would be lost")
+        add.finder.busy = false
+        verify(!add.locked && part(add, "addCancel").enabled)
+        add.close()
+        const find = open(locateMaker, { start: "1" })
+        find.finder.busy = true
+        verify(find.locked && !part(find, "locateRemove").enabled && !part(find, "locateClone").enabled)
+    }
     function test_a_chosen_folder_is_filled_in() {
         const dialog = open(addMaker, { start: "/boats/raft" })
         press(dialog, "folderChoose")
@@ -279,6 +292,21 @@ TestCase {
         compare(wanted, ["sign-in "])
         Accounts.signIn("mara", "git.example")
         verify(part(dialog, "publishPublish").enabled)
+    }
+
+    function test_a_sign_in_that_ended_while_publishing_is_mended_there() {
+        Accounts.signIn("mara", "git.example")
+        const dialog = open(publishMaker)
+        part(dialog, "publishOwner").asked(1)
+        dialog.publisher.needsSignIn = true
+        dialog.publisher.problem = "Sign in again."
+        press(dialog, "publishAgain")
+        compare(wanted, ["sign-in-again mara@git.example"])
+        const before = Repository.calls.length
+        Accounts.shownChanged()
+        compare([dialog.problem, dialog.publisher.needsSignIn, Repository.calls.length], ["", false, before])
+        compare(part(dialog, "publishOwner").currentIndex, 1, "what was chosen stays")
+        verify(!part(dialog, "publishAgain").visible && part(dialog, "publishPublish").enabled)
     }
 
     // --- One of the list ---

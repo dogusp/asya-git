@@ -34,6 +34,7 @@ pub mod environment;
 mod history;
 pub mod hub;
 mod items;
+mod kept;
 mod listed;
 mod log;
 mod look;

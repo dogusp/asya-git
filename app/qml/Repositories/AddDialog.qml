@@ -11,6 +11,8 @@ Dialog {
     defaultButton: finder.nothingThere ? create : add
     initialFocusItem: folder.input
     problem: finder.problem
+    // It takes a moment, and what comes of it is told here.
+    locked: finder.busy
     Component.onCompleted: {
         folder.text = start
         if (start.length > 0)
@@ -34,7 +36,7 @@ Dialog {
     }
 
     buttons: [
-        Button { objectName: "addCancel"; text: "Cancel"; onClicked: dialog.close() },
+        Button { objectName: "addCancel"; text: "Cancel"; enabled: !dialog.finder.busy; onClicked: dialog.close() },
         Button {
             id: create
 

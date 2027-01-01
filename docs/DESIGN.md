@@ -231,6 +231,10 @@ Data Center the application secret its administrator hands out, beside the appli
 - A question that comes after its repository was left names it and its folder in the first line.
 - A small dialog stays until its command succeeded and keeps what was typed if it failed.
 - When the chosen account is signed out, no other is chosen for the user.
+- An error over a dialog that stays open offers no "Try again": the dialog's own button is that.
+- "Bring something back…" (menu Repository) lists the last operations. What can't be taken back in one step is looked at there and comes back only beside what is there:
+  a commit as a new branch, a file as a copy. The banner of such an operation leads to it.
+- The form for a company's own server has a note for its administrator with what has to be registered.
 
 **Decided while the preview of a pull request was written** (2027-01-01):
 - It compares with the base as the remote had it at the last fetch. Only the base can be changed: the branch is always the one that is checked out.
@@ -275,7 +279,7 @@ GitHub Desktop's, with `Cmd` for `Ctrl` on macOS and its usual places there.
 | File | New repository `Ctrl+N` · Add local repository `Ctrl+O` · Clone repository `Ctrl+Shift+O` · Settings `Ctrl+,` · Exit `Ctrl+Q` |
 | Edit | Undo · Redo · Cut · Copy · Paste · Select all · Find `Ctrl+F` |
 | View | Changes `Ctrl+1` · History `Ctrl+2` · Repositories `Ctrl+T` · Worktrees `Ctrl+Alt+W` · Branches `Ctrl+B` · Go to summary `Ctrl+G` · Stashed changes `Ctrl+H` · Filter changes `Ctrl+L` · Full screen `F11` · Text size `Ctrl+0` `Ctrl++` `Ctrl+-` · Pane wider `Ctrl+9`, narrower `Ctrl+8` |
-| Repository | Push `Ctrl+P` · Pull `Ctrl+Shift+P` · Fetch `Ctrl+Shift+T` · Remove `Ctrl+Backspace` · View at the service `Ctrl+Shift+G` · Terminal ``Ctrl+` `` · Show in folder `Ctrl+Shift+F` · Editor `Ctrl+Shift+A` · Other editor `Ctrl+Shift+Alt+A` · Create issue `Ctrl+I` · New worktree `Ctrl+Shift+W` · Settings |
+| Repository | Push `Ctrl+P` · Pull `Ctrl+Shift+P` · Fetch `Ctrl+Shift+T` · Remove `Ctrl+Backspace` · View at the service `Ctrl+Shift+G` · Terminal ``Ctrl+` `` · Show in folder `Ctrl+Shift+F` · Editor `Ctrl+Shift+A` · Other editor `Ctrl+Shift+Alt+A` · Create issue `Ctrl+I` · New worktree `Ctrl+Shift+W` · Bring something back · Settings |
 | Branch | New `Ctrl+Shift+N` · Rename `Ctrl+Shift+R` · Delete `Ctrl+Shift+D` · Discard all `Ctrl+Shift+Backspace` · Stash all `Ctrl+Shift+S` · Update from default `Ctrl+Shift+U` · Compare `Ctrl+Shift+B` · Merge `Ctrl+Shift+M` · Squash and merge `Ctrl+Shift+H` · Rebase `Ctrl+Shift+E` · Compare at the service `Ctrl+Shift+C` · Branch at the service `Ctrl+Alt+B` · Preview pull request `Ctrl+Alt+P` · Create or view pull request `Ctrl+R` |
 | Help | Guide · Shortcuts `F1` · Report a problem · Show logs · About |
 

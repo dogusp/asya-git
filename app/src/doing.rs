@@ -17,7 +17,7 @@ use crate::{
     notices::{self, Act, Banner, Kind},
     open::{self, Spot},
     questions::{self, Question},
-    running, signing,
+    running, shown, signing,
 };
 
 /// What runs, in the order in which it was asked for, so that the toolbar can stop it.
@@ -52,22 +52,27 @@ pub fn run_then(repo: Repo, command: Command, ended: impl FnOnce(bool) + Send + 
 
 /// One after the other, until one is not done. Each may ask; its answer goes on with that one alone.
 pub(crate) fn run_all(repo: Repo, commands: Vec<Command>, ended: impl FnOnce(bool) + Send + 'static) {
-    run_each(repo, commands, |how| ended(how == Ended::Done));
+    run_each(repo, commands, false, |how| ended(how == Ended::Done));
 }
 
-/// The same for a dialog that stays open until it is done, so that what was typed is still there if it fails.
-pub(crate) fn run_each(repo: Repo, commands: Vec<Command>, ended: impl FnOnce(Ended) + Send + 'static) {
-    let Some(words) = commands.first().map(Command::words) else { return };
+/// The same for a dialog, which learns how it ended and can stop it with what it gets: that ends these commands and no others. `stays` says that the
+/// dialog is still there if it fails, with what was typed. Then its own button tries again: from anywhere else nobody would close it afterwards.
+pub(crate) fn run_each(
+    repo: Repo,
+    commands: Vec<Command>,
+    stays: bool,
+    ended: impl FnOnce(Ended) + Send + 'static,
+) -> Option<CancellationToken> {
+    let words = commands.first().map(Command::words)?;
     notices::action_begins();
-    let running = running::begin(words);
-    let stop = running.stop();
-    STOPS.lock().unwrap_or_else(PoisonError::into_inner).push((repo.id(), stop.clone()));
+    let (running, stop) = begin(repo.id(), words);
+    let of_dialog = stop.clone();
     desk::spawn(async move {
         let mut how = Ended::Done;
         for command in commands {
             let answer = repo.run(command.clone(), stop.clone()).await;
             how = how_it_ended(&command, &answer);
-            tell(&repo, &command, answer);
+            tell(&repo, &command, answer, stays);
             if how != Ended::Done {
                 break;
             }
@@ -79,6 +84,15 @@ pub(crate) fn run_each(repo: Repo, commands: Vec<Command>, ended: impl FnOnce(En
         // Not before all is told: the window would close over it.
         drop(running);
     });
+    Some(of_dialog)
+}
+
+/// Something begins in this repository, and can be stopped by the toolbar and by whoever has the token.
+fn begin(id: RepositoryId, words: String) -> (running::Running, CancellationToken) {
+    let running = running::begin(words);
+    let stop = running.stop();
+    STOPS.lock().unwrap_or_else(PoisonError::into_inner).push((id, stop.clone()));
+    (running, stop)
 }
 
 fn how_it_ended(command: &Command, answer: &Result<Outcome, Failure>) -> Ended {
@@ -90,7 +104,7 @@ fn how_it_ended(command: &Command, answer: &Result<Outcome, Failure>) -> Ended {
     }
 }
 
-/// Asks what runs in this repository to stop. It ends in its own orderly way.
+/// Asks what runs longest in this repository to stop, for the toolbar. It ends in its own orderly way.
 pub(crate) fn stop(id: RepositoryId) {
     let stops = STOPS.lock().unwrap_or_else(PoisonError::into_inner);
     let first = stops.iter().find(|(of, stop)| *of == id && !stop.is_cancelled()).map(|(_, stop)| stop.clone());
@@ -100,13 +114,13 @@ pub(crate) fn stop(id: RepositoryId) {
     }
 }
 
-fn tell(repo: &Repo, command: &Command, answer: Result<Outcome, Failure>) {
+fn tell(repo: &Repo, command: &Command, answer: Result<Outcome, Failure>, stays: bool) {
     match answer {
         Ok(Outcome::Done(done)) => tell_done(repo, command, done),
         Ok(Outcome::Ask(ask)) => decide(repo, command, ask),
         Err(failure) => match even_unmerged(command, &failure) {
             Some(then) => questions::ask(unmerged(repo, then)),
-            None => notices::failed(not_done(command), &failure, &ways(repo, command, &failure)),
+            None => notices::failed(not_done(command), &failure, &ways(repo, command, &failure, stays)),
         },
     }
 }
@@ -124,6 +138,8 @@ fn tell_done(repo: &Repo, command: &Command, done: Done) {
             // Of discarded files only the staged parts come back like this; the files themselves are in the trash.
             let words = if is_discarded { "Bring back what was staged" } else { "Undo" };
             banner = banner.with_action(words, again(repo, Command::TakeBack(number)));
+        } else if let Some(number) = done.kept {
+            banner = banner.with_action("Look at what was kept", std::sync::Arc::new(there(repo, "bring-back", number.to_string())));
         }
         notices::show(banner);
     }
@@ -149,7 +165,6 @@ fn left_of(command: &Command) -> Command {
 /// What can be taken back and the core has no words for. A new commit stands under the box for the next one, with its own "Undo".
 const fn was_done(command: &Command) -> &'static str {
     match command {
-        Command::SolveWith(..) => "That side was taken. The file as it was is kept.",
         Command::Commit(_, options) if options.amend.is_some() => "The last commit was changed.",
         Command::DiscardForGood(_) | Command::DiscardLines { for_good: true, .. } => "The changes were discarded for good.",
         Command::Discard(_) | Command::DiscardLines { .. } => "The changes were discarded. What was in the files is in the trash.",
@@ -230,14 +245,13 @@ fn without_hooks(command: &Command) -> Option<Command> {
 }
 
 /// The ways out that can be gone from here. Whoever shows them takes those that the failure has.
-fn ways(repo: &Repo, command: &Command, failure: &Failure) -> Vec<(WayOut, Act)> {
+fn ways(repo: &Repo, command: &Command, failure: &Failure, stays: bool) -> Vec<(WayOut, Act)> {
     let mut ways = vec![
         (WayOut::Pull, again(repo, Command::Pull(None))),
         (WayOut::Fetch, again(repo, Command::Fetch(None))),
         (WayOut::Stash, again(repo, Command::Stash { replace: false })),
     ];
-    // What the user saw is over; the same again would only fail again.
-    if failure.kind != FailureKind::ChangedMeanwhile {
+    if can_retry(&failure.kind, stays) {
         ways.push((WayOut::Retry, again(repo, command.clone())));
     }
     if let Some(command) = without_hooks(command) {
@@ -261,8 +275,8 @@ fn ways(repo: &Repo, command: &Command, failure: &Failure) -> Vec<(WayOut, Act)>
             let (repo, path) = (repo.clone(), path.clone());
             ways.push((WayOut::RemoveLock, std::sync::Arc::new(move || look_at_lock(&repo, path.clone()))));
         }
-        FailureKind::Conflicts(_) => ways.push((WayOut::SolveConflicts, std::sync::Arc::new(there(repo, "solve-conflicts")))),
-        FailureKind::NoPermission => ways.push((WayOut::Fork, std::sync::Arc::new(there(repo, "fork-repository")))),
+        FailureKind::Conflicts(_) => ways.push((WayOut::SolveConflicts, std::sync::Arc::new(there(repo, "solve-conflicts", "")))),
+        FailureKind::NoPermission => ways.push((WayOut::Fork, std::sync::Arc::new(there(repo, "fork-repository", "")))),
         // Opening it again asks for it.
         FailureKind::NotTrusted => {
             let id = repo.id();
@@ -277,12 +291,17 @@ fn ways(repo: &Repo, command: &Command, failure: &Failure) -> Vec<(WayOut, Act)>
     ways
 }
 
+/// Whether the error itself offers to try again. What the user saw may be over: then the same would only fail again. And a dialog that stays has its button.
+fn can_retry(kind: &FailureKind, stays: bool) -> bool {
+    !stays && *kind != FailureKind::ChangedMeanwhile
+}
+
 /// Opens a dialog that is about what is open. If that is another repository or worktree by then, it only goes back to this one.
-fn there(repo: &Repo, dialog: &'static str) -> impl Fn() + Send + Sync + 'static {
-    let repo = repo.clone();
+fn there(repo: &Repo, dialog: &'static str, text: impl Into<String>) -> impl Fn() + Send + Sync + 'static {
+    let (repo, text) = (repo.clone(), text.into());
     move || {
         if open::is_here(&repo) {
-            open::want(dialog, "");
+            open::want(dialog, text.clone());
         } else {
             open::open_worktree(repo.id(), repo.folder());
         }
@@ -405,7 +424,7 @@ fn question(repo: &Repo, command: &Command, ask: Ask) -> Question {
                 .deleting("Delete for good", runs(repo, vec![then]))
         }
         Ask::WorktreeLocked(reason) => {
-            let why = reason.filter(|reason| !reason.trim().is_empty()).map(|reason| format!(" The reason: {reason}")).unwrap_or_default();
+            let why = reason.filter(|reason| !reason.trim().is_empty()).map(|reason| format!(" The reason: {}", shown::line(&reason))).unwrap_or_default();
             let question = Question::new("Unlock the worktree?", format!("Somebody locked it so that it stays.{why}"));
             match command {
                 Command::RemoveWorktree { folder, .. } | Command::MoveWorktree { from: folder, .. } => {
@@ -501,6 +520,24 @@ mod tests {
         assert_eq!(ended(Ok(Outcome::Done(Done::default()))), Ended::Done);
         assert_eq!(ended(Ok(Outcome::Ask(Ask::Changes))), Ended::Asked);
         assert_eq!(ended(Err(Failure::new(FailureKind::Offline))), Ended::Failed);
+    }
+
+    #[test]
+    fn a_dialog_stops_only_what_it_began() {
+        // No other test has this repository.
+        let id = RepositoryId(9_301);
+        let (_pushing, push) = begin(id, "Pushing bow".into());
+        let (_adding, add) = begin(id, "Creating a worktree".into());
+        add.cancel();
+        assert!(add.is_cancelled() && !push.is_cancelled());
+        stop(id);
+        assert!(push.is_cancelled(), "the toolbar stops the one that still runs");
+    }
+
+    #[test]
+    fn a_dialog_that_stays_tries_again_itself() {
+        assert!(can_retry(&FailureKind::Offline, false) && !can_retry(&FailureKind::Offline, true));
+        assert!(!can_retry(&FailureKind::ChangedMeanwhile, false));
     }
 
     #[test]

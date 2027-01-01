@@ -91,6 +91,17 @@ TestCase {
         compare(part(dialog, "editorArguments").text, "%TARGET_PATH%")
     }
 
+    function test_a_command_is_kept_when_esc_closes_the_settings() {
+        const dialog = open(settingsMaker, "integrations")
+        part(dialog, "editorChoice").asked(2)
+        const choice = part(dialog, "editorSetting").program
+        typeInto(part(dialog, "editorProgram"), Qt.Key_K)
+        compare(choice.kept, [])
+        keyClick(Qt.Key_Escape)
+        compare(choice.kept, ["k", "%TARGET_PATH%"])
+        tryCompare(dialog, "opened", false)
+    }
+
     function test_git_is_tried_before_it_is_used() {
         const dialog = open(settingsMaker, "git")
         const line = part(dialog, "gitProgram")
@@ -125,7 +136,56 @@ TestCase {
         part(dialog, "newRemoteAddress").text = "https://git.example/boats/bow"
         part(dialog, "remoteAdd").click()
         compare(dialog.settings.asked, ["remote origin https://git.example/mara/bow false", "remove origin", "remote upstream https://git.example/boats/bow true"])
+        compare(part(dialog, "newRemoteName").text, "upstream", "it stays until the remote is there")
+        dialog.settings.remoteAdded("upstream")
         compare(part(dialog, "newRemoteName").text, "")
+        compare(part(dialog, "newRemoteAddress").text, "")
+    }
+
+    function typeInto(field, key) {
+        field.input.forceActiveFocus(Qt.TabFocusReason)
+        field.input.cursorPosition = field.input.length
+        keyClick(key)
+    }
+    function test_news_of_the_repository_leave_what_is_typed() {
+        const dialog = open(repositoryMaker, "identity")
+        part(dialog, "identityChoice").asked(1)
+        const name = part(dialog, "ownName")
+        typeInto(name, Qt.Key_X)
+        compare(name.text, "Mara Lindx")
+        part(dialog, "ownEmail").input.forceActiveFocus(Qt.TabFocusReason)
+        dialog.settings.name = "Ilse Ek"
+        dialog.settings.email = "ilse@example.org"
+        compare(name.text, "Mara Lindx", "typed, and nobody saved it yet")
+        compare(part(dialog, "ownEmail").text, "ilse@example.org", "nobody typed here")
+        part(dialog, "identityChoice").asked(0)
+        compare(name.text, "Ilse Ek", "given up")
+    }
+    function test_an_address_that_is_typed_outlives_another_list() {
+        const dialog = open(repositoryMaker, "remotes")
+        typeInto(part(dialog, "remoteAddress"), Qt.Key_X)
+        dialog.settings.addresses = ["https://git.example/mara/longer-bow", "https://git.example/boats/bow"]
+        dialog.settings.remotes = ["origin", "upstream"]
+        tryVerify(() => findChild(dialog.contentItem, "remoteAddress")?.text === "https://git.example/mara/longer-bowx")
+    }
+    function test_what_was_ignored_leaves_the_field() {
+        const dialog = open(repositoryMaker, "ignored")
+        const pattern = part(dialog, "ignorePattern")
+        pattern.text = "*.log"
+        part(dialog, "ignoreAdd").click()
+        compare(dialog.settings.asked, ["ignore *.log"])
+        compare(pattern.text, "*.log")
+        dialog.settings.ignoredAdded("*.log")
+        compare(pattern.text, "")
+    }
+    function test_a_git_that_is_refused_stays_to_be_mended() {
+        const dialog = open(settingsMaker, "git")
+        const line = part(dialog, "gitProgram")
+        for (const key of [Qt.Key_Slash, Qt.Key_O])
+            typeInto(line, key)
+        part(dialog, "gitUse").click()
+        verify(line.problem.length > 0)
+        compare(line.text, "/o")
     }
 
     function test_a_name_for_one_repository() {

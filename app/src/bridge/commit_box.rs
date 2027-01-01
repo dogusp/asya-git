@@ -14,9 +14,9 @@ use crate::{
     asking::Asking,
     committing::{self, Hooks, Known, Typed},
     desk::{self, News},
-    doing, open, pictures,
-    questions::{self, Question},
-    shown,
+    doing,
+    history::rewriting,
+    open, pictures, questions, shown,
 };
 
 #[cxx_qt::bridge]
@@ -290,7 +290,9 @@ impl qobject::CommitBox {
             let has_identity = !object.asked_identity || object.identity.is_some();
             let email = object.identity.as_ref().map(|(_, email)| email.clone()).unwrap_or_default();
             let unknown = if email.is_empty() { None } else { committing::unknown_address(&email, account().as_ref()) };
-            let mut warnings = committing::warnings(&object.held, object.known.branch.as_deref(), object.rules.as_ref(), has_identity);
+            let says_length = desk::settings().commits.warn_of_long_summary;
+            let branch = object.known.branch.as_deref();
+            let mut warnings = committing::warnings(&object.held, branch, object.rules.as_ref(), has_identity, says_length);
             object.unknown_address = unknown.is_some();
             warnings.extend(unknown);
             object.author_picture = QString::from(&pictures::of(&email));
@@ -375,14 +377,15 @@ impl qobject::CommitBox {
             self.end_amending();
             return;
         }
-        let Some(last) = self.last.clone() else { return };
-        if last.is_not_pushed {
+        let (Some(last), Some(repo)) = (self.last.clone(), self.here()) else { return };
+        let is_pushed = rewriting::is_pushed(&last, !repo.remotes().is_empty());
+        let writes_over = desk::settings().prompts.replace_message && self.held.amends.is_none() && !draft(&self.held).is_empty();
+        if !is_pushed && !writes_over {
             self.begin_amending(&last.commit.id);
             return;
         }
         let Some(spot) = self.of.clone() else { return };
         let (thread, commit, asked) = (self.qt_thread(), last.commit.id, spot.clone());
-        let text = "It is at the remote already, and others may have it. Afterwards the branch has to be force pushed.";
         let begin = move || {
             let (commit, asked) = (commit.clone(), asked.clone());
             let _ = thread.queue(move |object| {
@@ -391,8 +394,7 @@ impl qobject::CommitBox {
                 }
             });
         };
-        let question = Question::new("Change a commit that was pushed?", text).way("Change it", begin);
-        questions::ask(question.of(spot));
+        questions::ask(committing::question_of_amending(is_pushed, writes_over, begin).of(spot));
         // The box of the option shows again what is so.
         self.as_mut().shown_changed();
     }
@@ -554,8 +556,11 @@ impl qobject::CommitBox {
 impl cxx_qt::Initialize for qobject::CommitBox {
     fn initialize(self: Pin<&mut Self>) {
         desk::news().listen(self.qt_thread(), |object, news| {
-            if news == News::Repository {
-                object.go();
+            match news {
+                News::Repository => object.go(),
+                // Whether a long summary is told is a setting.
+                News::Look => object.look_again(),
+                _ => {}
             }
         });
         open::events().listen(self.qt_thread(), |mut object, event| match event {

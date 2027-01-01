@@ -9,6 +9,10 @@ FocusScope {
     readonly property alias session: signIn
     readonly property string step: signIn.step
     readonly property string kindName: signIn.form === "github" ? "GitHub Enterprise" : signIn.form === "gitlab" ? "GitLab" : "Bitbucket Data Center"
+    // What has to be chosen when the application is registered (docs/ARCHITECTURE.md §7).
+    readonly property string forAdministrator: signIn.form === "github" ? "Register an OAuth app, and switch the device flow on in it."
+        : signIn.form === "gitlab" ? "The application must not be confidential, and needs the scopes api and write_repository."
+        : "The application is for incoming sign-ins. It needs the permissions to write repositories and to administer projects. The callback address begins with http, as it leads to this computer, and the server has to allow that. The secret ends after 90 days unless a longer time is chosen. After that, everybody signs in once more with the new one."
 
     signal finished()
 
@@ -145,6 +149,13 @@ FocusScope {
                     onClicked: Shell.copy(callback.text)
                     Accessible.name: "Copy the callback address"
                 }
+            }
+            Note {
+                objectName: "ownToldAdministrator"
+                width: parent.width
+                kind: Note.Info
+                title: "For the administrator"
+                text: steps.forAdministrator
             }
             TextField {
                 id: application

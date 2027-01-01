@@ -6,17 +6,19 @@ use std::{
     time::Duration,
 };
 
-use asya_for_git_core::{BranchList, BranchRow, Carry, Command, Delete, HistoryOf, Leaving, PullBranch, Repo, Side, Switch};
+use asya_for_git_core::{BranchList, BranchRow, Carry, Command, Delete, HistoryOf, Leaving, PullBranch, Repo, Side, Switch, Undo};
 use asya_for_git_model::{
     BranchName, Change, Check, CheckState, ConflictSide, Failure, FailureKind, ObjectId, PullRequest, PullRequestState, RemoteName,
     Revision, Upstream, Worktree, WorktreeState,
 };
 
 use crate::{
-    branching, desk, doing, notices,
+    branching, desk, doing,
+    kept::{self, KeptFile},
+    notices,
     open::{self, Spot},
     questions::{self, Question},
-    rows, signing,
+    rows, shown, signing,
 };
 
 /// So many pages of pull requests are asked for. More nobody looks through here.
@@ -34,6 +36,10 @@ pub(crate) enum Of {
     Worktrees,
     Conflicts,
     Checks,
+    /// What was done last, for what can be brought back.
+    Operations,
+    /// What was kept of one of them.
+    Kept,
 }
 
 impl Of {
@@ -44,6 +50,8 @@ impl Of {
             "worktrees" => Self::Worktrees,
             "conflicts" => Self::Conflicts,
             "checks" => Self::Checks,
+            "operations" => Self::Operations,
+            "kept" => Self::Kept,
             _ => Self::Branches,
         }
     }
@@ -56,6 +64,8 @@ impl Of {
             Self::Worktrees => ["worktree", "worktrees"],
             Self::Conflicts => ["file", "files"],
             Self::Checks => ["check", "checks"],
+            Self::Operations => ["operation", "operations"],
+            Self::Kept => ["commit or file", "commits and files"],
         }
     }
 
@@ -78,6 +88,9 @@ pub(crate) enum Thing {
     Worktree(Worktree),
     Conflict(Box<Change>),
     Check(Box<Check>),
+    Operation(Box<Undo>),
+    KeptCommit(ObjectId),
+    KeptFile(Box<KeptFile>),
 }
 
 /// What no two rows have in common.
@@ -100,7 +113,7 @@ pub(crate) struct Item {
     pub(crate) is_current: bool,
     pub(crate) ahead: u32,
     pub(crate) behind: u32,
-    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "missing", "locked", "main", "here", "lines", "staged", "page", "again", "failed".
+    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "missing", "locked", "main", "here", "lines", "staged", "page", "again", "failed", "back", "kept", "commit", "save".
     pub(crate) traits: Vec<&'static str>,
     pub(crate) thing: Thing,
 }
@@ -115,6 +128,9 @@ impl rows::Row for Item {
             Thing::Worktree(worktree) => Key::Folder(worktree.folder.clone()),
             Thing::Conflict(change) => Key::Bytes(change.path.as_bytes().to_vec()),
             Thing::Check(check) => Key::Bytes(check.key.clone().into_bytes()),
+            Thing::Operation(undo) => Key::Number(undo.number),
+            Thing::KeptCommit(commit) => Key::Bytes(commit.as_str().into()),
+            Thing::KeptFile(file) => Key::Bytes(file.key().into_bytes()),
         }
     }
 }
@@ -128,6 +144,9 @@ impl Item {
             Thing::Worktree(worktree) => worktree.folder.display().to_string(),
             Thing::Conflict(change) => change.path.to_string(),
             Thing::Check(check) => check.key.clone(),
+            Thing::Operation(undo) => undo.number.to_string(),
+            Thing::KeptCommit(commit) => commit.to_string(),
+            Thing::KeptFile(file) => file.key(),
         }
     }
 
@@ -176,7 +195,7 @@ fn of_branches(BranchList { default, recent, other }: BranchList) -> Vec<Item> {
 fn of_branch(group: &'static str, row: BranchRow) -> Item {
     let age = std::time::SystemTime::now().duration_since(row.committed).unwrap_or_default();
     let mut notes = vec![doing::ago(age)];
-    notes.extend(row.elsewhere.as_deref().map(|folder| format!("in the worktree {}", folder_name(folder))));
+    notes.extend(row.elsewhere.as_deref().map(|folder| format!("in the worktree {}", shown::line(&folder_name(folder)))));
     notes.extend(row.has_stash.then(|| "changes put aside".to_owned()));
     let gone = row.upstream.as_ref().is_some_and(|upstream| !upstream.exists);
     notes.extend(gone.then(|| "deleted at the remote".to_owned()));
@@ -221,16 +240,16 @@ fn of_check(check: Check) -> Item {
         CheckState::Cancelled => ("close", "was stopped"),
         CheckState::Failed => ("warning", "failed"),
     };
-    let summary = Some(check.summary.trim().to_owned()).filter(|summary| !summary.is_empty());
+    let summary = Some(shown::line(check.summary.trim())).filter(|summary| !summary.is_empty());
     // Where it stands, or where it fell.
     let goes_by_step = matches!(check.state, CheckState::Failed | CheckState::Running);
     let step = check.steps.iter().find(|step| goes_by_step && step.state == check.state);
-    let state = step.map_or_else(|| state.to_owned(), |step| format!("{state} in the step \"{}\"", step.name));
+    let state = step.map_or_else(|| state.to_owned(), |step| format!("{state} in the step \"{}\"", shown::line(&step.name)));
     let parts = [Some(state), check.seconds.map(|seconds| format!("took {}", lasting(seconds))), summary];
     let traits = [(check.page.is_some(), "page"), (check.can_run_again, "again"), (check.state == CheckState::Failed, "failed")];
     Item {
         group: "",
-        name: check.group.iter().chain([&check.name]).cloned().collect::<Vec<_>>().join(" · "),
+        name: check.group.iter().chain([&check.name]).map(|part| shown::line(part)).collect::<Vec<_>>().join(" · "),
         note: parts.into_iter().flatten().collect::<Vec<_>>().join(" · "),
         glyph,
         is_current: false,
@@ -267,7 +286,7 @@ const fn checks(state: CheckState) -> &'static str {
 
 fn of_pull(request: PullRequest, mark: char, here: Option<&BranchName>) -> Item {
     let parts = [
-        Some(format!("{mark}{} by {}", request.number, request.author)),
+        Some(format!("{mark}{} by {}", request.number, shown::line(&request.author))),
         (request.state == PullRequestState::Draft).then(|| "draft".to_owned()),
         request.checks.map(|state| checks(state).to_owned()),
         Some(format!("into {}", request.into)),
@@ -280,7 +299,7 @@ fn of_pull(request: PullRequest, mark: char, here: Option<&BranchName>) -> Item 
     };
     Item {
         group: "",
-        name: request.title.clone(),
+        name: shown::line(&request.title),
         note: parts.into_iter().flatten().collect::<Vec<_>>().join(" · "),
         glyph,
         is_current: !request.from_fork && here == Some(&request.from),
@@ -302,14 +321,14 @@ fn of_worktree(worktree: Worktree, open: &Path) -> Item {
         WorktreeState::Missing => ("warning", Some("its folder is missing".to_owned()), Some("missing")),
         WorktreeState::Locked(why) => {
             let why = why.as_deref().map(str::trim).filter(|why| !why.is_empty());
-            ("lock", Some(why.map_or_else(|| "locked".to_owned(), |why| format!("locked: {why}"))), Some("locked"))
+            ("lock", Some(why.map_or_else(|| "locked".to_owned(), |why| format!("locked: {}", shown::line(why)))), Some("locked"))
         }
     };
     let is_current = worktree.folder == open;
     Item {
         group: if worktree.main { "Main worktree" } else { "Linked worktrees" },
-        name: folder_name(&worktree.folder),
-        note: head.into_iter().chain(state).chain([worktree.folder.display().to_string()]).collect::<Vec<_>>().join(" · "),
+        name: shown::line(&folder_name(&worktree.folder)),
+        note: head.into_iter().chain(state).chain([shown::line(&worktree.folder.display().to_string())]).collect::<Vec<_>>().join(" · "),
         glyph: if is_current { "check" } else { glyph },
         is_current,
         ahead: 0,
@@ -393,16 +412,18 @@ pub(crate) fn known(of: Of, repo: &Repo) -> Option<Vec<Item>> {
     match of {
         Of::Branches => repo.known_branches().map(|branches| of_branches(branches.matching(""))),
         Of::Conflicts => Some(conflicts(repo)),
-        Of::Pulls | Of::Worktrees | Of::Checks => None,
+        Of::Pulls | Of::Worktrees | Of::Checks | Of::Operations | Of::Kept => None,
     }
 }
 
 /// Reads a list, and whether there are more rows than those. `subject` is for checks: the id of a commit or the full name of a branch, and nothing
-/// for what is checked out.
+/// for what is checked out. For what was kept it is the number of the operation.
 pub(crate) async fn read(of: Of, repo: Repo, subject: String) -> Result<(Vec<Item>, bool), Failure> {
     match of {
         Of::Branches => Ok((of_branches(repo.all_branches().await?.matching("")), false)),
         Of::Conflicts => Ok((conflicts(&repo), false)),
+        Of::Operations => Ok((kept::operations(&repo).await?, false)),
+        Of::Kept => kept::contents(&repo, &subject).await,
         Of::Checks => {
             let commit = checked(&repo, &subject).await?;
             let checks = repo.checks(&commit).await?;
@@ -445,6 +466,10 @@ pub(crate) fn act(repo: Repo, item: &Item, verb: &str) {
             "again" => run_again(repo, vec![(**check).clone()]),
             _ => show_page(check.page.clone()),
         },
+        Thing::Operation(undo) if verb == "back" => kept::take_back(repo, undo),
+        Thing::KeptCommit(commit) if verb == "branch" => open::want("new-branch", commit.as_str()),
+        // Looking at an operation is for the dialog, and a file needs a folder.
+        Thing::Operation(_) | Thing::KeptCommit(_) | Thing::KeptFile(_) => {}
     }
 }
 
@@ -677,7 +702,7 @@ fn remove(repo: Repo, folder: PathBuf, is_missing: bool) {
             Ok(told) => told,
             Err(failure) => return notices::failed("The worktree was not deleted.", &failure, &[]),
         };
-        let question = Question::new(format!("Delete the worktree {}?", folder_name(&folder)), lost(told, is_missing));
+        let question = Question::new(format!("Delete the worktree {}?", shown::line(&folder_name(&folder))), lost(told, is_missing));
         let (spot, command) = (Spot::of(&repo), Command::RemoveWorktree { folder, told, for_good: false });
         questions::ask(question.deleting("Delete", move || doing::run_in(repo.clone(), command.clone())).of(spot));
     });
@@ -774,6 +799,8 @@ mod tests {
         let item = of_worktree(worktree(WorktreeState::Missing, false), Path::new("/boats"));
         assert_eq!((item.note.as_str(), item.traits), ("commit bbbbbbb · its folder is missing · /boats/lamp", vec!["missing"]));
         let item = of_worktree(worktree(WorktreeState::Locked(Some(" ".into())), true), Path::new("/boats/lamp"));
+        let hidden = of_worktree(worktree(WorktreeState::Locked(Some("mine\u{202e}\nall".into())), false), Path::new("/boats"));
+        assert!(hidden.note.contains("locked: mine\\u{202e} all"), "{}", hidden.note);
         assert!(item.is_current && item.note.contains(" · locked · ") && item.traits == ["locked", "main", "here"]);
     }
 

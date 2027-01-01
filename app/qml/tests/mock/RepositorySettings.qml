@@ -14,13 +14,16 @@ QtObject {
     property string account: ""
     property bool forked: true
     property bool forParent: true
+    property string parentName: ""
 
     signal shownChanged()
+    signal remoteAdded(string name)
+    signal ignoredAdded(string typed)
 
-    function setRemote(name: string, address: string, isNew: bool): bool { asked = [...asked, "remote " + name + " " + address + " " + isNew]; return true }
+    function setRemote(name: string, address: string, isNew: bool) { asked = [...asked, "remote " + name + " " + address + " " + isNew] }
     function removeRemote(name: string) { asked = [...asked, "remove " + name] }
     function saveIdentity(name: string, email: string) { asked = [...asked, "identity " + name + " " + email] }
-    function ignore(pattern: string): bool { asked = [...asked, "ignore " + pattern]; return true }
+    function ignore(pattern: string) { asked = [...asked, "ignore " + pattern] }
     function openIgnored() { asked = [...asked, "open"] }
     function useAccount(key: string) { account = key }
     function useFork(parent: bool) { forParent = parent }

@@ -54,6 +54,9 @@ Dialog {
                 dialog.choose(dialog.waits ? Accounts.keys[0] ?? "" : "")
             else if (dialog.publisher.owners.length === 0)
                 dialog.publisher.load(dialog.account)
+            else if (dialog.publisher.needsSignIn)
+                // Signed in again: what went wrong for want of it is said no more, and what was chosen stays.
+                dialog.publisher.forget()
         }
     }
 
@@ -155,7 +158,7 @@ Dialog {
         },
         Button {
             objectName: "publishAgain"
-            visible: dialog.source >= 0 && !dialog.ready && !dialog.publisher.loading && !dialog.publisher.busy
+            visible: dialog.source >= 0 && (dialog.publisher.needsSignIn || !dialog.ready) && !dialog.publisher.loading && !dialog.publisher.busy
             text: dialog.publisher.needsSignIn ? "Sign in again…" : "Try again"
             onClicked: dialog.publisher.needsSignIn ? Repository.want("sign-in-again", dialog.account) : dialog.publisher.load(dialog.account)
         },

@@ -8,13 +8,13 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 use tokio_util::sync::CancellationToken;
 
-use super::{repository_finder::told, values::texts};
+use super::repository_finder::told;
 use crate::{
     adding,
     asking::{self, Asking},
     desk, doing, listed,
     notices::{self, Banner, Kind},
-    open, signing,
+    open, shown, signing,
 };
 
 #[cxx_qt::bridge]
@@ -179,7 +179,7 @@ impl qobject::Publisher {
                 object.loading = false;
                 match answer {
                     Ok(owners) => {
-                        object.owners = texts(owners.iter().map(|owner| owner.name.as_str()));
+                        object.owners = owners.iter().map(|owner| QString::from(&shown::line(&owner.name))).collect();
                         object.known = owners;
                     }
                     Err(failure) => {

@@ -40,6 +40,7 @@ TestCase {
     Component { id: forkMaker; ForkDialog {} }
     Component { id: lockMaker; LockDialog {} }
     Component { id: checksMaker; ChecksDialog {} }
+    Component { id: bringBackMaker; BringBackDialog {} }
 
     function open(maker, properties) {
         const made = createTemporaryObject(maker, testCase, properties ?? {})
@@ -203,6 +204,42 @@ TestCase {
         dialog.items.partial = true
         verify(part(dialog, "checkPartial").visible)
         compare(CheckedOut.calls, ["load checks refs/heads/bow", "page 1", "again 1", "run failed again"])
+    }
+    function test_an_operation_is_taken_back_only_by_its_button() {
+        const dialog = open(bringBackMaker)
+        verify(part(dialog, "backTake").enabled)
+        keyClick(Qt.Key_Down)
+        verify(!part(dialog, "backTake").enabled, "it is only kept")
+        keyClick(Qt.Key_Up)
+        part(dialog, "backTake").click()
+        compare(CheckedOut.calls, ["load operations", "back 8"])
+        tryVerify(() => !dialog.visible)
+    }
+    function test_what_was_kept_comes_back_beside_what_is_there() {
+        const dialog = open(bringBackMaker)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare([CheckedOut.calls[1], dialog.operation], ["load kept 7", "7"])
+        const list = part(dialog, "keptList")
+        tryVerify(() => list.activeFocus)
+        verify(part(dialog, "keptBranch").visible && !part(dialog, "keptSave").visible)
+        keyClick(Qt.Key_Down)
+        verify(!part(dialog, "keptBranch").visible && part(dialog, "keptSave").visible)
+        type(dialog, "keptFolder", "/boats")
+        part(dialog, "keptFolder").input.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        compare(CheckedOut.calls[2], "save def:bow.txt /boats")
+        verify(dialog.visible && part(dialog, "keptSaved").text.includes("/boats/bow.txt"))
+        part(dialog, "backAll").click()
+        compare(dialog.operation, "")
+        tryVerify(() => part(dialog, "operationList").activeFocus)
+    }
+    function test_a_banner_leads_to_what_was_kept_and_a_commit_becomes_a_branch() {
+        const dialog = open(bringBackMaker, { start: "7" })
+        verify(part(dialog, "keptList").visible && !part(dialog, "operationList").visible)
+        part(dialog, "keptBranch").click()
+        compare(CheckedOut.calls.slice(-1), ["branch abc"])
+        tryVerify(() => !dialog.visible)
     }
     function test_the_checks_of_this_branch_are_in_the_tab_of_pull_requests() {
         const foldout = open(branchesMaker)

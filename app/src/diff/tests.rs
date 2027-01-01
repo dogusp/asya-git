@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use asya_for_git_core::{DiffCell, DiffPlace, DiffRow, DiffSide, Expand, Match, Matches};
-use asya_for_git_model::LineKind;
+use asya_for_git_model::{LineKind, LineNumbers};
 
 use super::{
     drawn::{Ink, tests::cell},
@@ -26,7 +28,7 @@ fn head(hunk: usize, hidden: u32) -> DiffRow {
 fn unified() -> Sheet<Rows> {
     use LineKind::{Added, Context, Deleted};
     let one = |kind, number, text, place| DiffRow::Line(line(kind, number, text, Some(place)));
-    Sheet::new(Rows {
+    Sheet::new(Arc::new(Rows {
         rows: vec![
             head(0, 0),
             one(Context, 1, "same", (0, 0)),
@@ -37,14 +39,14 @@ fn unified() -> Sheet<Rows> {
             one(Context, 14, "", (1, 1)),
         ],
         hidden: 10,
-    })
+    }))
 }
 
 /// 0 head, 1 same, 2 both changed, 3 only added.
 fn side_by_side() -> Sheet<Rows> {
     use LineKind::{Added, Context, Deleted};
     let one = |kind, number, text, place| Some(line(kind, number, text, Some(place)));
-    Sheet::new(Rows {
+    Sheet::new(Arc::new(Rows {
         rows: vec![
             head(0, 0),
             DiffRow::Pair(one(Context, 1, "same", (0, 0)), one(Context, 1, "same", (0, 0))),
@@ -52,7 +54,7 @@ fn side_by_side() -> Sheet<Rows> {
             DiffRow::Pair(None, one(Added, 3, "more", (0, 3))),
         ],
         hidden: 0,
-    })
+    }))
 }
 
 impl Rows {
@@ -81,13 +83,18 @@ impl Source for Rows {
         self.cells().find(|(_, cell)| cell.place == Some((hunk, line))).map(|(row, _)| row)
     }
 
-    fn lines_of(&self, hunk: usize) -> Vec<usize> {
+    fn changed(&self, hunk: usize) -> Vec<(usize, LineKind)> {
         let changed = self.cells().filter(|(_, cell)| cell.kind != LineKind::Context);
-        changed.filter_map(|(_, cell)| cell.place).filter(|place| place.0 == hunk).map(|place| place.1).collect()
+        let mut lines: Vec<_> =
+            changed.filter_map(|(_, cell)| Some((cell.place?, cell.kind))).filter(|(place, _)| place.0 == hunk).collect();
+        lines.sort_by_key(|(place, _)| *place);
+        lines.into_iter().map(|(place, kind)| (place.1, kind)).collect()
     }
 
-    fn copied(&self, _: usize, _: usize) -> Option<String> {
-        Some("all of the long line".to_owned())
+    /// The line 99 is too long.
+    fn text_of(&self, place: Option<(usize, usize)>, numbers: LineNumbers) -> Option<String> {
+        let words = if place.is_some() { "all of the long line" } else { "all of it between the hunks" };
+        (numbers.new != Some(99)).then(|| words.to_owned())
     }
 
     /// Only the gap over the second hunk has anything.
@@ -117,7 +124,7 @@ fn picks(sheet: &Sheet<Rows>, column: usize) -> Vec<Pick> {
 }
 
 fn copied(sheet: &Sheet<Rows>) -> Option<String> {
-    sheet.copying().map(|copying| copying.text())
+    sheet.copying().and_then(|copying| copying.text())
 }
 
 #[test]
@@ -222,12 +229,43 @@ fn a_double_click_takes_a_word() {
 fn a_line_that_was_cut_is_copied_whole() {
     let mut long = line(LineKind::Added, 1, "all of", Some((0, 0)));
     long.cut = 14;
-    let mut sheet = Sheet::new(Rows { rows: vec![DiffRow::Line(long)], hidden: 0 });
+    let mut sheet = Sheet::new(Arc::new(Rows { rows: vec![DiffRow::Line(long)], hidden: 0 }));
     sheet.select_all();
     assert_eq!(copied(&sheet).unwrap(), "all of the long line");
     sheet.select(0, 0, 0, false);
     sheet.select(0, 3, 0, true);
     assert_eq!(copied(&sheet).unwrap(), "all");
+}
+
+#[test]
+fn a_cut_line_between_the_hunks_is_copied_whole_or_not_at_all() {
+    for (number, expected) in [(7, Some("all of it between the hunks".to_owned())), (99, None)] {
+        let mut long = line(LineKind::Context, number, "all of", None);
+        long.cut = 14;
+        let mut sheet = Sheet::new(Arc::new(Rows { rows: vec![DiffRow::Line(long)], hidden: 0 }));
+        sheet.select_all();
+        assert_eq!(copied(&sheet), expected, "never a part that is taken for all of it");
+    }
+}
+
+#[test]
+fn a_drag_over_many_hunks_takes_what_it_passed() {
+    use LineKind::{Added, Context, Deleted};
+    // Each hunk: head, same, deleted, added.
+    let one = |kind, number, place| DiffRow::Line(line(kind, number, "sail", Some(place)));
+    let hunk = |at: usize| [head(at, 0), one(Context, 1, (at, 0)), one(Deleted, 2, (at, 1)), one(Added, 2, (at, 2))];
+    let mut sheet = Sheet::new(Arc::new(Rows { rows: (0..5).flat_map(hunk).collect(), hidden: 0 }));
+    sheet.set_chosen(Some(vec![Vec::new(); 5]));
+    let mut drag = |from, to| {
+        assert!(sheet.begin_choice(from, 0));
+        sheet.move_choice(to);
+        sheet.end_choice().unwrap().0
+    };
+    assert_eq!(drag(7, 14), [(1, vec![2]), (2, vec![1, 2]), (3, vec![1])]);
+    assert_eq!(drag(14, 7), [(1, vec![2]), (2, vec![1, 2]), (3, vec![1])], "upwards too");
+    assert_eq!(drag(3, 5), [(0, vec![2])], "a head and what is the same count for nothing");
+    assert_eq!(drag(2, 19).len(), 5);
+    assert_eq!(drag(10, 10), [(2, vec![1])]);
 }
 
 #[test]

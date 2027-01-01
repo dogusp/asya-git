@@ -34,6 +34,8 @@ FocusScope {
             view.rangeFrom = -1
             shape.offset = 0
             rows.widest = 0
+            // An open menu was for a row that is another one now.
+            context.forget()
         }
     }
     DiffLayout {
@@ -133,6 +135,7 @@ FocusScope {
             found: diff.found
             foundAt: diff.foundAt
             foundMore: diff.foundMore
+            answered: diff.answered
             onSearched: (text) => diff.search(text, view.topRow())
             onWentOn: (forward) => diff.searchOn(forward)
             onClosed: view.endSearch()
@@ -416,6 +419,8 @@ FocusScope {
 
             property DiffRow row: null
 
+            function forget() { row = null }
+
             keyPlace: {
                 const item = rows.currentItem
                 return Qt.point(Theme.space14, item ? Math.max(0, Math.min(height, item.y + item.height - rows.contentY)) : 0)
@@ -520,7 +525,7 @@ FocusScope {
     Column {
         anchors { left: parent.left; right: parent.right; margins: Theme.space24; verticalCenter: body.verticalCenter }
         spacing: Theme.space8
-        visible: diff.state === "words" || diff.state === "large" || diff.state === "failed" || diff.state === "nothing"
+        visible: diff.state === "words" || diff.state === "large" || diff.state === "missing" || diff.state === "failed" || diff.state === "nothing"
 
         Label {
             objectName: "diffTitle"
@@ -554,9 +559,16 @@ FocusScope {
         Button {
             objectName: "diffAction"
             anchors.horizontalCenter: parent.horizontalCenter
-            visible: diff.state === "large" || diff.state === "failed"
-            text: diff.state === "large" ? "Show anyway" : "Try again"
-            onClicked: diff.state === "large" ? diff.showAnyway() : diff.readAgain()
+            visible: diff.state === "large" || diff.state === "missing" || diff.state === "failed"
+            text: diff.state === "large" ? "Show anyway" : diff.state === "missing" ? "Get it" : "Try again"
+            onClicked: {
+                if (diff.state === "large")
+                    diff.showAnyway()
+                else if (diff.state === "missing")
+                    diff.getContents()
+                else
+                    diff.readAgain()
+            }
         }
     }
     Spinner {

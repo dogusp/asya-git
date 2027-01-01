@@ -16,7 +16,7 @@ Dialog {
     // The branch of the row that is marked, by its name: the list can be another one by now.
     function pick() {
         const branch = (choices.view.currentItem as BranchChoiceRow)?.reference ?? ""
-        if (branch.length === 0 || !dialog.opened)
+        if (!branch || !dialog.opened)
             return
         dialog.close()
         branches.cherryPick(branch, start)

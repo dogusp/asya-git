@@ -118,6 +118,7 @@ commands! {
     OpenOtherEditor "open-other-editor" Repository "Open in another editor…" "Ctrl+Shift+Alt+A" Repository;
     CreateIssue "create-issue" Repository "Create issue in the browser" "Ctrl+I" Repository;
     NewWorktree "new-worktree" Repository "New worktree…" "Ctrl+Shift+W" Repository;
+    BringBack "bring-back" Repository "Bring something back…" "" Repository;
     RepositorySettings "repository-settings" Repository "Repository settings…" "" Repository;
 
     NewBranch "new-branch" Branch "New branch…" "Ctrl+Shift+N" Repository;

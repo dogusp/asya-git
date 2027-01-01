@@ -21,6 +21,8 @@ Dialog {
     preferredWidth: Theme.dialogSettings
     initialFocusItem: names.view
     Component.onCompleted: openPage(start)
+    // A field keeps what was typed when the keyboard leaves it, so it leaves before all of this goes.
+    onAboutToHide: names.view.forceActiveFocus(Qt.OtherFocusReason)
 
     Item {
         width: parent.width

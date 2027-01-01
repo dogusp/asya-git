@@ -15,7 +15,7 @@ use crate::{
     commands::{CommandId, Handler, Table},
     doing,
     hub::Hub,
-    rows,
+    rows, shown,
 };
 
 /// The branch that is compared with what is checked out.
@@ -118,6 +118,12 @@ pub(crate) fn follow_each_other(places: &[usize]) -> bool {
     places.windows(2).all(|pair| pair[0] + 1 == pair[1])
 }
 
+/// Whether each of these commits, the newest first, is made on the one under it. Only then what they did together is what lies between the ends: in a
+/// list by time, commits of branches that were worked on at once stand among each other.
+pub(crate) fn is_one_line(commits: &[Commit]) -> bool {
+    commits.windows(2).all(|pair| pair[0].parents.first() == Some(&pair[1].id))
+}
+
 /// Whether a commit is what somebody looks for: by its message, its people, its tags, or the beginning of its id.
 pub(crate) fn fits(commit: &Commit, words: &str) -> bool {
     let words = words.trim().to_lowercase();
@@ -137,15 +143,16 @@ pub(crate) fn spoken(row: &CommitRow, when: &str) -> String {
     let tags: Vec<_> = commit.tags.iter().map(ToString::to_string).collect();
     let parts = [
         Some(summary(commit)),
-        Some(format!("{}, {when}", commit.author.person.name)),
+        Some(format!("{}, {when}", shown::line(&commit.author.person.name))),
         (!tags.is_empty()).then(|| format!("tagged {}", tags.join(", "))),
         row.is_not_pushed.then(|| "not pushed yet".to_owned()),
     ];
     parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
+/// As it is shown: what can't be seen in it is written out.
 pub(crate) fn summary(commit: &Commit) -> String {
-    if commit.summary.trim().is_empty() { "(no message)".to_owned() } else { commit.summary.clone() }
+    if commit.summary.trim().is_empty() { "(no message)".to_owned() } else { shown::line(&commit.summary) }
 }
 
 /// The signature in words, and whether it is something to look after. Nothing is said where there is none.
@@ -274,6 +281,20 @@ mod tests {
     }
 
     #[test]
+    fn commits_of_branches_beside_each_other_have_no_joint_diff() {
+        let made = |digit: &str, parents: &[&str]| Commit {
+            id: ObjectId::parse(&digit.repeat(40)).unwrap(),
+            parents: parents.iter().map(|digit| ObjectId::parse(&digit.repeat(40)).unwrap()).collect(),
+            ..commit()
+        };
+        assert!(is_one_line(&[made("a", &["b"]), made("b", &["c"]), made("c", &[])]));
+        assert!(!is_one_line(&[made("a", &["c"]), made("b", &["c"])]), "both are made on a third one");
+        assert!(is_one_line(&[made("a", &["b", "d"]), made("b", &["c"])]), "a merge and what it was made on");
+        assert!(!is_one_line(&[made("a", &["b", "d"]), made("d", &["c"])]), "a merge and what came in by it");
+        assert!(is_one_line(&[made("a", &[])]) && is_one_line(&[]));
+    }
+
+    #[test]
     fn a_commit_is_found_by_all_that_is_shown_of_it() {
         for words in ["LONGER", " waves ", "mara", "ilse@", "v1", "7c417c"] {
             assert!(fits(&commit(), words), "{words}");
@@ -287,6 +308,8 @@ mod tests {
         assert_eq!(spoken(&row, "1 day ago"), "A longer bow, Mara, 1 day ago, tagged v1.2, not pushed yet");
         let empty = Commit { summary: " ".into(), ..commit() };
         assert_eq!(summary(&empty), "(no message)");
+        let odd = Commit { summary: "bow\u{202e}".into(), ..commit() };
+        assert_eq!(summary(&odd), "bow\\u{202e}");
     }
 
     #[test]

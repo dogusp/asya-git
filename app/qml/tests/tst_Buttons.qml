@@ -185,6 +185,10 @@ TestCase {
         compare(link.Accessible.role, Accessible.Link)
         compare(link.Accessible.description, "Opens in your browser")
         verify(!link.font.underline)
+        Preferences.set("underlineLinks", 1)
+        verify(link.font.underline, "a setting")
+        Preferences.reset()
+        verify(!link.font.underline)
         link.underlined = true
         verify(link.font.underline)
     }

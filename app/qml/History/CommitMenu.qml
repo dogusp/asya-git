@@ -16,8 +16,9 @@ Menu {
     property list<string> tags: []
     // It is the one that the branch stands at.
     property bool newest: false
-    readonly property bool changeable: !history.comparing
-    readonly property string whyNot: history.comparing ? "Stop comparing first" : "Empty the search first"
+    readonly property bool changeable: !history.comparing && history.whyNotRewrite.length === 0
+    readonly property string whyNot: history.comparing ? "Stop comparing first" : history.whyNotRewrite.length > 0 ? history.whyNotRewrite : "Empty the search first"
+    readonly property bool resettable: !history.comparing && history.whyNotReset.length === 0
     readonly property int many: history.chosenCount
 
     function placeOf(item: Item): int {
@@ -50,11 +51,11 @@ Menu {
             CommitBox.setOption("amend", true)
         }
     }
-    MenuItem { text: "Change the message…"; enabled: commitMenu.changeable && commitMenu.many < 2; reason: commitMenu.changeable ? "Choose one commit" : commitMenu.whyNot; onTriggered: commitMenu.act("reword") }
+    MenuItem { objectName: "menuReword"; text: "Change the message…"; enabled: commitMenu.changeable && commitMenu.many < 2; reason: commitMenu.changeable ? "Choose one commit" : commitMenu.whyNot; onTriggered: commitMenu.act("reword") }
     MenuItem { text: commitMenu.many > 1 ? "Squash " + commitMenu.many + " commits…" : "Squash…"; enabled: commitMenu.changeable && commitMenu.many > 1; reason: commitMenu.changeable ? "Choose several commits" : commitMenu.whyNot; onTriggered: commitMenu.act("squash") }
     MenuItem { text: "Move up"; keys: "Alt+Up"; enabled: commitMenu.history.rearrangeable; reason: commitMenu.whyNot; onTriggered: commitMenu.history.shift(-1) }
     MenuItem { text: "Move down"; keys: "Alt+Down"; enabled: commitMenu.history.rearrangeable; reason: commitMenu.whyNot; onTriggered: commitMenu.history.shift(1) }
-    MenuItem { text: "Reset to this commit…"; enabled: commitMenu.changeable && commitMenu.many < 2 && !commitMenu.newest; reason: !commitMenu.changeable ? commitMenu.whyNot : commitMenu.many > 1 ? "Choose one commit" : "The branch is there already"; onTriggered: commitMenu.act("reset") }
+    MenuItem { objectName: "menuReset"; text: "Reset to this commit…"; enabled: commitMenu.resettable && commitMenu.many < 2 && !commitMenu.newest; reason: commitMenu.history.comparing ? commitMenu.whyNot : !commitMenu.resettable ? commitMenu.history.whyNotReset : commitMenu.many > 1 ? "Choose one commit" : "The branch is there already"; onTriggered: commitMenu.act("reset") }
     MenuSeparator {}
     MenuItem { text: commitMenu.many > 1 ? "Revert these commits" : "Revert this commit"; onTriggered: commitMenu.act("revert") }
     MenuItem {

@@ -16,6 +16,8 @@ pub(crate) enum State {
     Picture,
     /// It is shown when asked for.
     Large,
+    /// A clone without all contents does not have these yet.
+    Missing,
     Failed,
 }
 
@@ -28,6 +30,7 @@ impl State {
             Self::Words => "words",
             Self::Picture => "picture",
             Self::Large => "large",
+            Self::Missing => "missing",
             Self::Failed => "failed",
         }
     }
@@ -141,8 +144,11 @@ pub(crate) fn no_diff(is_hiding: bool) -> About {
 
 /// It could not be read.
 pub(crate) fn failed(failure: &Failure) -> About {
-    let title = if failure.kind == FailureKind::ContentMissing { "The contents are not here yet" } else { "The diff could not be read" };
-    About { state: State::Failed, title: title.to_owned(), text: failure.to_string(), details: failure.details.clone(), notes: Vec::new() }
+    let (state, title) = match failure.kind {
+        FailureKind::ContentMissing => (State::Missing, "The contents are not here yet"),
+        _ => (State::Failed, "The diff could not be read"),
+    };
+    About { state, title: title.to_owned(), text: failure.to_string(), details: failure.details.clone(), notes: Vec::new() }
 }
 
 fn mode_words(modes: (Option<u32>, Option<u32>)) -> Option<String> {
@@ -280,7 +286,8 @@ mod tests {
     #[test]
     fn a_failure_keeps_its_details() {
         let about = failed(&Failure::with_details(FailureKind::ContentMissing, "missing blob"));
-        assert_eq!((about.state, about.details.as_str()), (State::Failed, "missing blob"));
+        assert_eq!((about.state, about.details.as_str()), (State::Missing, "missing blob"));
         assert!(about.title.contains("not here yet"));
+        assert_eq!(failed(&Failure::new(FailureKind::Offline)).state, State::Failed);
     }
 }

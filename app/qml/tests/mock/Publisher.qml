@@ -31,5 +31,6 @@ QtObject {
     function forget() {
         problem = ""
         nameProblem = ""
+        needsSignIn = false
     }
 }

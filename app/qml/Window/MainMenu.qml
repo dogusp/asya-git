@@ -82,6 +82,7 @@ MenuBar {
         MenuSeparator {}
         Entry { command: "new-worktree" }
         MenuSeparator {}
+        Entry { command: "bring-back" }
         Entry { command: "repository-settings" }
     }
     Menu {

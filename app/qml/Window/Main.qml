@@ -153,6 +153,7 @@ Window {
             "about": aboutDialog,
             "add-repository": addDialog,
             "cherry-pick": cherryPickDialog,
+            "bring-back": bringBackDialog,
             "checks": checksDialog,
             "clone-repository": cloneDialog,
             "create-tag": tagDialog,
@@ -205,6 +206,7 @@ Window {
     Component { id: previewDialog; PreviewDialog {} }
     Component { id: editorDialog; EditorDialog {} }
     Component { id: shortcutsDialog; ShortcutsDialog {} }
+    Component { id: bringBackDialog; BringBackDialog {} }
     Component { id: checksDialog; ChecksDialog {} }
     Component { id: lockDialog; LockDialog {} }
     Component { id: tagDialog; TagDialog {} }

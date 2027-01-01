@@ -14,6 +14,8 @@ Dialog {
     defaultButton: find
     initialFocusItem: folder.input
     problem: finder.problem.length > 0 ? finder.problem : cloner.problem
+    // Looking at a folder takes a moment, and what comes of it is told here.
+    locked: finder.busy
     onRejected: if (cloner.busy) cloner.stop()
 
     readonly property RepositoryFinder finder: RepositoryFinder {
@@ -54,6 +56,7 @@ Dialog {
         Button {
             objectName: "locateRemove"
             visible: !dialog.cloner.busy
+            enabled: !dialog.finder.busy
             text: "Remove from the list"
             onClicked: {
                 const key = dialog.start

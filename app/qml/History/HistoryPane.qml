@@ -38,7 +38,7 @@ FocusScope {
     // The branch of the row that is marked, by its name: the list can be another one by now.
     function chooseBranch() {
         const branch = (branches.view.currentItem as BranchChoiceRow)?.reference ?? ""
-        if (branch.length === 0)
+        if (!branch)
             return
         others.choose(branch)
         leaveBranches()

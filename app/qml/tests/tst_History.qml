@@ -67,9 +67,38 @@ TestCase {
 
     function test_it_says_what_is_in_sight() {
         const pane = make(paneMaker)
-        pane.model.placed(0, 0)
+        pane.model.placed(0, 0, true)
         tryVerify(() => pane.model.seen.length === 2 && pane.model.seen[0] === 0 && pane.model.seen[1] > 0)
         compare(pane.list.currentIndex, 0)
+    }
+
+    function test_a_refresh_leaves_the_view_where_it_is_data() {
+        return [{ tag: "refresh", follows: false }, { tag: "the chosen one went", follows: true }]
+    }
+    function test_a_refresh_leaves_the_view_where_it_is(data) {
+        const pane = make(paneMaker)
+        for (let number = 0; number < 100; ++number)
+            pane.model.append({ ready: true, commitId: "c" + number, summary: "Sail " + number, person: "Mara Lind", picture: "", when: "1 day ago", made: 0, tags: "", notPushed: false, merge: false, picked: false, spoken: "Sail " + number })
+        waitForRendering(pane)
+        pane.model.placed(50, 0, data.follows)
+        compare(pane.list.currentIndex, 0)
+        const view = pane.list.view
+        compare(view.contentY - view.originY, data.follows ? 0 : 50 * Theme.rowCommit)
+    }
+
+    function test_what_runs_keeps_commits_as_they_are() {
+        const pane = make(paneMaker)
+        pane.model.whyNotRewrite = "Something is running"
+        pane.model.whyNotReset = "Something is running"
+        pane.model.rearrangeable = false
+        mouseClick(pane.list.view.itemAtIndex(2), 20, 20, Qt.RightButton)
+        const find = (name) => findChild(pane, name) ?? findChild(testCase.Window.window.contentItem, name)
+        tryVerify(() => find("menuReword")?.visible)
+        for (const name of ["menuReword", "menuReset"]) {
+            verify(!find(name).enabled, name)
+            compare(find(name).reason, "Something is running")
+        }
+        keyClick(Qt.Key_Escape)
     }
 
     function test_the_menu_is_about_its_row() {
@@ -111,12 +140,38 @@ TestCase {
         mouseMove(row, 60, 60)
         mouseMove(row, 60, 64)
         verify(pulled.visible)
-        compare(pulled.ids, "aaaaaaaa")
+        compare(pulled.ids, "aaaaaaaa A longer <b>bow</b>")
         mouseRelease(row, 60, 64)
-        verify(!pulled.visible)
+        tryVerify(() => !pulled.visible)
         const all = asked(pane)
         compare(all[0], "choose 1 0")
         compare(all.length, 2, "it went somewhere: " + all)
+        compare(pulled.ids, "", "nothing old stays in it")
+    }
+
+    function test_a_pull_that_ends_otherwise_drops_nothing_data() {
+        return [
+            { tag: "Esc", end: (pane) => keyClick(Qt.Key_Escape) },
+            { tag: "another history", end: (pane) => pane.model.placed(0, 0, false) }
+        ]
+    }
+    function test_a_pull_that_ends_otherwise_drops_nothing(data) {
+        const pane = make(paneMaker)
+        const row = pane.list.view.itemAtIndex(1)
+        const pulled = findChild(pane.Window.contentItem, "pulledCommits")
+        pane.list.view.forceActiveFocus()
+        mousePress(row, 60, 20)
+        mouseMove(row, 60, 40)
+        mouseMove(row, 60, 60)
+        verify(pulled.visible)
+        data.end(pane)
+        verify(!pulled.visible)
+        compare(pulled.ids, "")
+        mouseMove(row, 60, 64)
+        verify(!pulled.visible, "it does not begin again under the same button")
+        mouseRelease(row, 60, 64)
+        wait(0)
+        compare(asked(pane), ["choose 1 0"])
     }
 
     Component { id: messageMaker; CommitMessageDialog {} }
@@ -131,7 +186,51 @@ TestCase {
         verify(!dialog.defaultButton.enabled)
         summary.text = "Bow and mast"
         mouseClick(dialog.defaultButton)
+        verify(dialog.opened, "it stays until it is done")
+        verify(!dialog.defaultButton.enabled && findChild(dialog.contentItem, "messageBusy").visible)
+        // It failed: what was typed is still here.
+        dialog.message.busy = false
+        compare(summary.text, "Bow and mast")
+        mouseClick(dialog.defaultButton)
+        compare(dialog.message.saved, ["Bow and mast", "A mast"])
+        dialog.message.finished()
         tryCompare(dialog, "opened", false)
+    }
+
+    Component { id: pickMaker; CherryPickDialog {} }
+    function pickDialog(start) {
+        const dialog = createTemporaryObject(pickMaker, testCase, { start: start })
+        dialog.show(true)
+        tryCompare(dialog, "opened", true)
+        return dialog
+    }
+    function test_a_cherry_pick_goes_to_the_branch_that_is_marked() {
+        const dialog = pickDialog("aaaaaaaa A longer <b>bow</b>\nbbbbbbbb Sails")
+        const branches = findChild(dialog.contentItem, "pickBranches").model
+        tryVerify(() => findChild(dialog.contentItem, "pickFilter").input.activeFocus)
+        // Enter comes right after the letter.
+        keyClick(Qt.Key_B)
+        keyClick(Qt.Key_Return)
+        compare(branches.asked, ["filter b", "pick refs/heads/bow aaaaaaaa A longer <b>bow</b>\nbbbbbbbb Sails"])
+        tryCompare(dialog, "opened", false)
+    }
+    function test_a_cherry_pick_without_a_branch_goes_nowhere() {
+        const dialog = pickDialog("aaaaaaaa Sails")
+        const branches = findChild(dialog.contentItem, "pickBranches").model
+        tryVerify(() => findChild(dialog.contentItem, "pickFilter").input.activeFocus)
+        keyClick(Qt.Key_X)
+        keyClick(Qt.Key_Return)
+        compare(branches.asked, ["filter x"])
+        verify(dialog.opened && !dialog.defaultButton.enabled)
+        dialog.close()
+    }
+    function test_a_cherry_pick_names_its_commits() {
+        const dialog = pickDialog(["a", "b", "c", "d", "e", "f", "g"].map(id => id.repeat(8) + " Sail <i>" + id + "</i>").join("\n"))
+        const first = findChild(dialog.contentItem, "pickSummary")
+        compare(first.text, "Sail <i>a</i>")
+        compare(first.textFormat, Text.PlainText)
+        compare(findChild(dialog.contentItem, "pickMore").text, "and 2 more")
+        dialog.close()
     }
 
     function test_it_says_where_it_stopped() {
@@ -160,8 +259,14 @@ TestCase {
         verify(branches.visible && !pane.list.visible)
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Return)
-        compare(branches.model.asked, ["choose 0"])
+        compare(branches.model.asked, ["choose refs/heads/trunk"])
         verify(!branches.visible && pane.list.visible)
+        // Enter comes right after the letter.
+        pane.compare()
+        keyClick(Qt.Key_B)
+        keyClick(Qt.Key_Return)
+        compare(branches.model.asked[1], "filter b")
+        compare(branches.model.asked[2], "choose refs/heads/bow")
         pane.compare()
         keyClick(Qt.Key_Escape)
         verify(!branches.visible && pane.list.view.activeFocus)

@@ -2,6 +2,7 @@
 //! `items.rs`.
 
 use core::pin::Pin;
+use std::path::PathBuf;
 
 use asya_for_git_core::{Event, Part, Repo};
 use cxx_qt::{CxxQtType, Threading};
@@ -12,10 +13,13 @@ use super::{
     values::{list_model, text},
 };
 use crate::{
-    asking::Asking,
+    adding,
+    asking::{self, Asking},
     desk::{self, News},
-    items::{self, Item, Of},
+    items::{self, Item, Of, Thing},
+    kept,
     open::{self, Spot},
+    shown,
 };
 
 #[cxx_qt::bridge]
@@ -55,14 +59,17 @@ pub mod qobject {
         #[qproperty(QString, problem, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, needs_sign_in, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, has_failed, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, saving, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, saved, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, unsaved, READ, NOTIFY = shown_changed)]
         type ItemList = super::ItemListRust;
 
         /// Something of it is another than before.
         #[qsignal]
         fn shown_changed(self: Pin<&mut ItemList>);
 
-        /// Shows "branches", "pulls", "worktrees", "conflicts" or "checks"; the same again reads them again. `subject` is for checks: the id of a
-        /// commit or the full name of a branch, and nothing for what is checked out.
+        /// Shows "branches", "pulls", "worktrees", "conflicts", "checks", "operations" or "kept"; the same again reads them again. `subject` is for checks: the id of a
+        /// commit or the full name of a branch, and nothing for what is checked out. For what was kept it is the key of the operation.
         #[qinvokable]
         fn load(self: Pin<&mut ItemList>, what: &QString, subject: &QString);
 
@@ -77,6 +84,10 @@ pub mod qobject {
         /// Does with a row what its menu says; "open" is what a click does.
         #[qinvokable]
         fn act(self: &ItemList, key: &QString, verb: &QString);
+
+        /// Writes a file that was kept into this folder, under a name that is free there.
+        #[qinvokable]
+        fn save(self: Pin<&mut ItemList>, key: &QString, folder: &QString);
 
         /// The place of a row. -1 if it is not shown.
         #[qinvokable]
@@ -181,6 +192,10 @@ pub struct ItemListRust {
     needs_sign_in: bool,
     /// Some checks failed and can run again.
     has_failed: bool,
+    /// A copy is being written; where the last one is; why there is none.
+    saving: bool,
+    saved: QString,
+    unsaved: QString,
     subject: String,
 }
 
@@ -212,6 +227,8 @@ impl qobject::ItemList {
             object.subject = subject;
             object.all.clear();
             object.partial = false;
+            object.saved = QString::default();
+            object.unsaved = QString::default();
         }
         self.read();
     }
@@ -291,6 +308,35 @@ impl qobject::ItemList {
         }
     }
 
+    fn save(mut self: Pin<&mut Self>, key: &QString, folder: &QString) {
+        let Some(repo) = self.repo.clone().filter(|repo| !self.saving && open::is_here(repo)) else { return };
+        let Some(Thing::KeptFile(file)) = items::find(&self.rows, &key.to_string()).map(|item| item.thing.clone()) else { return };
+        let (folder, problem) = match adding::folder(&folder.to_string()) {
+            Ok(folder) => (Some(folder), String::new()),
+            Err(problem) => (None, problem),
+        };
+        {
+            let mut object = self.as_mut().rust_mut();
+            object.saving = folder.is_some();
+            object.saved = QString::default();
+            object.unsaved = QString::from(&problem);
+        }
+        self.as_mut().shown_changed();
+        let Some(folder) = folder else { return };
+        let work = move |_| kept::save(repo, *file, folder);
+        asking::work("Saving a copy", self.qt_thread(), work, |mut object, answer: Result<PathBuf, String>| {
+            {
+                let mut this = object.as_mut().rust_mut();
+                this.saving = false;
+                match answer {
+                    Ok(place) => this.saved = QString::from(&format!("Saved as {}.", shown::line(&place.display().to_string()))),
+                    Err(problem) => this.unsaved = QString::from(&problem),
+                }
+            }
+            object.shown_changed();
+        });
+    }
+
     fn place_of(&self, key: &QString) -> i32 {
         let key = key.to_string();
         self.rows.iter().position(|row| row.id() == key).and_then(|row| i32::try_from(row).ok()).unwrap_or(-1)
@@ -315,6 +361,7 @@ impl cxx_qt::Initialize for qobject::ItemList {
                 Some(Of::Branches | Of::Worktrees) => part == Part::Refs,
                 Some(Of::Conflicts) => part == Part::Status,
                 Some(Of::Pulls) => part == Part::Service,
+                Some(Of::Operations | Of::Kept) => matches!(part, Part::Refs | Part::Status),
                 Some(Of::Checks) => matches!(part, Part::Service | Part::Refs),
                 None => false,
             };

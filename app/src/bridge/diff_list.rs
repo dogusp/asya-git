@@ -2,8 +2,9 @@
 //! [`crate::diff::show`] names for its place. What is decided is in `diff/`.
 
 use core::pin::Pin;
+use std::sync::Arc;
 
-use asya_for_git_core::{Compared, DiffLook, DiffView, DiffWish, Event, Expand, Matches, Part, Pictures, View};
+use asya_for_git_core::{Command, Compared, DiffLook, DiffView, DiffWish, Event, Expand, Matches, Part, Pictures, View};
 use asya_for_git_model::{ChangeKind, DiffContent, Failure, LineKind};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QStringList, QVariant, QVector};
@@ -14,7 +15,7 @@ use crate::{
     changing,
     desk::{self, News},
     diff::{self, About, Change, Choice, MORE, RowShown, Sheet, Spot, State, Target, pictures::Held},
-    open,
+    doing, notices, open,
 };
 
 #[cxx_qt::bridge]
@@ -72,6 +73,7 @@ pub mod qobject {
         #[qproperty(i32, found, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, found_at, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, found_more, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, answered, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, old_picture, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, new_picture, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, old_size, READ, NOTIFY = shown_changed)]
@@ -116,6 +118,10 @@ pub mod qobject {
         /// Reads it again, after something went wrong.
         #[qinvokable]
         fn read_again(self: Pin<&mut DiffList>);
+
+        /// Gets contents that are not here yet from the remote, and shows them.
+        #[qinvokable]
+        fn get_contents(self: Pin<&mut DiffList>);
 
         /// Shows more of what is hidden at the head in this row: "down", "up" or "all".
         #[qinvokable]
@@ -262,7 +268,7 @@ const OF_SEARCH: &[&str] = &["runs", "otherRuns"];
 pub struct DiffListRust {
     /// Which place it is: "changes", "history" or "preview".
     spot: QString,
-    /// "nothing", "loading", "text", "words", "picture", "large" or "failed".
+    /// "nothing", "loading", "text", "words", "picture", "large", "missing" or "failed".
     state: QString,
     title: QString,
     text: QString,
@@ -291,6 +297,8 @@ pub struct DiffListRust {
     /// From 1; 0 for none.
     found_at: i32,
     found_more: bool,
+    /// What was found is known: the search is over, in the file that is shown.
+    answered: bool,
     /// Names of the image provider "changed"; empty for a side without the file.
     old_picture: QString,
     new_picture: QString,
@@ -301,7 +309,8 @@ pub struct DiffListRust {
     /// As it was asked for last.
     wish: Option<DiffWish>,
     anyway: bool,
-    views: Vec<DiffView>,
+    /// The one that is shown is the sheet's own.
+    views: Vec<Arc<DiffView>>,
     sheet: Option<Sheet<DiffView>>,
     /// How many rows Qt knows of.
     rows: usize,
@@ -312,6 +321,23 @@ pub struct DiffListRust {
     drawing: Asking,
     searching: Asking,
     copying: Asking,
+}
+
+impl DiffListRust {
+    /// Changes the rows of the sheet. The part among the views is the same diff: it is let go meanwhile, or all of it would be copied for the change.
+    fn alone<R>(&mut self, change: impl FnOnce(&mut Sheet<DiffView>) -> R) -> Option<R> {
+        let sheet = self.sheet.as_mut()?;
+        let part = index(self.part);
+        let is_there = part < self.views.len();
+        if is_there {
+            drop(self.views.remove(part));
+        }
+        let result = change(sheet);
+        if is_there {
+            self.views.insert(part, Arc::clone(sheet.source()));
+        }
+        Some(result)
+    }
 }
 
 /// What can be opened at the head of a hunk, as QML has it.
@@ -387,6 +413,12 @@ fn wish(anyway: bool) -> DiffWish {
         hide_whitespace: settings.diffs.hide_whitespace,
         anyway,
     }
+}
+
+/// Gives a diff another look.
+fn wear(view: &mut DiffView, look: DiffLook) {
+    view.set_view(look.view);
+    view.set_tab_width(look.tab_width);
 }
 
 /// What `StateMark` calls it.
@@ -492,7 +524,8 @@ impl qobject::DiffList {
             this.change = QString::from(target.as_ref().map_or("", |target| change_name(target.file.kind)));
             if !is_same {
                 (this.anyway, this.whole, this.part) = (false, false, 0);
-                this.wanted.clear();
+                // What is searched for is looked for in the next file too, when it is here.
+                this.searching.forget();
             }
             this.target = target;
         }
@@ -538,6 +571,7 @@ impl qobject::DiffList {
                     && this.rows > 0;
             let (found, at, more) = this.sheet.as_ref().map_or((0, 0, false), Sheet::found);
             (this.found, this.found_at, this.found_more) = (signed(found), signed(at), more);
+            this.answered &= this.sheet.is_some();
             this.parts = if this.views.len() > 1 { texts(["Before", "After"]) } else { QStringList::default() };
             if this.held.is_empty() {
                 (this.old_picture, this.new_picture) = (QString::default(), QString::default());
@@ -557,13 +591,19 @@ impl qobject::DiffList {
         self.as_mut().rust_mut().wish = Some(wish);
         let thread = self.qt_thread();
         let question = async move { target.repo.diff(&target.compared, &target.file, wish).await };
-        self.as_mut().rust_mut().reading.ask(thread, question, Self::arrived);
+        self.as_mut().rust_mut().reading.ask(thread, question, move |object, answer| object.arrived(wish.look, answer));
     }
 
-    fn arrived(mut self: Pin<&mut Self>, answer: Result<Vec<DiffView>, Failure>) {
+    /// `asked`: how it was to look when it was asked for.
+    fn arrived(mut self: Pin<&mut Self>, asked: DiffLook, answer: Result<Vec<DiffView>, Failure>) {
         match answer {
-            Ok(views) => {
-                self.as_mut().rust_mut().views = views;
+            Ok(mut views) => {
+                // The settings can be others since then.
+                let now = self.wish.map_or(asked, |wish| wish.look);
+                if now != asked {
+                    views.iter_mut().for_each(|view| wear(view, now));
+                }
+                self.as_mut().rust_mut().views = views.into_iter().map(Arc::new).collect();
                 self.show_view();
             }
             Err(failure) => {
@@ -589,13 +629,18 @@ impl qobject::DiffList {
         let about = diff::about(&view, is_hiding);
         // What was chosen in another file, or by a click, needs no other rows.
         let is_known = self.sheet.as_ref().is_some_and(|sheet| sheet.source().file() == view.file());
+        let is_first = self.sheet.is_none();
+        drop(view);
         if !is_known {
             let is_whole = self.whole;
             let has_rows = about.state == State::Text;
             self.as_mut().replace(|this| {
-                let mut view = view;
-                view.expand_all(is_whole);
-                this.sheet = has_rows.then(|| Sheet::new(view));
+                this.sheet = None;
+                if let Some(view) = this.views.get_mut(part).filter(|_| has_rows) {
+                    // Nobody else has it now, so nothing is copied for it.
+                    Arc::make_mut(view).expand_all(is_whole);
+                    this.sheet = Some(Sheet::new(Arc::clone(view)));
+                }
             });
         }
         if about.state == State::Picture {
@@ -608,7 +653,8 @@ impl qobject::DiffList {
         self.as_mut().look_at_choice();
         self.as_mut().say(about);
         if !is_known && !self.wanted.is_empty() {
-            self.search_again(0, false);
+            // In another file the search goes to the first place.
+            self.search_again(0, is_first);
         }
     }
 
@@ -643,27 +689,31 @@ impl qobject::DiffList {
             self.tell();
             return;
         };
-        if before.hide_whitespace != now.hide_whitespace {
-            self.read();
-            return;
-        }
+        // One that is being read gets the look when it arrives.
         self.as_mut().rust_mut().wish = Some(now);
-        self.as_mut().lay_out(top, |view| {
-            view.set_view(now.look.view);
-            view.set_tab_width(now.look.tab_width);
-        });
+        if before.look != now.look {
+            self.as_mut().lay_out(top, |view| wear(view, now.look));
+        }
+        if before.hide_whitespace != now.hide_whitespace {
+            self.as_mut().read();
+        }
         self.tell();
     }
 
     /// Lays the rows out anew; the line that is at the top of the view stays there.
     fn lay_out(mut self: Pin<&mut Self>, top: i32, change: impl Fn(&mut DiffView)) {
-        let Some(anchor) = self.sheet.as_ref().map(|sheet| sheet.anchor(index(top))) else { return };
+        let Some(anchor) = self.sheet.as_ref().map(|sheet| sheet.anchor(index(top))) else {
+            // The other part can have rows, even if this one has none.
+            self.as_mut().rust_mut().views.iter_mut().for_each(|view| change(Arc::make_mut(view)));
+            return;
+        };
         self.as_mut().replace(|this| {
-            if let Some(sheet) = &mut this.sheet {
-                sheet.lay_out(&change);
+            this.alone(|sheet| sheet.lay_out(&change));
+            // Of the other part, for when the parts are changed.
+            let shown = index(this.part);
+            for (_, view) in this.views.iter_mut().enumerate().filter(|(part, _)| *part != shown) {
+                change(Arc::make_mut(view));
             }
-            // Of the other part, and of what comes when the parts are changed.
-            this.views.iter_mut().for_each(&change);
         });
         let row = anchor.and_then(|(hunk, line)| self.sheet.as_ref()?.source().row_of(hunk, line));
         if let Some(row) = row.filter(|_| top > 0) {
@@ -707,13 +757,26 @@ impl qobject::DiffList {
         self.read();
     }
 
+    fn get_contents(self: Pin<&mut Self>) {
+        let Some(target) = self.target.clone() else { return };
+        let thread = self.qt_thread();
+        let command = Command::BringContents(target.compared.clone(), target.file.clone());
+        doing::run_then(target.repo.clone(), command, move |is_done| {
+            let _ = thread.queue(move |object| {
+                if is_done && object.target.as_ref().is_some_and(|now| now.is_same(&target)) {
+                    object.read_again();
+                }
+            });
+        });
+    }
+
     fn expand(mut self: Pin<&mut Self>, row: i32, how: &QString) {
         let how = match how.to_string().as_str() {
             "down" => Expand::Down(MORE),
             "up" => Expand::Up(MORE),
             _ => Expand::All,
         };
-        let Some(change) = self.as_mut().rust_mut().sheet.as_mut().and_then(|sheet| sheet.expand(index(row), how)) else { return };
+        let Some(change) = self.as_mut().rust_mut().alone(|sheet| sheet.expand(index(row), how)).flatten() else { return };
         let root = QModelIndex::default();
         let (at, count) = match change {
             Change::Insert { at, count } => (at, count),
@@ -838,7 +901,8 @@ impl qobject::DiffList {
         let thread = self.qt_thread();
         let question = async move { tokio::task::spawn_blocking(move || copying.text()).await };
         self.as_mut().rust_mut().copying.ask(thread, question, |_, text| match text {
-            Ok(text) => super::shell::qobject::copy_text(&QString::from(&text)),
+            Ok(Some(text)) => super::shell::qobject::copy_text(&QString::from(&text)),
+            Ok(None) => notices::trouble("Nothing was copied", "A line of it is longer than 16 MB. The whole file opens in your editor."),
             Err(error) => tracing::error!(%error, "nothing was copied"),
         });
     }
@@ -852,13 +916,21 @@ impl qobject::DiffList {
     fn search_again(mut self: Pin<&mut Self>, top: i32, goes_there: bool) {
         let (Some(view), false) = (self.sheet.as_ref().map(|sheet| sheet.source().clone()), self.wanted.is_empty()) else {
             self.as_mut().rust_mut().searching.forget();
+            self.as_mut().rust_mut().answered = false;
             self.take_found(Matches::default(), top, false);
             return;
         };
+        if self.answered {
+            self.as_mut().rust_mut().answered = false;
+            self.as_mut().shown_changed();
+        }
         let (wanted, thread) = (self.wanted.clone(), self.qt_thread());
         let question = async move { tokio::task::spawn_blocking(move || view.search(&wanted)).await };
-        self.as_mut().rust_mut().searching.ask(thread, question, move |object, found| match found {
-            Ok(found) => object.take_found(found, top, goes_there),
+        self.as_mut().rust_mut().searching.ask(thread, question, move |mut object, found| match found {
+            Ok(found) => {
+                object.as_mut().rust_mut().answered = true;
+                object.take_found(found, top, goes_there);
+            }
             Err(error) => tracing::error!(%error, "the search fell over"),
         });
     }

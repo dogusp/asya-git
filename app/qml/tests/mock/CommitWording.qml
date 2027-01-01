@@ -7,8 +7,14 @@ QtObject {
     property string summary: "A longer bow"
     property string description: "A mast"
     property bool pushed: true
+    property bool busy: false
 
-    function save(summary: string, description: string) { saved = [summary, description] }
+    signal finished()
+
+    function save(summary: string, description: string) {
+        saved = [summary, description]
+        busy = true
+    }
 
     // Of the stand-in only.
     property var saved: []

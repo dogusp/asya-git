@@ -17,12 +17,6 @@ Column {
     GitChoice {
         id: gitHere
 
-        onShownChanged: {
-            if (!firstBranch.input.activeFocus)
-                firstBranch.text = gitHere.branch
-            if (!gitProgram.input.activeFocus)
-                gitProgram.text = gitHere.chosen ? gitHere.program : ""
-        }
         onTaken: identity.look()
         Component.onCompleted: look()
     }
@@ -33,25 +27,25 @@ Column {
         wrapMode: Text.Wrap
         text: "Name and email stand in every commit, in all repositories that have no others. Whoever sees a commit sees them."
     }
-    TextField {
+    StoredField {
         id: nameField
 
         objectName: "settingsName"
         width: parent.width
         label: "Name"
-        text: identity.name
+        stored: identity.name
         problem: identity.nameProblem
         enabled: !identity.noGit
         onEdited: page.isSaved = false
         onAccepted: save.click()
     }
-    TextField {
+    StoredField {
         id: emailField
 
         objectName: "settingsEmail"
         width: parent.width
         label: "Email"
-        text: identity.email
+        stored: identity.email
         problem: identity.emailProblem
         enabled: !identity.noGit
         onEdited: page.isSaved = false
@@ -84,13 +78,14 @@ Column {
         kind: Note.Problem
         text: identity.problem
     }
-    TextField {
+    StoredField {
         id: firstBranch
 
         objectName: "settingsBranch"
         width: parent.width
         label: "First branch of a new repository"
         placeholder: "main"
+        stored: gitHere.branch
         problem: gitHere.branchProblem
         enabled: !identity.noGit
     }

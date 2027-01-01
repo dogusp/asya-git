@@ -18,7 +18,7 @@ FocusScope {
         width: parent.width
         spacing: Theme.space10
 
-        TextField {
+        StoredField {
             id: line
 
             objectName: "gitProgram"
@@ -28,6 +28,7 @@ FocusScope {
             placeholder: "The usual one"
             mono: true
             note: setting.git.version.length > 0 ? "Git " + setting.git.version + " runs, from " + setting.git.program : "Its whole path. Git 2.39 or newer is needed."
+            stored: setting.git.chosen ? setting.git.program : ""
             problem: setting.git.problem
             onAccepted: use.click()
         }
@@ -50,7 +51,7 @@ FocusScope {
                 enabled: !setting.git.busy
                 reason: "It is being tried…"
                 onClicked: {
-                    line.text = ""
+                    line.touched = false
                     setting.git.choose("")
                 }
             }

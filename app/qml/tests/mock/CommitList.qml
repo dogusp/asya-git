@@ -21,8 +21,10 @@ ListModel {
     property int chosenCount: 1
     property bool limited: false
     property bool rearrangeable: true
+    property string whyNotRewrite: ""
+    property string whyNotReset: ""
 
-    signal placed(int top, int current)
+    signal placed(int top, int current, bool follows)
 
     function see(first: int, last: int) { seen = [first, last] }
     function choose(row: int, how: int) {
@@ -39,7 +41,7 @@ ListModel {
     function putBefore(row: int) { ask("before", row) }
     function shift(by: int) { ask("shift", by) }
     function squashOnto(row: int) { ask("onto", row) }
-    function chosenCommits(): string { return "aaaaaaaa" }
+    function chosenCommits(): string { return "aaaaaaaa A longer <b>bow</b>" }
     function deleteTag(name: string) { ask("delete", name) }
     function tick() { ask("tick") }
 

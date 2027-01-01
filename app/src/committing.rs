@@ -2,7 +2,7 @@
 //! commit is made, changed or undone.
 
 use asya_for_git_core::{ChangeFilter, ChangeRow, Command, CommitOptions, Repo, Tick};
-use asya_for_git_model::{Account, ChangeKind, Commit, CommitText, OperationKind, Person, RepoPath, Rules, ServiceKind, Status};
+use asya_for_git_model::{Account, ChangeKind, Commit, CommitText, OperationKind, Person, RepoPath, Rules, ServiceKind, Status, is_hidden};
 
 use crate::{
     doing::{self, files},
@@ -172,13 +172,14 @@ pub(crate) fn button(known: &Known, typed: &Typed) -> Button {
 }
 
 /// What the user should know before the commit, each a sentence.
-pub(crate) fn warnings(typed: &Typed, branch: Option<&str>, rules: Option<&Rules>, has_identity: bool) -> Vec<String> {
+/// `says_length`: the user wants to hear of a long summary.
+pub(crate) fn warnings(typed: &Typed, branch: Option<&str>, rules: Option<&Rules>, has_identity: bool, says_length: bool) -> Vec<String> {
     let mut all = Vec::new();
     let length = typed.summary.chars().count();
-    if length > LONG {
+    if says_length && length > LONG {
         all.push(format!("The summary has {length} letters. Past {LONG} it is cut short in lists; the rest fits into the description."));
     }
-    if [&typed.summary, &typed.description].into_iter().any(|text| text.chars().any(is_hidden)) {
+    if [&typed.summary, &typed.description].into_iter().any(|text| text.chars().any(|c| is_hidden(c) && !matches!(c, '\n' | '\t'))) {
         all.push("The message has characters in it that can't be seen.".into());
     }
     if let (Some(rules), Some(branch)) = (rules, branch) {
@@ -209,11 +210,6 @@ pub(crate) fn unknown_address(email: &str, account: Option<&Account>) -> Option<
     (!is_known).then(|| format!("{service} does not know {email} as an address of yours, so it will not show these commits as yours."))
 }
 
-/// Turns the direction of writing, or has no width.
-const fn is_hidden(letter: char) -> bool {
-    matches!(letter, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}')
-}
-
 /// Somebody typed as `Name <address>`. What is wrong with it, otherwise.
 pub(crate) fn person(typed: &str) -> Result<Person, &'static str> {
     const FORM: &str = "Write it as Name <address>";
@@ -236,6 +232,25 @@ pub(crate) fn command(typed: &Typed, only: Option<&ChangeRow>) -> Command {
     };
     let Typed { amends, without_hooks, sign_off, empty, .. } = typed.clone();
     Command::Commit(text, CommitOptions { amend: amends, without_hooks, sign_off, empty })
+}
+
+/// What is asked before the last commit is changed instead of making a new one. `is_pushed`: others may have it. `writes_over`: its message takes the
+/// place of one that was begun.
+fn words_of_amending(is_pushed: bool, writes_over: bool) -> (&'static str, String) {
+    const ASIDE: &str = "What you typed for the next commit makes room for its message, and comes back afterwards.";
+    const PUSHED: &str = "It is at the remote already, and others may have it. Afterwards the branch has to be force pushed.";
+    match (is_pushed, writes_over) {
+        (false, _) => ("Change the last commit?", ASIDE.to_owned()),
+        (true, false) => ("Change a commit that was pushed?", PUSHED.to_owned()),
+        (true, true) => ("Change a commit that was pushed?", format!("{PUSHED} {ASIDE}")),
+    }
+}
+
+/// The question before that. Only what is about the message can be left out the next time, never that others have the commit.
+pub(crate) fn question_of_amending(is_pushed: bool, writes_over: bool, go_on: impl Fn() + Send + Sync + 'static) -> Question {
+    let (title, text) = words_of_amending(is_pushed, writes_over);
+    let question = Question::new(title, text).way("Change it", go_on);
+    if is_pushed { question } else { question.with_never_again(|settings| settings.prompts.replace_message = false) }
 }
 
 /// A question before the commit, if there is a reason for one. `hidden`: how many chosen files the filter hides.
@@ -391,6 +406,15 @@ mod tests {
     }
 
     #[test]
+    fn amending_asks_for_what_it_changes() {
+        let says = |is_pushed, writes_over| {
+            let text = words_of_amending(is_pushed, writes_over).1;
+            (text.contains("force pushed"), text.contains("comes back afterwards"))
+        };
+        assert_eq!([says(false, true), says(true, false), says(true, true)], [(false, true), (true, false), (true, true)]);
+    }
+
+    #[test]
     fn what_waits_goes_on_when_all_is_solved() {
         let with = |conflicts| button(&Known { waits: Some((OperationKind::Merge, conflicts)), ..known(2) }, &typed(""));
         assert_eq!((with(0).words.as_str(), with(0).reason.as_str()), ("Go on with the merge", ""));
@@ -418,9 +442,10 @@ mod tests {
 
     #[test]
     fn it_warns_of_what_comes_to_light_later() {
-        assert!(warnings(&typed(&"a".repeat(72)), None, None, true).is_empty());
-        assert_eq!(warnings(&typed(&"a".repeat(73)), None, None, true).len(), 1);
-        assert_eq!(warnings(&typed("bow\u{202e}"), None, None, false).len(), 2);
+        assert!(warnings(&typed(&"a".repeat(72)), None, None, true, true).is_empty());
+        assert_eq!(warnings(&typed(&"a".repeat(73)), None, None, true, true).len(), 1);
+        assert!(warnings(&typed(&"a".repeat(73)), None, None, true, false).is_empty(), "the setting is off");
+        assert_eq!(warnings(&typed("bow\u{202e}"), None, None, false, true).len(), 2);
         let rules = Rules {
             protected: true,
             needs_pull_request: false,
@@ -429,7 +454,7 @@ mod tests {
             others: vec!["names in small letters".into()],
             is_partial: false,
         };
-        let told = warnings(&typed(""), Some("main"), Some(&rules), true);
+        let told = warnings(&typed(""), Some("main"), Some(&rules), true, true);
         assert!(told.len() == 2 && told[0].starts_with("main is protected"), "{told:?}");
     }
 

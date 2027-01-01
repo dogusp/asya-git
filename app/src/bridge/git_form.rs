@@ -17,7 +17,7 @@ use crate::{
     branching,
     doing::{self, Ended},
     notices::{self, Banner, Kind as Notice},
-    open,
+    open, shown,
 };
 
 #[cxx_qt::bridge]
@@ -127,6 +127,8 @@ pub struct GitFormRust {
     taken: Vec<String>,
     owners: Vec<Owner>,
     wanted: Option<Wanted>,
+    /// Ends what was begun here, and nothing else that runs in the repository.
+    stop: Option<CancellationToken>,
     usual_name: QString,
     /// Where a worktree goes if nobody says otherwise.
     usual_folder: QString,
@@ -274,7 +276,7 @@ impl qobject::GitForm {
                 object.busy = false;
                 match answer {
                     Ok(owners) => {
-                        object.known = texts(owners.iter().map(|owner| owner.name.as_str()));
+                        object.known = owners.iter().map(|owner| QString::from(&shown::line(&owner.name))).collect();
                         object.ready = !owners.is_empty();
                         object.owners = owners;
                     }
@@ -384,24 +386,29 @@ impl qobject::GitForm {
             object.problem = QString::default();
         });
         let thread = self.qt_thread();
-        doing::run_each(repo, vec![command], move |how| {
+        let stop = doing::run_each(repo, vec![command], true, move |how| {
             if how == Ended::Done {
                 then();
             }
             // Nobody waits for it if the dialog is gone.
             let _ = thread.queue(move |mut object| {
-                object.as_mut().change(|object| object.busy = false);
+                object.as_mut().change(|object| {
+                    object.busy = false;
+                    object.stop = None;
+                });
                 if how != Ended::Failed {
                     object.finished();
                 }
             });
         });
+        // What comes of it arrives on this thread, so not before this.
+        self.rust_mut().stop = stop;
     }
 
     /// Asks what runs to stop.
     fn stop(&self) {
-        if let Some(repo) = self.repo.as_ref().filter(|_| self.busy) {
-            doing::stop(repo.id());
+        if let Some(stop) = &self.stop {
+            stop.cancel();
         }
     }
 
@@ -413,7 +420,7 @@ impl qobject::GitForm {
 
     /// Under the owner of this name. It asks the service, so the dialog waits for it.
     fn fork(mut self: Pin<&mut Self>, repo: Repo, owner: &str) {
-        let Some(owner) = self.owners.iter().find(|known| known.name == owner).cloned() else { return };
+        let Some(owner) = self.owners.iter().find(|known| shown::line(&known.name) == owner).cloned() else { return };
         self.as_mut().change(|object| {
             object.busy = true;
             object.problem = QString::default();
@@ -422,7 +429,7 @@ impl qobject::GitForm {
         let work = move |stop: CancellationToken| async move {
             let answer = repo.fork(Some(&owner), stop).await;
             if let Ok(fork) = &answer {
-                let words = format!("Forked to {}/{}. Pushing goes there from now on.", fork.owner, fork.name);
+                let words = format!("Forked to {}/{}. Pushing goes there from now on.", shown::line(&fork.owner), shown::line(&fork.name));
                 let follows = repo.status().is_some_and(|status| status.upstream.is_some());
                 let push = repo.branch().map(|branch| sends(branch, follows));
                 let banner = Banner::new(Notice::Done, words);

@@ -17,11 +17,26 @@ pub(crate) fn lines(text: &str) -> String {
     written(&text.replace("\r\n", "\n"), |c| matches!(c, '\n' | '\t').then_some(c))
 }
 
+/// What joins two emoji into one picture: a technician is a person, this and a computer.
+const JOINER: char = '\u{200d}';
+
+/// A picture that can be joined: from the blocks of emoji, and the few older signs that are joined with them. Letters, digits and everything else
+/// that only looks like another text with something hidden in it are none.
+fn is_picture(c: char) -> bool {
+    matches!(c, '\u{1f300}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{2194}'..='\u{21aa}')
+}
+
+/// Whether the joiner here stands between two emoji. Before it there can be a skin colour, which is an emoji too, or the sign U+FE0F for a coloured picture.
+fn joins(before: &str, after: &str) -> bool {
+    let before = before.strip_suffix('\u{fe0f}').unwrap_or(before);
+    before.chars().next_back().is_some_and(is_picture) && after.chars().next().is_some_and(is_picture)
+}
+
 /// `keep` says what stands for a hidden character, if it is not to be written out.
 fn written(text: &str, keep: impl Fn(char) -> Option<char>) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if !is_hidden(c) {
+    for (at, c) in text.char_indices() {
+        if !is_hidden(c) || (c == JOINER && joins(&text[..at], &text[at + c.len_utf8()..])) {
             out.push(c);
         } else if let Some(other) = keep(c) {
             out.push(other);
@@ -49,6 +64,39 @@ mod tests {
     fn plain_text_of_every_script_stays() {
         for text in ["A longer <b>bow</b>", "süß 日本 مرحبا", "⛵\u{fe0f}"] {
             assert_eq!((line(text), lines(text)), (text.to_owned(), text.to_owned()));
+        }
+    }
+
+    #[test]
+    fn joined_emoji_stay_one_picture() {
+        // A technician, one with a skin colour, a family, a flag with U+FE0F before the joiner, a mended heart, one that turns its head.
+        for text in [
+            "🧑\u{200d}💻",
+            "🧑🏽\u{200d}💻 rigging",
+            "👩\u{200d}👩\u{200d}👧",
+            "🏳\u{fe0f}\u{200d}🌈",
+            "❤\u{fe0f}\u{200d}🩹",
+            "🙂\u{200d}↔\u{fe0f}",
+            "🧔\u{200d}♂\u{fe0f}",
+        ] {
+            assert_eq!((line(text), lines(text)), (text.to_owned(), text.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_joiner_anywhere_else_is_written_out() {
+        for (text, wanted) in [
+            ("bo\u{200d}w", "bo\\u{200d}w"),
+            ("🧑\u{200d}", "🧑\\u{200d}"),
+            ("\u{200d}🧑", "\\u{200d}🧑"),
+            ("🧑\u{200d}bow", "🧑\\u{200d}bow"),
+            ("1\u{200d}💻", "1\\u{200d}💻"),
+            ("🧑\u{200d}\u{200d}💻", "🧑\\u{200d}\\u{200d}💻"),
+            ("🧑\u{200d}\u{202e}💻", "🧑\\u{200d}\\u{202e}💻"),
+            ("🧑\u{200b}💻", "🧑\\u{200b}💻"),
+            ("🧑\u{2060}💻", "🧑\\u{2060}💻"),
+        ] {
+            assert_eq!((line(text), lines(text)), (wanted.to_owned(), wanted.to_owned()), "{wanted}");
         }
     }
 

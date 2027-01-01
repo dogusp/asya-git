@@ -1,7 +1,13 @@
 //! `ProgramChoice`: the editor or the terminal that things are opened with: one that was found, or a command of the user's own.
 
 use core::pin::Pin;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use asya_for_git_store::{OwnProgram, Program, Settings};
 use asya_for_git_system::{editors, programs::Custom, terminals};
@@ -9,7 +15,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 
 use super::values::texts;
-use crate::{asking::Asking, desk};
+use crate::{asking::Asking, desk, notices};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -60,7 +66,9 @@ const OWN: &str = "A command of your own";
 #[derive(Default)]
 pub struct ProgramChoiceRust {
     finding: Asking,
-    checking: Asking,
+    /// The number of the last choice. A command that is still being tried is kept only if nothing was chosen after it, also when the window is closed by
+    /// then: nobody would know that it was lost.
+    last: Arc<AtomicU64>,
     is_terminal: bool,
     /// Those that were found.
     found: Vec<String>,
@@ -82,18 +90,17 @@ fn row(choice: Option<&Program>, found: &[String]) -> Option<usize> {
     }
 }
 
+fn keep(is_terminal: bool, choice: Option<Program>) {
+    desk::change_settings(|settings| {
+        let all = &mut settings.integrations;
+        *(if is_terminal { &mut all.terminal } else { &mut all.editor }) = choice;
+    });
+}
+
 impl ProgramChoiceRust {
     fn chosen(&self, settings: &Settings) -> Option<Program> {
         let all = &settings.integrations;
         if self.is_terminal { all.terminal.clone() } else { all.editor.clone() }
-    }
-
-    fn keep(&self, choice: Option<Program>) {
-        let is_terminal = self.is_terminal;
-        desk::change_settings(|settings| {
-            let all = &mut settings.integrations;
-            *(if is_terminal { &mut all.terminal } else { &mut all.editor }) = choice;
-        });
     }
 
     fn show(&mut self) {
@@ -141,7 +148,7 @@ impl qobject::ProgramChoice {
 
     fn choose(mut self: Pin<&mut Self>, row: i32) {
         let Ok(row) = usize::try_from(row) else { return };
-        self.as_mut().rust_mut().checking.forget();
+        self.last.fetch_add(1, Ordering::AcqRel);
         if row > self.found.len() {
             // Nothing is kept until the command is there.
             let mut this = self.as_mut().rust_mut();
@@ -153,7 +160,7 @@ impl qobject::ProgramChoice {
             }
         } else {
             let choice = row.checked_sub(1).and_then(|place| self.found.get(place)).map(|name| Program::Found(name.clone()));
-            self.keep(choice);
+            keep(self.is_terminal, choice);
             self.as_mut().rust_mut().show();
         }
         self.shown_changed();
@@ -165,22 +172,33 @@ impl qobject::ProgramChoice {
             (this.program, this.arguments) = (program.clone(), arguments.clone());
         }
         let (program, arguments) = (PathBuf::from(program.to_string().trim()), arguments.to_string());
-        let thread = self.qt_thread();
-        let question = async move {
+        let (thread, is_terminal, last) = (self.qt_thread(), self.is_terminal, Arc::clone(&self.last));
+        let number = last.fetch_add(1, Ordering::AcqRel) + 1;
+        desk::spawn(async move {
             let custom = Custom { program: program.clone(), arguments: arguments.clone() };
             let answer = tokio::task::spawn_blocking(move || custom.check().map_err(|error| error.to_string())).await;
-            answer.unwrap_or_else(|error| Err(error.to_string())).map(|()| OwnProgram::new(program, arguments))
-        };
-        self.rust_mut().checking.ask(thread, question, |mut object, answer| {
+            let answer = answer.unwrap_or_else(|error| Err(error.to_string()));
+            if last.load(Ordering::Acquire) != number {
+                return;
+            }
             let problem = match answer {
-                Ok(own) => {
-                    object.keep(Some(Program::Own(own)));
+                Ok(()) => {
+                    keep(is_terminal, Some(Program::Own(OwnProgram::new(program, arguments))));
                     String::new()
                 }
-                Err(problem) => format!("This is not kept yet: {problem}."),
+                Err(problem) => format!("{problem}."),
             };
-            object.as_mut().rust_mut().problem = QString::from(&problem);
-            object.shown_changed();
+            let words = if problem.is_empty() { String::new() } else { format!("This is not kept yet: {problem}") };
+            let told = thread.queue(move |mut object| {
+                if object.last.load(Ordering::Acquire) == number {
+                    object.as_mut().rust_mut().problem = QString::from(&words);
+                    object.shown_changed();
+                }
+            });
+            // The window was closed in the meantime.
+            if told.is_err() && !problem.is_empty() {
+                notices::trouble("Your command was not kept.", &problem);
+            }
         });
     }
 }

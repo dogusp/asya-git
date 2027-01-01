@@ -100,6 +100,17 @@ TestCase {
         verify(part(steps, "ownSecret").visible)
         compare(part(steps, "ownSecret").input.echoMode, TextInput.Password)
     }
+    function test_the_form_says_what_the_administrator_has_to_know() {
+        const steps = make(stepsMaker)
+        const text = (kind) => {
+            steps.session.showForm(kind)
+            return part(steps, "ownToldAdministrator").text
+        }
+        verify(text("github").includes("device flow"))
+        verify(text("gitlab").includes("write_repository") && !text("gitlab").includes("90 days"))
+        const own = text("bitbucket-data-center")
+        verify(own.includes("90 days") && own.includes("http,") && own.includes("administer projects"))
+    }
     function test_back_forgets_the_secret() {
         const steps = make(stepsMaker)
         steps.session.showForm("bitbucket-data-center")

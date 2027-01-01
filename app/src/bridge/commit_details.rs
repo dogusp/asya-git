@@ -19,6 +19,7 @@ use crate::{
     history::{self, Chosen, Told},
     open, pictures,
     rows::Row,
+    shown,
 };
 
 #[cxx_qt::bridge]
@@ -345,19 +346,20 @@ impl CommitDetailsRust {
             Chosen::Several { count, .. } => (self.state, self.summary) = (QString::from("several"), several(*count)),
             Chosen::Apart(count) => {
                 (self.state, self.summary) = (QString::from("apart"), several(*count));
-                self.text = QString::from("They don't follow one another, so there is no joint diff. Choose commits that stand together.");
+                self.text =
+                    QString::from("They are not made one on the other, so there is no joint diff. Choose commits that stand together.");
             }
             Chosen::One(row) => {
                 let commit = &row.commit;
                 self.state = QString::from("one");
                 self.summary = QString::from(&history::summary(commit));
-                self.body = QString::from(commit.body.trim());
-                self.person = QString::from(&commit.author.person.name);
-                self.email = QString::from(&commit.author.person.email);
+                self.body = QString::from(&shown::lines(commit.body.trim()));
+                self.person = QString::from(&shown::line(&commit.author.person.name));
+                self.email = QString::from(&shown::line(&commit.author.person.email));
                 self.picture = QString::from(&pictures::of(&commit.author.person.email));
                 let other = (commit.committer.person != commit.author.person).then_some(commit.committer.person.name.as_str());
-                self.committer = QString::from(other.unwrap_or_default());
-                let people: Vec<_> = commit.co_authors.iter().map(|person| person.name.as_str()).collect();
+                self.committer = QString::from(&shown::line(other.unwrap_or_default()));
+                let people: Vec<_> = commit.co_authors.iter().map(|person| shown::line(&person.name)).collect();
                 self.co_authors = QString::from(&people.join(", "));
                 self.when = QString::from(&when(commit.author.time));
                 self.time = milliseconds(commit.author.time);

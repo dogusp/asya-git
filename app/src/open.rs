@@ -377,7 +377,8 @@ fn did_not_open(turn: u64, id: RepositoryId, worktree: Option<PathBuf>, failure:
 }
 
 /// The commands that need nothing but an open repository. What else there is to be asked is decided in `possible.rs`, and for "Find" in `diff`.
-pub(crate) const WITH_ONE: [CommandId; 9] = [
+pub(crate) const WITH_ONE: [CommandId; 10] = [
+    CommandId::BringBack,
     CommandId::RepositorySettings,
     CommandId::Worktrees,
     CommandId::Branches,

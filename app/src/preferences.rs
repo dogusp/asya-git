@@ -155,7 +155,7 @@ pub(crate) fn add_to(table: &mut Table) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, path::Path};
 
     use super::*;
 
@@ -174,6 +174,53 @@ mod tests {
             assert_eq!((setting.read)(&settings), other, "{}", setting.name);
             let changed = values(&settings).into_iter().zip(values(&Settings::default())).filter(|(new, old)| new != old).count();
             assert_eq!(changed, 1, "{}", setting.name);
+        }
+    }
+
+    /// What stands in the files with this ending below a folder.
+    fn sources(folder: &Path, ending: &str, all: &mut String) {
+        for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, ending, all);
+            } else if path.extension().is_some_and(|own| own == ending) && !path.ends_with("src/preferences.rs") {
+                all.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+
+    /// Whether the code reads a field. "Don't ask again" only writes it.
+    fn is_read(code: &str, field: &str) -> bool {
+        code.match_indices(&format!(".{field}")).any(|(at, found)| {
+            let rest = &code[at + found.len()..];
+            !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') && !rest.starts_with(" = ")
+        })
+    }
+
+    #[test]
+    fn a_setting_that_is_only_written_has_no_reader() {
+        assert!(is_read("if settings.prompts.undo_commit {", "undo_commit"));
+        assert!(!is_read("|settings| settings.prompts.undo_commit = false", "undo_commit") && !is_read("x.undo_commits", "undo_commit"));
+    }
+
+    #[test]
+    fn every_setting_does_something() {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (mut rust, mut qml) = (String::new(), String::new());
+        sources(&app.join("src"), "rs", &mut rust);
+        sources(&app.join("../crates/core/src"), "rs", &mut rust);
+        for folder in ["Controls", "Window"] {
+            sources(&app.join("qml").join(folder), "qml", &mut qml);
+        }
+        // The names and their fields, as they stand in the table above.
+        let table = include_str!("preferences.rs");
+        let table = &table[table.find("const ALL: ").unwrap()..table.find("/// All of them as they are now.").unwrap()];
+        for setting in &ALL {
+            let (_, rest) = table.split_once(&format!("\"{}\"", setting.name)).unwrap();
+            let path = rest.trim_start_matches(|c: char| !c.is_alphabetic()).trim_start_matches("read: |settings| settings.");
+            let field = path.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').next().unwrap().split('.').nth(1).unwrap();
+            let is_used = is_read(&rust, field) || qml.contains(&format!("values.{}", setting.name));
+            assert!(is_used, "nothing reads {} ({field})", setting.name);
         }
     }
 

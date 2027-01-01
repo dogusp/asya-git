@@ -8,8 +8,10 @@ Rectangle {
     property int found: 0
     property int foundAt: 0
     property bool foundMore: false
+    // Whether what was found is known already.
+    property bool answered: false
     property alias text: field.text
-    readonly property string words: text.length === 0 ? "" : found === 0 ? "Not found" : foundAt + " of " + found + (foundMore ? "+" : "")
+    readonly property string words: text.length === 0 || !answered ? "" : found === 0 ? "Not found" : foundAt + " of " + found + (foundMore ? "+" : "")
 
     signal searched(string text)
     signal wentOn(bool forward)

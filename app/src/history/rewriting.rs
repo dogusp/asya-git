@@ -164,8 +164,10 @@ impl Follow {
 impl Work {
     fn run(self, message: Option<CommitText>, turn: Option<Turn>, ended: impl FnOnce(Ended) + Send + 'static) {
         follow(Some(self.follow));
+        // The dialog for the message stays if it fails.
+        let asks_in_dialog = message.is_some();
         let command = Command::Rewrite { base: self.base, seen: self.seen, steps: self.steps, message };
-        doing::run_each(self.repo, vec![command], move |how| {
+        doing::run_each(self.repo, vec![command], asks_in_dialog, move |how| {
             if how != Ended::Done {
                 follow(None);
             }
@@ -230,7 +232,8 @@ fn words_of_merge(commits: &[CommitRow]) -> Option<String> {
 
 /// Fails if changes in files keep commits from being made again. It is told before anybody writes a message for them.
 async fn clean_enough(repo: &Repo) -> Result<(), Failure> {
-    let changed = |status: &Status| status.changes.iter().filter(|change| is_in_the_way(change)).map(|change| change.path.clone()).collect();
+    let changed =
+        |status: &Status| status.changes.iter().filter(|change| is_in_the_way(change)).map(|change| change.path.clone()).collect();
     let files: Vec<RepoPath> = repo.status().map(|status| changed(&status)).unwrap_or_default();
     if files.is_empty() {
         return Ok(());
@@ -243,18 +246,11 @@ async fn clean_enough(repo: &Repo) -> Result<(), Failure> {
 }
 
 /// Whether the remote may have a commit. Without a remote no commit is marked as not pushed, and none of them is at one.
-fn is_pushed(row: &CommitRow, has_remote: bool) -> bool {
+pub(crate) fn is_pushed(row: &CommitRow, has_remote: bool) -> bool {
     has_remote && !row.is_not_pushed
 }
 
-async fn ask(
-    work: Work,
-    history: &History,
-    places: &BTreeSet<usize>,
-    change: Change,
-    depth: usize,
-    turn: Turn,
-) -> Result<(), Failure> {
+async fn ask(work: Work, history: &History, places: &BTreeSet<usize>, change: Change, depth: usize, turn: Turn) -> Result<(), Failure> {
     let rows = work.repo.commits(history, 0, depth).await?;
     let Some(oldest) = rows.last().filter(|_| rows.len() == depth) else { return Err(Failure::new(FailureKind::ChangedMeanwhile)) };
     if let Some(text) = words_of_merge(&rows) {
@@ -295,7 +291,9 @@ async fn ask(
 fn question_of_pushed(work: Work) -> Question {
     let spot = open::Spot::of(&work.repo);
     let text = "They are at the remote already. They are made again with other ids, so the next push has to replace those there, and whoever works on them has to fetch anew.";
-    Question::new("Change commits that others may have?", text).way("Change them", move || work.clone().run(None, Turn::take(), |_| {})).of(spot)
+    Question::new("Change commits that others may have?", text)
+        .way("Change them", move || work.clone().run(None, Turn::take(), |_| {}))
+        .of(spot)
 }
 
 /// The message of commits that become one: that of the first, and under it those of the others. Everybody who wrote one of them stays named.
@@ -481,7 +479,11 @@ mod tests {
     }
 
     fn row(is_merge: bool, is_not_pushed: bool) -> CommitRow {
-        let author = Signature { person: Person { name: "Mara".into(), email: "mara@boats.example".into() }, time: SystemTime::UNIX_EPOCH, offset: 0 };
+        let author = Signature {
+            person: Person { name: "Mara".into(), email: "mara@boats.example".into() },
+            time: SystemTime::UNIX_EPOCH,
+            offset: 0,
+        };
         let commit = Commit {
             id: id(1),
             parents: if is_merge { vec![id(2), id(3)] } else { vec![id(2)] },

@@ -14,6 +14,7 @@ pub(super) fn add_to(table: &mut Table) {
         CommandId::CloneRepository,
         CommandId::Repositories,
         CommandId::OpenOtherEditor,
+        CommandId::BringBack,
     ] {
         table.handle(id, Handler::Window);
     }

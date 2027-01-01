@@ -3,7 +3,7 @@
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 use asya_for_git_core::{DiffPlace, DiffRow, DiffSide, DiffView, Expand, Match, Matches};
-use asya_for_git_model::{LineKind, LineNumbers};
+use asya_for_git_model::{DiffContent, LineKind, LineNumbers};
 
 use super::drawn::{Line, RowShown, number};
 
@@ -19,8 +19,10 @@ pub(crate) trait Source: Clone {
     fn count(&self) -> usize;
     fn window(&self, from: usize, count: usize) -> Vec<DiffRow>;
     fn row_of(&self, hunk: usize, line: usize) -> Option<usize>;
-    fn lines_of(&self, hunk: usize) -> Vec<usize>;
-    fn copied(&self, hunk: usize, line: usize) -> Option<String>;
+    /// The changed lines of a hunk, in order, without anything being drawn.
+    fn changed(&self, hunk: usize) -> Vec<(usize, LineKind)>;
+    /// All of a line as it is in the file; none if it is too long for that.
+    fn text_of(&self, place: Option<(usize, usize)>, numbers: LineNumbers) -> Option<String>;
     fn expand(&mut self, gap: usize, how: Expand) -> bool;
 }
 
@@ -37,12 +39,14 @@ impl Source for DiffView {
         self.row_of(hunk, line)
     }
 
-    fn lines_of(&self, hunk: usize) -> Vec<usize> {
-        self.lines_of(hunk)
+    fn changed(&self, hunk: usize) -> Vec<(usize, LineKind)> {
+        let DiffContent::Text { hunks, .. } = &self.file().content else { return Vec::new() };
+        let lines = hunks.get(hunk).map_or(&[][..], |hunk| &hunk.lines);
+        lines.iter().map(|line| line.kind).enumerate().filter(|(_, kind)| *kind != LineKind::Context).collect()
     }
 
-    fn copied(&self, hunk: usize, line: usize) -> Option<String> {
-        self.copied(hunk, line)
+    fn text_of(&self, place: Option<(usize, usize)>, numbers: LineNumbers) -> Option<String> {
+        self.text_of(place, numbers)
     }
 
     fn expand(&mut self, gap: usize, how: Expand) -> bool {
@@ -116,9 +120,9 @@ pub(crate) struct Sheet<S> {
 }
 
 impl<S: Source> Sheet<S> {
-    pub(crate) fn new(source: S) -> Self {
+    pub(crate) fn new(source: Arc<S>) -> Self {
         Self {
-            source: Arc::new(source),
+            source,
             kept: RefCell::default(),
             chosen: None,
             there: Vec::new(),
@@ -198,7 +202,7 @@ impl<S: Source> Sheet<S> {
             return false;
         }
         if self.chosen.as_ref().map(Vec::len) != chosen.as_ref().map(Vec::len) {
-            self.there = (0..chosen.as_ref().map_or(0, Vec::len)).map(|hunk| self.source.lines_of(hunk).len()).collect();
+            self.there = (0..chosen.as_ref().map_or(0, Vec::len)).map(|hunk| self.source.changed(hunk).len()).collect();
         }
         self.chosen = chosen;
         true
@@ -257,7 +261,9 @@ impl<S: Source> Sheet<S> {
     pub(crate) fn end_choice(&mut self) -> Option<Choice> {
         let drag = self.drag.take()?;
         let (from, to) = (drag.from.min(drag.to), drag.from.max(drag.to));
-        Some((self.changed_lines(from..to + 1, drag.column..drag.column + 1), drag.is_in))
+        let side =
+            matches!(*self.row(drag.from)?, RowShown::Two(..)).then(|| if drag.column == 0 { LineKind::Deleted } else { LineKind::Added });
+        Some((self.changed_lines(from..to + 1, side), drag.is_in))
     }
 
     /// The lines of a row for the keyboard, both of them if they are beside each other: in if one of them is out.
@@ -267,7 +273,11 @@ impl<S: Source> Sheet<S> {
         if picks == [Pick::None; 2] {
             return None;
         }
-        Some((self.changed_lines(row..row + 1, 0..2), picks.contains(&Pick::Out)))
+        let cells = [0, 1].into_iter().filter(|column| picks[*column] != Pick::None).filter_map(|column| shown.line(column)?.cell.place);
+        let places: Vec<(usize, usize)> = cells.collect();
+        // Both lines of a row are of the same hunk.
+        let hunk = places.first()?.0;
+        Some((vec![(hunk, places.into_iter().map(|(_, line)| line).collect())], picks.contains(&Pick::Out)))
     }
 
     /// All lines of the hunk of a row: in unless all of them are in.
@@ -275,37 +285,28 @@ impl<S: Source> Sheet<S> {
         let shown = self.row(row)?;
         let bar = self.bar(&shown);
         let hunk = hunk_of(&shown).filter(|_| bar != Pick::None)?;
-        Some((vec![(hunk, self.source.lines_of(hunk))], bar != Pick::In))
+        Some((vec![(hunk, self.source.changed(hunk).into_iter().map(|(line, _)| line).collect())], bar != Pick::In))
     }
 
-    fn changed_lines(&self, rows: Range<usize>, columns: Range<usize>) -> Vec<(usize, Vec<usize>)> {
-        let mut hunks: Vec<(usize, Vec<usize>)> = Vec::new();
-        for column in columns {
-            let mut from = rows.start;
-            while from < rows.end {
-                let window = self.source.window(from, PIECE.min(rows.end - from));
-                if window.is_empty() {
-                    break;
-                }
-                from += window.len();
-                for row in &window {
-                    let cell = match (row, column) {
-                        (DiffRow::Line(cell), 0) => Some(cell),
-                        (DiffRow::Pair(left, _), 0) => left.as_ref(),
-                        (DiffRow::Pair(_, right), 1) => right.as_ref(),
-                        _ => None,
-                    };
-                    let Some((hunk, line)) = cell.filter(|cell| cell.kind != LineKind::Context).and_then(|cell| cell.place) else {
-                        continue;
-                    };
-                    match hunks.iter_mut().find(|(known, _)| *known == hunk) {
-                        Some((_, lines)) => lines.push(line),
-                        None => hunks.push((hunk, vec![line])),
-                    }
-                }
-            }
-        }
-        hunks
+    /// The changed lines that stand in these rows, by their hunks. `side`: only those of this kind, which beside each other have a column of their own.
+    /// The rows can be many, so none of them is made for it: lines stand in the order of their rows, and the first and the last are searched for.
+    fn changed_lines(&self, rows: Range<usize>, side: Option<LineKind>) -> Vec<(usize, Vec<usize>)> {
+        let is_before = |hunk: usize, line: Option<&(usize, LineKind)>, row: usize| {
+            line.and_then(|(line, _)| self.source.row_of(hunk, *line)).is_some_and(|own| own < row)
+        };
+        let hunks = self.there.len();
+        // How many hunks begin before a row.
+        let begun = |row: usize| first_not(hunks, |hunk| is_before(hunk, self.source.changed(hunk).first(), row));
+        let (first, end) = (begun(rows.start + 1).saturating_sub(1), begun(rows.end));
+        let lines_of = |hunk: usize| {
+            let mut lines = self.source.changed(hunk);
+            lines.retain(|(_, kind)| side.is_none_or(|side| *kind == side));
+            // Between the first and the last one everything is passed.
+            let from = if hunk == first { lines.partition_point(|line| is_before(hunk, Some(line), rows.start)) } else { 0 };
+            let to = if hunk + 1 == end { lines.partition_point(|line| is_before(hunk, Some(line), rows.end)) } else { lines.len() };
+            (hunk, lines.get(from..to).unwrap_or_default().iter().map(|(line, _)| *line).collect::<Vec<_>>())
+        };
+        (first..end).map(lines_of).filter(|(_, lines)| !lines.is_empty()).collect()
     }
 
     // --- Selecting text ------------------------------------------------------------------------------------------------------------------------
@@ -476,6 +477,16 @@ pub(crate) fn numbers(shown: &RowShown, column: usize) -> (i32, i32) {
     (number(old), number(new))
 }
 
+/// The first number below `count` for which it is not so any more. It is so for all before it.
+fn first_not(count: usize, is_so: impl Fn(usize) -> bool) -> usize {
+    let (mut from, mut to) = (0, count);
+    while from < to {
+        let middle = from + (to - from) / 2;
+        if is_so(middle) { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+
 fn hunk_of(shown: &RowShown) -> Option<usize> {
     (0..2).find_map(|column| shown.line(column)?.cell.place).map(|(hunk, _)| hunk)
 }
@@ -512,8 +523,9 @@ pub(crate) struct Copying<S> {
 }
 
 impl<S: Source> Copying<S> {
-    /// The text as it is in the files, without numbers and signs. A diff can be large: this belongs on a thread for such work.
-    pub(crate) fn text(&self) -> String {
+    /// The text as it is in the files, without numbers and signs. None if a line of it is too long to be taken whole: a part would be taken for all.
+    /// A diff can be large: this belongs on a thread for such work.
+    pub(crate) fn text(&self) -> Option<String> {
         let (from, to) = self.selected.ends();
         let end = (to.0 + 1).min(self.source.count());
         let mut out = String::new();
@@ -529,19 +541,21 @@ impl<S: Source> Copying<S> {
                     if !std::mem::take(&mut is_first) {
                         out.push('\n');
                     }
-                    out.push_str(&self.line(row, line));
+                    out.push_str(&self.line(row, line)?);
                 }
                 row += 1;
             }
         }
-        out
+        Some(out)
     }
 
-    fn line(&self, row: usize, line: &Line) -> String {
-        let Some(part) = part(&self.selected, row, line) else { return String::new() };
+    fn line(&self, row: usize, line: &Line) -> Option<String> {
+        let Some(part) = part(&self.selected, row, line) else { return Some(String::new()) };
         let is_whole = part.start == 0 && part.end == line.length;
         // Of a long line not all is shown, but whoever takes all of it wants all of it.
-        let all = line.cell.place.filter(|_| is_whole && line.cell.cut > 0).and_then(|(hunk, place)| self.source.copied(hunk, place));
-        all.unwrap_or_else(|| line.original(part))
+        if is_whole && line.cell.cut > 0 {
+            return self.source.text_of(line.cell.place, line.cell.numbers);
+        }
+        Some(line.original(part))
     }
 }

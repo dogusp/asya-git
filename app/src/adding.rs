@@ -7,7 +7,7 @@ use asya_for_git_core::NewLocalRepository;
 use asya_for_git_model::{CommitText, Progress, RemoteAddress, RemoteRepository, RepoPath, Stage, Visibility};
 use asya_for_git_system::folders::Folders;
 
-use crate::rows;
+use crate::{rows, shown};
 
 /// Where repositories go as long as nothing else was chosen.
 pub(crate) fn usual_folder() -> String {
@@ -210,15 +210,15 @@ impl rows::Row for Remote {
 
 impl From<RemoteRepository> for Remote {
     fn from(repository: RemoteRepository) -> Self {
-        let owner = repository.owner.strip_suffix(&format!("/{}", repository.name)).unwrap_or(&repository.owner).to_owned();
+        let owner = repository.owner.strip_suffix(&format!("/{}", repository.name)).unwrap_or(&repository.owner);
         Self {
-            owner,
+            owner: shown::line(owner),
             address: repository.https.to_string(),
             is_private: repository.visibility != Visibility::Public,
             is_fork: repository.parent.is_some(),
             is_archived: repository.archived,
-            name: repository.name,
-            about: repository.description,
+            name: shown::line(&repository.name),
+            about: shown::line(&repository.description),
         }
     }
 }

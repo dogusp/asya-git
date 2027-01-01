@@ -10,7 +10,7 @@ T.Button {
     property bool leaves: false
     property bool small: false
     // The setting of Accessibility; the words are underlined under the pointer in any case.
-    property bool underlined: false
+    property bool underlined: Preferences.values.underlineLinks === 1
 
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
     implicitHeight: Theme.controlSm

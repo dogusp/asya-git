@@ -1,12 +1,13 @@
 import QtQuick
 import AsyaForGit
 
-// The message of a commit that is made again, or of several that become one.
+// The message of a commit that is made again, or of several that become one. It stays until that is done: if it fails, what was typed is still here.
 Dialog {
     id: dialog
 
     // What the window gives to every dialog that Rust wants; the message is in Rust.
     property string start
+    readonly property alias message: wording
 
     ofRepository: true
     title: wording.title
@@ -18,7 +19,11 @@ Dialog {
         description.text = wording.description
     }
 
-    CommitWording { id: wording }
+    CommitWording {
+        id: wording
+
+        onFinished: dialog.close()
+    }
 
     TextField {
         id: summary
@@ -43,20 +48,25 @@ Dialog {
         text: "They are at the remote already. The next push has to replace those there, and whoever works on them has to fetch anew."
     }
 
+    Spinner {
+        objectName: "messageBusy"
+        visible: wording.busy
+        running: visible
+        maximumWidth: parent.width
+        text: "Changing the commits…"
+    }
+
     buttons: [
-        Button { objectName: "messageCancel"; text: "Cancel"; onClicked: dialog.close() },
+        Button { objectName: "messageCancel"; text: wording.busy ? "Close" : "Cancel"; onClicked: dialog.close() },
         Button {
             id: save
 
             objectName: "messageSave"
             kind: Button.Primary
             text: wording.button
-            enabled: summary.text.trim().length > 0
-            reason: "A commit needs a summary"
-            onClicked: {
-                wording.save(summary.text, description.text)
-                dialog.close()
-            }
+            enabled: summary.text.trim().length > 0 && !wording.busy
+            reason: wording.busy ? "It is being done" : "A commit needs a summary"
+            onClicked: wording.save(summary.text, description.text)
         }
     ]
 }

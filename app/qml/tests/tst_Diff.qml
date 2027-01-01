@@ -199,12 +199,19 @@ TestCase {
         keyClick(Qt.Key_S)
         keyClick(Qt.Key_Return)
         compare(asked(view), ["search s 0"])
+        compare(findChild(view, "foundWords").text, "", "nothing is said before it is known")
+        view.model.answered = true
+        compare(findChild(view, "foundWords").text, "Not found")
         view.model.found = 3
         view.model.foundAt = 1
         compare(findChild(view, "foundWords").text, "1 of 3")
         keyClick(Qt.Key_Return)
         keyClick(Qt.Key_Return, Qt.ShiftModifier)
         compare(asked(view), ["on true", "on false"])
+        // Another file is shown: what is typed stays, and is looked for there.
+        view.model.answered = false
+        view.model.found = 0
+        compare(findChild(view, "foundWords").text, "")
         keyClick(Qt.Key_Escape)
         verify(view.searching, "first it empties itself")
         keyClick(Qt.Key_Escape)
@@ -224,6 +231,7 @@ TestCase {
     function test_words_where_there_are_no_rows_data() {
         return [
             { tag: "large", state: "large", button: "Show anyway", asks: "anyway" },
+            { tag: "missing", state: "missing", button: "Get it", asks: "contents" },
             { tag: "failed", state: "failed", button: "Try again", asks: "again" },
             { tag: "words", state: "words", button: "", asks: "" }
         ]

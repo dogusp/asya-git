@@ -27,6 +27,7 @@ ListModel {
     property int found: 0
     property int foundAt: 0
     property bool foundMore: false
+    property bool answered: false
     property string oldPicture: ""
     property string newPicture: ""
     property string oldSize: ""
@@ -41,6 +42,7 @@ ListModel {
     function showPart(part: int) { ask("part", part) }
     function showAnyway() { ask("anyway") }
     function readAgain() { ask("again") }
+    function getContents() { ask("contents") }
     function expand(row: int, how: string) { ask("expand", row, how) }
     function beginChoice(row: int, column: int): bool { ask("begin", row, column); return get(row).picked > 0 }
     function moveChoice(row: int) { ask("move", row) }

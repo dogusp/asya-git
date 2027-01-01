@@ -8,12 +8,14 @@ Column {
     // "editor" or "terminal".
     required property string kind
     required property string title
+    readonly property alias program: choice
 
     function keep() {
         if (choice.own && programField.text.trim().length > 0)
             choice.setOwn(programField.text, argumentsField.text)
     }
 
+    objectName: kind + "Setting"
     spacing: Theme.space10
 
     ProgramChoice {

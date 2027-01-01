@@ -25,7 +25,7 @@ use crate::{
         self, Choice, Chosen, Other, Told,
         rewriting::{self, Change},
     },
-    notices, open, pictures,
+    notices, open, pictures, shown,
 };
 
 #[cxx_qt::bridge]
@@ -230,6 +230,8 @@ pub struct CommitListRust {
     /// Why commits can't be changed, and why the branch can't be reset. Empty if they can.
     why_not_rewrite: QString,
     why_not_reset: QString,
+    /// Whose history it is.
+    spot: Option<open::Spot>,
     history: History,
     pieces: HashMap<usize, Vec<CommitRow>>,
     /// What is looked for, and what was found: the place in the history, and the commit.
@@ -363,7 +365,7 @@ impl CommitListRust {
             "ready" => QVariant::from(&true),
             "commitId" => text(commit.id.as_str()),
             "summary" => text(&history::summary(commit)),
-            "person" => text(&commit.author.person.name),
+            "person" => text(&shown::line(&commit.author.person.name)),
             "picture" => text(&pictures::of(&commit.author.person.email)),
             "when" => text(&when(commit.author.time)),
             "made" => QVariant::from(&milliseconds(commit.author.time)),
@@ -423,9 +425,11 @@ impl qobject::CommitList {
 
     // --- Reading -------------------------------------------------------------------------------------------------------------------------------
 
-    /// Another repository: nothing of the one before stays.
+    /// Another repository or worktree: nothing of the one before stays.
     fn begin_again(mut self: Pin<&mut Self>) {
+        rewriting::forget();
         self.as_mut().replace(|this| {
+            this.spot = open::here();
             (this.history, this.seen, this.choice) = (History::default(), 0..0, Choice::default());
             this.drop_rows();
             this.words.clear();
@@ -805,6 +809,7 @@ impl qobject::CommitList {
         self.as_mut().replace(|this| {
             (this.history, this.seen, this.choice) = (History::default(), 0..0, Choice::default());
             this.drop_rows();
+            this.judging.forget();
             this.state = QString::from("loading");
         });
         history::choose(Chosen::Nothing);
@@ -900,7 +905,8 @@ impl qobject::CommitList {
     /// These commits for the dialog that cherry-picks, the oldest first.
     fn lines_of(&self, newest_first: &[ObjectId]) -> String {
         // All chosen ones, or the one whose menu is open: that one is in sight.
-        let rows: HashMap<_, _> = self.choice.rows().iter().copied().chain(self.seen.clone()).filter_map(|row| Some((self.id(row)?, row))).collect();
+        let rows: HashMap<_, _> =
+            self.choice.rows().iter().copied().chain(self.seen.clone()).filter_map(|row| Some((self.id(row)?, row))).collect();
         let line = |id: &ObjectId| self.line_of(id, rows.get(id).copied().unwrap_or(usize::MAX));
         newest_first.iter().rev().map(line).collect::<Vec<_>>().join("\n")
     }
@@ -963,7 +969,8 @@ impl qobject::CommitList {
 impl cxx_qt::Initialize for qobject::CommitList {
     fn initialize(self: Pin<&mut Self>) {
         desk::news().listen(self.qt_thread(), |object, news| match news {
-            News::Repository => object.begin_again(),
+            // It is told for a question about a repository as well.
+            News::Repository if object.spot != open::here() => object.begin_again(),
             News::Look => object.tell(),
             _ => {}
         });
@@ -992,6 +999,10 @@ impl cxx_qt::Initialize for qobject::CommitList {
 
 #[cfg(test)]
 mod tests {
+    use std::time::UNIX_EPOCH;
+
+    use asya_for_git_model::{Person, Signature};
+
     use super::*;
 
     #[test]
@@ -999,6 +1010,26 @@ mod tests {
         let second = std::time::Duration::from_secs(1);
         assert_eq!(milliseconds(std::time::UNIX_EPOCH + second).to_bits(), 1000.0_f64.to_bits());
         assert_eq!(milliseconds(std::time::UNIX_EPOCH - second).to_bits(), (-1000.0_f64).to_bits());
+    }
+
+    #[test]
+    fn a_commit_goes_to_the_dialog_with_its_summary() {
+        let id = ObjectId::parse(&"7c".repeat(20)).unwrap();
+        let author = Signature { person: Person { name: "Mara".into(), email: "mara@boats.example".into() }, time: UNIX_EPOCH, offset: 0 };
+        let commit = Commit {
+            id: id.clone(),
+            parents: Vec::new(),
+            summary: "A longer bow\u{202e}".into(),
+            body: String::new(),
+            committer: author.clone(),
+            author,
+            co_authors: Vec::new(),
+            tags: Vec::new(),
+        };
+        let row = CommitRow { commit, is_not_pushed: false };
+        let list = CommitListRust { pieces: HashMap::from([(0, vec![row])]), ..CommitListRust::default() };
+        assert_eq!(list.line_of(&id, 0), format!("{} A longer bow\\u{{202e}}", id.as_str()));
+        assert_eq!(list.line_of(&id, usize::MAX), id.as_str(), "not read yet");
     }
 
     #[test]

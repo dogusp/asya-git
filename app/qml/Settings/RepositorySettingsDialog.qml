@@ -8,6 +8,8 @@ SettingsFrame {
     id: dialog
 
     readonly property RepositorySettings settings: RepositorySettings {}
+    // Addresses that were typed and not stored yet, by the name of their remote: the list of remotes can change under them.
+    property var typed: ({})
 
     ofRepository: true
     title: "Repository settings"
@@ -44,16 +46,25 @@ SettingsFrame {
                     width: parent?.width ?? 0
                     spacing: Theme.space8
 
-                    TextField {
+                    StoredField {
                         id: addressField
 
                         objectName: "remoteAddress"
                         width: parent.width
                         label: remote.modelData
                         name: "Address of " + remote.modelData
-                        text: remote.address
+                        stored: remote.address
                         mono: true
+                        onEdited: dialog.typed[remote.modelData] = text
+                        onTouchedChanged: if (!touched) delete dialog.typed[remote.modelData]
                         onAccepted: change.click()
+                        Component.onCompleted: {
+                            const known = dialog.typed[remote.modelData]
+                            if (known === undefined)
+                                return
+                            touched = true
+                            text = known
+                        }
                     }
                     Row {
                         spacing: Theme.space8
@@ -86,8 +97,14 @@ SettingsFrame {
                 text: "Add"
                 enabled: newName.text.trim().length > 0 && newAddress.text.trim().length > 0
                 reason: "Type a name and an address"
-                onClicked: {
-                    if (!dialog.settings.setRemote(newName.text, newAddress.text, true))
+                onClicked: dialog.settings.setRemote(newName.text, newAddress.text, true)
+            }
+            Connections {
+                target: dialog.settings
+
+                // Until it is there, what was typed stays.
+                function onRemoteAdded(name) {
+                    if (newName.text.trim() !== name)
                         return
                     newName.text = ""
                     newAddress.text = ""
@@ -114,12 +131,16 @@ SettingsFrame {
                 currentIndex: page.own ? 1 : 0
                 onAsked: (index) => {
                     page.own = index === 1
-                    if (index === 0 && dialog.settings.ownIdentity)
+                    if (index === 1)
+                        return
+                    nameField.showStored()
+                    emailField.showStored()
+                    if (dialog.settings.ownIdentity)
                         dialog.settings.saveIdentity("", "")
                 }
             }
-            TextField { id: nameField; objectName: "ownName"; width: parent.width; enabled: page.own; label: "Name"; text: dialog.settings.name; onAccepted: save.click() }
-            TextField { id: emailField; objectName: "ownEmail"; width: parent.width; enabled: page.own; label: "Email"; text: dialog.settings.email; problem: dialog.settings.identityProblem; onAccepted: save.click() }
+            StoredField { id: nameField; objectName: "ownName"; width: parent.width; enabled: page.own; label: "Name"; stored: dialog.settings.name; onAccepted: save.click() }
+            StoredField { id: emailField; objectName: "ownEmail"; width: parent.width; enabled: page.own; label: "Email"; stored: dialog.settings.email; problem: dialog.settings.identityProblem; onAccepted: save.click() }
             Button {
                 id: save
 
@@ -166,7 +187,15 @@ SettingsFrame {
                     text: "Add"
                     enabled: pattern.text.trim().length > 0
                     reason: "Type what to ignore"
-                    onClicked: if (dialog.settings.ignore(pattern.text)) pattern.text = ""
+                    onClicked: dialog.settings.ignore(pattern.text)
+                }
+                Connections {
+                    target: dialog.settings
+
+                    function onIgnoredAdded(typed) {
+                        if (pattern.text === typed)
+                            pattern.text = ""
+                    }
                 }
                 Button { objectName: "ignoreOpen"; text: "Open .gitignore in the editor"; onClicked: dialog.settings.openIgnored() }
             }
@@ -197,7 +226,7 @@ SettingsFrame {
             objectName: "forkChoice"
             name: "What the fork is for"
             choices: [
-                { text: "To contribute to the project it comes from", note: "New branches, issues and pull requests go by that project." },
+                { text: "To contribute to the project it comes from", note: "New branches, issues and pull requests go by " + (dialog.settings.parentName.length > 0 ? dialog.settings.parentName : "that project") + "." },
                 { text: "For work of my own", note: "They go by the fork." }
             ]
             currentIndex: dialog.settings.forParent ? 0 : 1
