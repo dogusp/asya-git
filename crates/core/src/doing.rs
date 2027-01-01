@@ -32,6 +32,11 @@ fn said(words: impl Into<String>, undo: Option<u64>) -> Result<Outcome, Failure>
     Ok(Outcome::Done(Done { words: words.into(), undo, ..Done::default() }))
 }
 
+/// The engine keeps what was there, but can't put it back in one step.
+fn only_kept(words: impl Into<String>, kept: Option<u64>) -> Result<Outcome, Failure> {
+    Ok(Outcome::Done(Done { words: words.into(), kept, ..Done::default() }))
+}
+
 fn note(text: impl Into<String>, failure: Option<Failure>) -> Note {
     Note { text: text.into(), failure }
 }
@@ -72,6 +77,20 @@ impl Bin {
     }
 }
 
+/// Repositories among the files of this one, which are never deleted for good.
+fn own_repositories<T: ToString>(them: &[T]) -> String {
+    let names = them.iter().map(T::to_string).collect::<Vec<_>>().join(", ");
+    if them.len() == 1 {
+        format!(
+            "{names} is a repository of its own, or has one in it. Its commits may be nowhere else, and there is no trash for it here. Delete it by hand if you don't need it."
+        )
+    } else {
+        format!(
+            "{names} are repositories of their own, or have one in them. Their commits may be nowhere else, and there is no trash for them here. Delete them by hand if you don't need them."
+        )
+    }
+}
+
 /// How a merge, a rebase and the like ended.
 fn joined(joined: Joined, words: impl Into<String>) -> Result<Outcome, Failure> {
     match joined {
@@ -103,8 +122,11 @@ fn solved(answer: Result<Solved, Failure>) -> Result<Outcome, Failure> {
 
 /// `then` is the command for those without a trash.
 fn discarded(answer: Discarded, bin: &Bin, then: impl FnOnce(&[RepoPath]) -> Command) -> Outcome {
-    let Discarded { went, undo, no_trash, blocked, cancelled, failure } = answer;
+    let Discarded { went, undo, no_trash, repositories, blocked, cancelled, failure } = answer;
     let mut notes = bin.notes();
+    if !repositories.is_empty() {
+        notes.push(note(own_repositories(&repositories), None));
+    }
     if !blocked.is_empty() {
         notes.push(note(format!("{} stayed deleted, because other files stand in their place.", files_of(blocked.len())), None));
     }
@@ -119,7 +141,7 @@ fn discarded(answer: Discarded, bin: &Bin, then: impl FnOnce(&[RepoPath]) -> Com
     let ask = (!no_trash.is_empty()).then(|| Ask::NoTrash { then: Box::new(then(&no_trash)), files: no_trash });
     match ask {
         Some(ask) if is_untouched => Outcome::Ask(ask),
-        ask => Outcome::Done(Done { words: String::new(), undo, notes, ask }),
+        ask => Outcome::Done(Done { undo, notes, ask, ..Done::default() }),
     }
 }
 
@@ -134,6 +156,29 @@ impl Taken {
     pub(crate) fn status(&self) -> Option<&Status> {
         self.status.as_deref()
     }
+
+    fn branch(&self) -> Option<&BranchName> {
+        self.status()?.head.branch()
+    }
+}
+
+/// The user looked at one branch, and the command would change another: somebody switched in between, or a command that was given before. Two branches can stand at the
+/// same commit, so a commit that was seen does not say which one was meant.
+async fn is_for_what_was_seen(git: &Repository, command: &Command, taken: &Taken) -> Result<(), Failure> {
+    let wanted = match command {
+        Command::PullInto(branch, _) => Some(branch),
+        command if command.is_for_what_is_checked_out() => taken.branch(),
+        _ => return Ok(()),
+    };
+    if git.status(1).await?.status.head.branch() == wanted { Ok(()) } else { Err(changed_meanwhile()) }
+}
+
+/// Whether the draft is the message that was sent. The box can store it a moment after the button was pressed.
+fn says_the_same(draft: &Draft, text: &CommitText) -> bool {
+    let people = text.co_authors.iter().map(|person| format!("{} <{}>", person.name, person.email));
+    draft.summary.trim() == text.summary.trim()
+        && draft.description.trim() == text.description.trim()
+        && draft.co_authors.iter().map(|person| person.trim().to_owned()).eq(people)
 }
 
 impl Repo {
@@ -153,6 +198,7 @@ impl Repo {
         git: &Repository,
         control: &Control,
     ) -> Result<Outcome, Failure> {
+        is_for_what_was_seen(git, command, taken).await?;
         match command {
             Command::Commit(text, options) => self.commit(text, options, taken, git, control).await,
             Command::UndoCommit(seen) => {
@@ -262,8 +308,8 @@ impl Repo {
                 let to = onto.as_ref().map(|(name, carry)| (name, *carry));
                 let carry = to.map_or(Carry::Bring, |(_, carry)| carry);
                 let words = match to {
-                    Some((name, _)) => format!("Copied {} to {name}.", commits_of(commits.len())),
-                    None => format!("Copied {}.", commits_of(commits.len())),
+                    Some((name, _)) => format!("Cherry-picked {} to {name}.", commits_of(commits.len())),
+                    None => format!("Cherry-picked {}.", commits_of(commits.len())),
                 };
                 let again = |carry| Command::CherryPick(commits.clone(), onto.as_ref().map(|(name, _)| (name.clone(), carry)));
                 match or_replace(git.cherry_pick(commits, to, control).await, carry, again)? {
@@ -283,7 +329,7 @@ impl Repo {
             Command::Reset { to, seen, kind } => {
                 said(format!("The branch is at {} now.", to.short()), Some(git.reset(to, seen, *kind, control).await?))
             }
-            Command::SolveWith(file, side) => git.solve_with(file, *side, control).await.and_then(|_| done()),
+            Command::SolveWith(file, side) => only_kept("", Some(git.solve_with(file, *side, control).await?)),
             Command::MarkSolved { files, anyway } => solved(git.mark_solved(files, *anyway, control).await),
             Command::GoOn { waiting, message, without_hooks } => {
                 still_waits(git, waiting).await?;
@@ -296,7 +342,7 @@ impl Repo {
             // What was solved is kept, but there is no way back in one step, so none is offered.
             Command::GiveUp(waiting) => {
                 still_waits(git, waiting).await?;
-                git.give_up(control).await.and_then(|_| said("It was given up. Everything is as before.", None))
+                only_kept("It was given up. Everything is as before.", git.give_up(control).await?)
             }
             Command::CreateTag { name, at, message } => git.create_tag(name, at, message.as_deref(), control).await.and_then(|()| done()),
             Command::DeleteTag(name, remote) => {
@@ -304,12 +350,23 @@ impl Repo {
             }
             Command::TakeBack(number) => said("It was taken back.", git.take_back(*number, control).await?),
             Command::Fetch(only) => self.fetch(only.as_ref(), git, line).await,
-            Command::Pull(how) => {
-                let pulled = git.pull(*how, control).await?;
+            Command::Pull(_) | Command::PullInto(..) => {
+                let how = match command {
+                    Command::PullInto(_, how) => Some(*how),
+                    Command::Pull(how) => *how,
+                    _ => None,
+                };
+                let pulled = git.pull(how, control).await?;
                 self.was_fetched();
                 match pulled {
                     Pulled::Joined(answer) => joined(answer, "Pulled."),
-                    Pulled::Diverged { ahead, behind } => Ok(Outcome::Ask(Ask::Diverged { ahead, behind })),
+                    Pulled::Diverged { ahead, behind } => {
+                        let branch = match command {
+                            Command::PullInto(branch, _) => Some(branch),
+                            _ => taken.branch(),
+                        };
+                        Ok(Outcome::Ask(Ask::Diverged { branch: branch.cloned().ok_or_else(changed_meanwhile)?, ahead, behind }))
+                    }
                 }
             }
             Command::Push { branch, without_hooks } => {
@@ -319,9 +376,9 @@ impl Repo {
             }
             Command::ForcePush { branch, seen } => {
                 let push = push_of(git, branch, Some(Lease::At(seen.clone())), true).await?;
-                // The commits it replaced are kept and can be looked at, but not put back there in one step.
-                git.push(&push, control).await?;
-                said(format!("Pushed to {}.", push.remote), None)
+                // The commits it replaced can be looked at, but not put back there in one step.
+                let kept = git.push(&push, control).await?;
+                only_kept(format!("Pushed to {}.", push.remote), kept)
             }
             Command::Publish(remote, branch) => {
                 if git.status(1).await?.status.head.branch() != Some(branch) {
@@ -340,16 +397,23 @@ impl Repo {
                 let bin = Bin::new(&self.0.core.parts.trash);
                 match git.remove_worktree(folder, *told, bin.gone(*for_good), control).await? {
                     // What was staged is kept; the folder itself is taken back from the trash, by hand.
-                    Removed::Done(_) => {
-                        Ok(Outcome::Done(Done { words: "The worktree was deleted.".into(), notes: bin.notes(), ..Done::default() }))
-                    }
+                    Removed::Done(kept) => Ok(Outcome::Done(Done {
+                        words: "The worktree was deleted.".into(),
+                        kept: Some(kept),
+                        notes: bin.notes(),
+                        ..Done::default()
+                    })),
                     Removed::NoTrash => Ok(Outcome::Ask(Ask::NoTrashForWorktree)),
+                    Removed::Repositories(folders) => {
+                        let names: Vec<_> = folders.iter().map(|folder| folder.display()).collect();
+                        Err(Failure::with_details(FailureKind::Unknown, own_repositories(&names)))
+                    }
                     Removed::Locked(why) => Ok(Outcome::Ask(Ask::WorktreeLocked(why))),
                 }
             }
             Command::MoveWorktree { from, to } => git.move_worktree(from, to, control).await.and_then(|()| done()),
             Command::LockWorktree(folder, reason) => git.lock_worktree(folder, reason.as_deref(), control).await.and_then(|()| done()),
-            Command::PruneWorktrees => git.prune_worktrees(control).await.and_then(|_| done()),
+            Command::PruneWorktrees => only_kept("", git.prune_worktrees(control).await?),
             Command::AddRemote(name, address) => {
                 git.add_remote(name, address, control).await?;
                 self.note_folders(git, address.transport() == Transport::Local).await;
@@ -369,6 +433,7 @@ impl Repo {
             Command::Set(key, value) => git.set_setting(key, value.as_deref(), control).await.and_then(|()| done()),
             Command::UpdateSubmodules => git.update_submodules(control).await.and_then(|()| done()),
             Command::PullLargeFiles => git.pull_large_files(control).await.and_then(|()| done()),
+            Command::BringContents(compared, file) => git.bring_contents(compared, file, control).await.and_then(|()| done()),
             Command::TrackLargeFiles(what) => git.track_large_files(what, control).await.and_then(|()| done()),
             Command::RemoveLock(lock) => git.remove_lock(lock, control).await.and_then(|()| done()),
         }
@@ -398,7 +463,8 @@ impl Repo {
         };
         let committed = git.commit(&request, control).await?;
         // What was typed while it ran is for the next one.
-        if self.draft() == taken.draft {
+        let now = self.draft();
+        if now == taken.draft || now.is_some_and(|now| says_the_same(&now, text)) {
             self.keep_draft(Draft::new("", "", Vec::new()));
         }
         let behind = "The commit is there, but Git could not note it in its index: its files may look changed until they are taken out of the index.";
@@ -545,6 +611,29 @@ mod tests {
         let stopped = Discarded { blocked: vec![path("b")], cancelled: true, ..answer() };
         let Outcome::Done(done) = discarded(stopped, &bin(), then) else { panic!("something was done") };
         assert_eq!((done.notes.len(), done.ask), (2, Some(ask())));
+    }
+
+    /// The user hears of it, and is not asked whether it may go.
+    #[test]
+    fn a_repository_among_the_files_is_told_and_not_asked_for() {
+        let answer = Discarded { repositories: vec![path("b")], ..Discarded::default() };
+        let Outcome::Done(done) = discarded(answer.clone(), &bin(), then) else { panic!("there is nothing to decide") };
+        assert!(done.ask.is_none() && done.notes[0].text.starts_with("b is a repository of its own"), "{done:?}");
+        let both = Discarded { no_trash: vec![path("a")], ..answer };
+        let Outcome::Done(done) = discarded(both, &bin(), then) else { panic!("something has to be told") };
+        assert_eq!((done.ask, done.notes.len()), (Some(Ask::NoTrash { files: vec![path("a")], then: Box::new(then(&[path("a")])) }), 1));
+    }
+
+    #[test]
+    fn a_draft_that_was_sent_is_known_again() {
+        let mara = asya_for_git_model::Person { name: "Mara".into(), email: "mara@boats.example".into() };
+        let text = CommitText { summary: "Turn the lamp".into(), description: "It was dark.\n".into(), co_authors: vec![mara] };
+        let draft = |summary: &str, people: &[&str]| {
+            Draft::new(summary, "It was dark.", people.iter().map(|person| (*person).to_owned()).collect())
+        };
+        assert!(says_the_same(&draft("Turn the lamp", &["Mara <mara@boats.example>"]), &text));
+        assert!(!says_the_same(&draft("Turn the lamp", &[]), &text));
+        assert!(!says_the_same(&draft("Turn the lamps", &["Mara <mara@boats.example>"]), &text));
     }
 
     #[test]

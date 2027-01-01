@@ -238,6 +238,17 @@ impl Inner {
     }
 }
 
+/// What is known of where a repository comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForkedFrom {
+    /// Its service was not asked yet or did not answer. This is no "no".
+    NotKnown,
+    /// The service names none. One that this account may not see is not named either.
+    Nothing,
+    /// It is a fork of this one, as `owner/name`.
+    Repository(String),
+}
+
 impl Repo {
     /// The account this repository uses.
     #[must_use]
@@ -274,11 +285,24 @@ impl Repo {
         let repository = self.0.core.told(&account, service.repository(&address)).await?;
         let at = At { address, account, service, repository };
         *lock(&self.0.at) = Some(at.clone());
+        // What is possible and where it was forked from is known from now on.
+        self.tell(Event::Changed(self.0.id, Part::Service));
         Ok(at)
     }
 
     fn known_at(&self, address: &RemoteAddress, account: &AccountId) -> Option<At> {
         lock(&self.0.at).clone().filter(|at| at.address == *address && at.account == *account)
+    }
+
+    /// Whether it is a fork, from what its service has told already. Nobody is asked for it: [`Repo::at_service`] does that, and [`Part::Service`] says when it is known.
+    #[must_use]
+    pub fn forked_from(&self) -> ForkedFrom {
+        let address = self.remote().and_then(|remote| remote.fetch);
+        let at = address.zip(self.account()).and_then(|(address, account)| self.known_at(&address, &account));
+        match at {
+            None => ForkedFrom::NotKnown,
+            Some(at) => at.repository.parent.map_or(ForkedFrom::Nothing, ForkedFrom::Repository),
+        }
     }
 
     /// What the service of the remote can do. Nobody is asked for it.

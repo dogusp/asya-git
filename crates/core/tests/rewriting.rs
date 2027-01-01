@@ -6,9 +6,11 @@ mod common;
 
 use std::{fs, path::Path};
 
-use asya_for_git_core::{Action, Ask, Checkout, Command, Done, Event, HistoryOf, Opening, Outcome, Part, Repo, Step, Switch};
+use asya_for_git_core::{
+    Action, Ask, Checkout, Command, Done, Event, HistoryOf, Opening, Outcome, Part, Repo, Side, Step, Switch, UndoState,
+};
 use asya_for_git_model::{CommitText, ObjectId, OperationKind, Revision, TagName};
-use common::{Yard, branch, commit, done, run, yard};
+use common::{Yard, branch, commit, done, path, run, yard};
 
 fn id(yard: &Yard, root: &Path, name: &str) -> ObjectId {
     ObjectId::parse(&yard.git(root, &["rev-parse", name])).unwrap()
@@ -70,7 +72,14 @@ async fn a_rebase_with_a_conflict_waits_and_is_given_up() {
     let possible = repo.possible();
     assert_eq!(possible.why_not(Action::NewBranch), Some("Finish the rebase first"));
     assert!(possible.can(Action::NewWorktree));
-    done(&repo, Command::GiveUp(repo.waiting().unwrap())).await;
+    // The file with its marks is kept and can be looked at. There is no step back to it, so none is offered.
+    let solved = done(&repo, Command::SolveWith(path("b"), Side::Theirs)).await;
+    let undos = repo.undos().await.unwrap();
+    let held = undos.iter().find(|undo| Some(undo.number) == solved.kept).unwrap();
+    assert_eq!((solved.undo, held.state, held.kept.len()), (None, UndoState::OnlyKept, 1));
+    assert!(run(&repo, Command::TakeBack(held.number)).await.is_err());
+    let given_up = done(&repo, Command::GiveUp(repo.waiting().unwrap())).await;
+    assert!(given_up.undo.is_none() && given_up.kept.is_some());
     assert_eq!(id(&yard, &root, "HEAD"), before);
     assert!(repo.status().unwrap().operation.is_none() && repo.possible().can(Action::NewBranch));
     assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "2\n");
@@ -100,7 +109,7 @@ async fn commits_are_copied_joined_and_reverted_and_all_of_it_goes_back() {
 
     done(&repo, Command::Switch { to: Switch::Branch(branch("main")), carry: None }).await;
     let answer = done(&repo, Command::CherryPick(vec![one, two], None)).await;
-    assert_eq!(answer.words, "Copied 2 commits.");
+    assert_eq!(answer.words, "Cherry-picked 2 commits.");
     assert_eq!(log(&yard, &root), "two\none\nmain\nfirst");
     back(&repo, answer).await;
     assert_eq!(log(&yard, &root), "main\nfirst");

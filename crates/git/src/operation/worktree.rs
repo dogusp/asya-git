@@ -11,7 +11,12 @@ use std::{
 
 use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, Revision, WorktreeState};
 
-use super::{Control, Course, Gone, Takes, clone::free, discard::throw, keep::Record};
+use super::{
+    Control, Course, Gone, Takes,
+    clone::free,
+    discard::{repositories_in, throw},
+    keep::Record,
+};
 use crate::{
     Repository, bytes,
     failure::of_system,
@@ -52,6 +57,9 @@ pub enum Removed {
     Done(u64),
     /// There is no trash for this folder. Nothing was changed; the user has to be asked before [`Gone::ForGood`].
     NoTrash,
+    /// There is no trash, and these folders in it are repositories of their own, whose commits may be nowhere else. Nothing was changed, also with [`Gone::ForGood`]:
+    /// the user has to take them away first.
+    Repositories(Vec<PathBuf>),
     /// Somebody locked it, for this reason. It has to be unlocked first.
     Locked(Option<String>),
 }
@@ -148,6 +156,20 @@ impl Repository {
         Ok(None)
     }
 
+    /// The repositories in a worktree of which the user was not told: all but the worktree itself and those of its submodules that Git keeps in `modules`.
+    async fn own_repositories(&self, folder: &Path, modules: Option<&Path>) -> Result<Vec<PathBuf>, Failure> {
+        let modules = modules.map(bytes::real);
+        let is_told = |place: &Path| {
+            let Some(leads_to) =
+                fs::read(place.join(".git")).ok().and_then(|said| bytes::path(said.strip_prefix(b"gitdir: ")?.trim_ascii_end()))
+            else {
+                return false;
+            };
+            modules.as_ref().is_some_and(|modules| bytes::real(&without_steps_back(&place.join(leads_to))).starts_with(modules))
+        };
+        Ok(repositories_in(folder).await?.into_iter().filter(|place| place != folder && !is_told(place)).collect())
+    }
+
     /// Removes a worktree. Its folder goes to the trash; its branch stays. The repositories of its submodules go only if the user was told of them, to the
     /// trash too if that takes them.
     ///
@@ -182,6 +204,12 @@ impl Repository {
                 record.kept.push(there.staged_tree().await?);
             }
         }
+        if matches!(gone, Gone::ForGood) {
+            let own = self.own_repositories(&worktree.folder, submodules.as_deref()).await?;
+            if !own.is_empty() {
+                return Ok(Removed::Repositories(own));
+            }
+        }
         course.go_on()?;
         record.finished = true;
         let kept = course.keep(record).await?;
@@ -190,7 +218,8 @@ impl Repository {
                 Ok(true) => {}
                 Ok(false) => {
                     course.forget(&kept).await?;
-                    return Ok(Removed::NoTrash);
+                    let own = self.own_repositories(&worktree.folder, submodules.as_deref()).await?;
+                    return Ok(if own.is_empty() { Removed::NoTrash } else { Removed::Repositories(own) });
                 }
                 Err(failure) => return Err(failure),
             }

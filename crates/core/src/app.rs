@@ -605,6 +605,10 @@ impl Inner {
         if !begins_in(folder.to_owned(), found.layout().clone()).await? {
             return Err(Failure::new(FailureKind::RepositoryGone(folder.to_owned())));
         }
+        // Another repository can stand where a worktree of this one was.
+        if folder != saved.folder && !has_same_home(&git, &saved.folder, found.layout()).await? {
+            return Err(Failure::new(FailureKind::RepositoryGone(folder.to_owned())));
+        }
         let programs = found.programs().await?;
         if !programs.is_empty() && !saved.trusts(programs.hash()) {
             let (folder, hash) = (folder.to_owned(), programs.hash().to_owned());
@@ -623,6 +627,20 @@ impl Inner {
 /// The folder under which a repository that was found in `chosen` stands in the list. If its files lie somewhere else, Git would not find it from there.
 fn home_of(layout: &Layout, chosen: &Path) -> PathBuf {
     layout.root.clone().filter(|_| !layout.elsewhere).unwrap_or_else(|| chosen.to_owned())
+}
+
+/// Whether what was found belongs to the repository in this folder: all worktrees of one share a folder. If nothing is there to compare with, nobody can say so.
+async fn has_same_home(git: &Git, folder: &Path, layout: &Layout) -> Result<bool, Failure> {
+    let home = match Found::look(git, folder).await {
+        Ok(found) => found.layout().common_dir.clone(),
+        Err(failure) if matches!(failure.kind, FailureKind::RepositoryGone(_)) => return Ok(false),
+        Err(failure) => return Err(failure),
+    };
+    let here = layout.common_dir.clone();
+    let look = tokio::task::spawn_blocking(move || {
+        home == here || home.canonicalize().is_ok_and(|home| here.canonicalize().is_ok_and(|here| home == here))
+    });
+    look.await.map_err(|error| fell(&error))
 }
 
 /// Whether the repository that was found begins in this folder, and not in one above it.

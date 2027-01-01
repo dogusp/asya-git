@@ -7,7 +7,9 @@ mod common;
 
 use std::{fs, path::Path};
 
-use asya_for_git_core::{Carry, CloneRequest, Command, Event, Ignored, PullBranch, Repo};
+use asya_for_git_core::{
+    Ask, Carry, CloneRequest, Command, Compared, DiffLook, DiffWish, Event, Ignored, Outcome, Pull, PullBranch, Repo, Switch, View, Wanted,
+};
 use asya_for_git_model::{FailureKind, RefName, RemoteAddress, RemoteName};
 use common::{Setting, Yard, branch, commit, done, path, run, yard, yard_of};
 use tokio_util::sync::CancellationToken;
@@ -77,6 +79,54 @@ async fn a_pull_request_is_checked_out_with_open_changes() {
     assert!(run(&repo, Command::CheckOutPullRequest(missing, Carry::Bring)).await.is_err());
     assert_eq!(repo.branch(), Some(branch("pr/1")));
     assert_eq!(yard.git(&root, &["branch", "--list", "pr/2"]), "");
+}
+
+/// The question names the branch, and its answer counts for that one alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_to_two_sides_is_for_the_branch_of_the_question() {
+    let yard = yard();
+    let far = yard.boat("far", &[("a", "one\n")]);
+    let repo = clone_of(&yard, &far).await;
+    let root = yard.path("here");
+    fs::write(far.join("b"), "theirs\n").unwrap();
+    yard.git(&far, &["add", "b"]);
+    yard.git(&far, &["commit", "-q", "-m", "theirs"]);
+    fs::write(root.join("c"), "ours\n").unwrap();
+    repo.refresh().await.unwrap();
+    done(&repo, commit("ours")).await;
+    let asked = run(&repo, Command::Pull(None)).await.unwrap();
+    let Outcome::Ask(Ask::Diverged { branch: about, ahead: 1, behind: 1 }) = asked else { panic!("{asked:?}") };
+    assert_eq!(about, branch("main"));
+
+    done(&repo, Command::CreateBranch { name: branch("oar"), from: None, follow: false, switch: Some(Carry::Bring) }).await;
+    let answer = || Command::PullInto(about.clone(), Pull::Merge);
+    assert_eq!(run(&repo, answer()).await.unwrap_err().kind, FailureKind::ChangedMeanwhile);
+    done(&repo, Command::Switch { to: Switch::Branch(about.clone()), carry: None }).await;
+    done(&repo, answer()).await;
+    assert!(root.join("b").exists() && root.join("c").exists());
+}
+
+/// A clone without old contents: what an old diff needs comes when the user asks for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_partial_clone_left_out_comes_with_a_command() {
+    let yard = yard();
+    let far = yard.boat("far", &[("a", "one\n")]);
+    for setting in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+        yard.git(&far, &["config", setting, "true"]);
+    }
+    fs::write(far.join("a"), "two\n").unwrap();
+    yard.git(&far, &["commit", "-q", "-a", "-m", "second"]);
+    let address = format!("file://{}", far.display().to_string().replace('\\', "/"));
+    yard.git(&far, &["clone", "-q", "--filter=blob:none", &address, "../here"]);
+    let root = yard.path("here");
+    let repo = yard.open(&root).await;
+    done(&repo, Command::ChangeRemote(RemoteName::origin(), RemoteAddress::parse(far.to_str().unwrap()).unwrap())).await;
+    let compared = Compared::Commit(repo.status().unwrap().head.commit().unwrap().clone());
+    let file = Wanted::from(&repo.files(&compared).await.unwrap()[0]);
+    let wish = DiffWish { look: DiffLook { view: View::Unified, tab_width: 4 }, hide_whitespace: false, anyway: false };
+    assert_eq!(repo.diff(&compared, &file, wish).await.unwrap_err().kind, FailureKind::ContentMissing);
+    done(&repo, Command::BringContents(compared.clone(), file.clone())).await;
+    assert_eq!(repo.diff(&compared, &file, wish).await.unwrap().len(), 1);
 }
 
 /// A submodule is fetched from a folder only where the user chose a folder as the remote: a stranger's `.gitmodules` can name any.

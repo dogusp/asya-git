@@ -265,6 +265,32 @@ async fn what_a_partial_clone_left_out_is_fetched_with_the_sign_in_first() {
     }
 }
 
+/// For looking at an old version: nothing is checked out, and only what the diff reads comes.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_contents_of_one_file_are_fetched_when_the_user_asks() {
+    use asya_for_git_git::{Compared, DiffOptions, Wanted};
+    use asya_for_git_model::ChangeKind;
+    for filter in ["blob:none", "tree:0"] {
+        let harbour = Harbour::new();
+        let (boat, _) = partial(&harbour, filter);
+        let (main, side) = (boat.id("main"), boat.id("side"));
+        let repository = harbour.open(&boat).await;
+        let file = Wanted { path: path("folder/b"), from: None, kind: ChangeKind::Added, untracked: false };
+        let since = Compared::SinceParted(object(&main), object(&side));
+        let options = DiffOptions::default();
+        assert!(repository.diff(&since, &file, &options).await.is_err(), "{filter}");
+        // The user did not choose this folder as a remote.
+        assert!(repository.bring_contents(&since, &file, &Control::default()).await.is_err(), "{filter}");
+        repository.bring_contents(&since, &file, &with_a_way_to_sign_in()).await.unwrap();
+        assert!(fs::read_to_string(harbour.path("seen")).unwrap().contains("address-of-the-app"), "{filter}");
+        for compared in [since, Compared::Commit(side.clone())] {
+            assert_eq!(repository.diff(&compared, &file, &options).await.unwrap().len(), 1, "{filter} {compared:?}");
+        }
+        assert_eq!(boat.git(&["status", "--porcelain"]), "");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn without_a_connection_nothing_begins() {

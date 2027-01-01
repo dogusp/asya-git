@@ -83,6 +83,28 @@ async fn a_worktree_that_is_gone_never_becomes_the_repository_around_it() {
     assert_eq!(yard.store.state().repository(id).unwrap().last_worktree.as_deref(), Some(root.as_path()));
 }
 
+/// The folder of a worktree goes, and somebody puts another repository there. It is not this one under its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_repository_in_the_folder_of_a_worktree_is_not_this_one() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let id = yard.core.add(&root).await.unwrap();
+    let main = yard.open(&root).await;
+    let tree = yard.path("oar");
+    let checkout = Checkout::New { name: branch("oar"), from: Revision::Head };
+    done(&main, Command::AddWorktree(tree.clone(), checkout)).await;
+    let Opening::Ready(repo) = yard.core.open_worktree(id, &tree).await.unwrap() else { panic!("it starts nothing") };
+    assert_eq!(yard.store.state().repository(id).unwrap().last_worktree.as_deref(), Some(tree.as_path()));
+    repo.leave();
+    fs::remove_dir_all(&tree).unwrap();
+    yard.boat("oar", &[("other", "other\n")]);
+
+    let Err(failure) = yard.core.open_worktree(id, &tree).await else { panic!("it is another one") };
+    assert!(matches!(failure.kind, FailureKind::RepositoryGone(_)), "{failure:?}");
+    let Opening::Ready(repo) = yard.core.open(id).await.unwrap() else { panic!("it starts nothing") };
+    assert_eq!((repo.folder(), repo.branch()), (root, Some(branch("main"))));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_the_trash_refuses_stays_open() {
     let yard = yard_with("http://127.0.0.1:9", false);

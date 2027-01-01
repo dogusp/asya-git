@@ -140,7 +140,7 @@ async fn what_a_hook_says_is_heard_while_it_runs() {
     boat.write("a", "2\n");
     let repository = harbour.open(&boat).await;
     let wanted = request(&repository, "Two", &["a"]).await;
-    let (sender, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    let (sender, mut lines) = tokio::sync::mpsc::channel(10);
     let control = Control { lines: Some(sender), ..Control::default() };
     let hear = async {
         let first = tokio::time::timeout(std::time::Duration::from_secs(20), lines.recv()).await.unwrap();
@@ -432,6 +432,48 @@ async fn a_file_that_can_not_go_does_not_hide_those_that_went() {
         FailureKind::AccessDenied(_)
     ));
     assert_eq!(read(&boat, "shut/b"), "1\n2\nmore\n");
+}
+
+/// Commits in them may be nowhere else, whatever the user said about the files.
+#[tokio::test]
+async fn a_repository_among_the_files_never_goes_for_good() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    for name in ["b", "deep/er/c"] {
+        let inner = harbour.init(&format!("a/{name}"), &[]);
+        inner.write("work", "nowhere else\n");
+        inner.commit("Inside");
+    }
+    boat.write("deep/new", "new\n");
+    let repository = harbour.open(&boat).await;
+    let names = ["b", "deep/er/c", "deep/new"];
+    let own = [path("b"), path("deep/er/c")];
+    assert_eq!(repository.repositories_among(&names.map(path)).await.unwrap(), own);
+    let files = changes(&repository, &names).await;
+    let asked = repository.discard(&files, Gone::Trash(&common::no_trash), &Control::default()).await.unwrap();
+    assert_eq!((asked.repositories.as_slice(), asked.no_trash.as_slice()), (&own[..], &[path("deep/new")][..]));
+    let seen = repository.look_before_discard(&files).await.unwrap();
+    let done = repository.discard_for_good(&seen, &Control::default()).await.unwrap();
+    assert_eq!((done.repositories.as_slice(), done.went.as_slice(), done.failure), (&own[..], &[path("deep/new")][..], None));
+    for name in ["b", "deep/er/c"] {
+        assert_eq!(harbour.boat(&format!("a/{name}")).git(&["log", "--format=%s"]), "Inside");
+        assert_eq!(read(&boat, &format!("{name}/work")), "nowhere else\n");
+    }
+
+    // Nor does a stash take them.
+    boat.write("a", "2\n");
+    repository.stash(false, &Control::default()).await.unwrap();
+    assert_eq!(read(&boat, "a"), "1\n");
+    assert_eq!(harbour.boat("a/b").git(&["log", "--format=%s"]), "Inside");
+
+    // Out of a trash it can be taken again.
+    let trash = common::trash(harbour.path("trash"));
+    let files = changes(&repository, &["b", "deep/er/c"]).await;
+    let done = repository.discard(&files, Gone::Trash(&trash), &Control::default()).await.unwrap();
+    assert_eq!((done.went.as_slice(), done.repositories.len()), (&own[..], 0));
+    assert!(common::exists(&harbour.path("trash/0-b/.git")) && !common::exists(&boat.root.join("b")));
 }
 
 #[tokio::test]

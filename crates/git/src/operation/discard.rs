@@ -1,7 +1,8 @@
 //! Throwing changes away.
 //!
 //! *Can lose*: the changes themselves. The files go to the trash first; only where there is none, and only on the user's word, are they gone for good.
-//! What was staged of them is behind an [`Undo`](super::Undo).
+//! What was staged of them is behind an [`Undo`](super::Undo). A repository that lies among the files of this one can have commits that are nowhere else, so it never goes
+//! for good.
 //! *Cut off*: each file is still there, in the trash, or back at the last commit. Nothing is written over: git writes a file only where none is, and a file
 //! that loses only some lines is made beside the old one and takes its place in one step.
 
@@ -61,6 +62,9 @@ pub struct Discarded {
     pub undo: Option<u64>,
     /// There is no trash for these. Nothing of them was changed; the user has to be asked before [`Gone::ForGood`].
     pub no_trash: Vec<RepoPath>,
+    /// These are repositories of their own, or folders with one in them, and there is no trash for them. They are never deleted for good, whatever the user said: their
+    /// commits may be nowhere else. Nothing of them was changed.
+    pub repositories: Vec<RepoPath>,
     /// Files that nobody chose stand where these would come back as in the last commit, so they stay deleted, as the status says.
     pub blocked: Vec<RepoPath>,
     /// The user stopped it. What went before that is discarded whole.
@@ -78,6 +82,23 @@ impl Repository {
     /// stands in the answer.
     pub async fn discard(&self, changes: &[Change], gone: Gone<'_>, control: &Control) -> Result<Discarded, Failure> {
         Course::begin(self, control).await?.discard(changes, gone, None).await
+    }
+
+    /// Those of these files that are repositories of their own, or folders with one in them, for the question before they are discarded.
+    ///
+    /// # Errors
+    /// `AccessDenied` if a folder can't be read.
+    pub async fn repositories_among(&self, files: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
+        let root = self.layout().root.clone().unwrap_or_default();
+        let mut found = Vec::new();
+        for file in files {
+            if let Some(place) = bytes::in_folder(&root, file)
+                && !repositories_in(&place).await?.is_empty()
+            {
+                found.push(file.clone());
+            }
+        }
+        Ok(found)
     }
 
     /// Notes how these files stand on the disk, to be taken before the user is asked whether they may go for good.
@@ -193,15 +214,16 @@ impl Course<'_> {
             }
             // Once more, right before it goes: the files before it took their time.
             let thrown = match self.still_as_seen(&change.path, seen).await {
-                Ok(()) => throw(place.clone(), gone).await,
+                Ok(()) => throw_change(place.clone(), gone).await,
                 Err(failure) => Err(failure),
             };
             match thrown {
-                Ok(true) => {
+                Ok(Thrown::Went) => {
                     without_empty_folders(&root, &place);
                     went.push(change);
                 }
-                Ok(false) => outcome.no_trash.push(change.path),
+                Ok(Thrown::Stayed) => outcome.no_trash.push(change.path),
+                Ok(Thrown::Repository) => outcome.repositories.push(change.path),
                 Err(failure) => {
                     // The files before this one are gone, and they still go back to the last commit.
                     outcome.failure = Some(failure);
@@ -427,7 +449,69 @@ fn without_empty_folders(root: &Path, file: &Path) {
     }
 }
 
-/// Whether it is not there any more.
+/// What became of a file or folder.
+enum Thrown {
+    Went,
+    /// There is no trash for it.
+    Stayed,
+    /// Nor is there for this one, and a repository is in it.
+    Repository,
+}
+
+async fn throw_change(place: PathBuf, gone: Gone<'_>) -> Result<Thrown, Failure> {
+    let goes_for_good = matches!(gone, Gone::ForGood);
+    if goes_for_good && !repositories_in(&place).await?.is_empty() {
+        return Ok(Thrown::Repository);
+    }
+    if throw(place.clone(), gone).await? {
+        return Ok(Thrown::Went);
+    }
+    Ok(if repositories_in(&place).await?.is_empty() { Thrown::Stayed } else { Thrown::Repository })
+}
+
+/// The repositories in a folder, itself too, at any depth. Git lists one that it does not know as a single entry, and says nothing of one that is ignored.
+pub(super) async fn repositories_in(place: &Path) -> Result<Vec<PathBuf>, Failure> {
+    let (named, place) = (place.to_path_buf(), place.to_path_buf());
+    let found = tokio::task::spawn_blocking(move || find_repositories(place)).await;
+    found.unwrap_or_else(|error| Err(io::Error::other(error))).map_err(|error| of_system(&named, &error))
+}
+
+fn find_repositories(place: PathBuf) -> io::Result<Vec<PathBuf>> {
+    match place.symlink_metadata() {
+        Ok(found) if found.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    let (mut found, mut waiting) = (Vec::new(), vec![place]);
+    while let Some(folder) = waiting.pop() {
+        // One without files of its own has these three in it (gitrepository-layout(5)).
+        let is = |name: &str, folders: bool| {
+            folder.join(name).symlink_metadata().is_ok_and(|inside| if folders { inside.is_dir() } else { !inside.is_dir() })
+        };
+        if is("HEAD", false) && is("objects", true) && is("refs", true) {
+            found.push(folder);
+            continue;
+        }
+        let mut is_one = false;
+        for entry in folder.read_dir()? {
+            let entry = entry?;
+            // A folder, or a file that says where the folder is. Some disks make no difference between the letters.
+            if entry.file_name().eq_ignore_ascii_case(".git") {
+                is_one = true;
+            } else if entry.file_type()?.is_dir() {
+                waiting.push(entry.path());
+            }
+        }
+        if is_one {
+            found.push(folder);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Whether it is not there any more. What goes for good is deleted whole: whoever asks for that has looked for repositories in it.
 pub(super) async fn throw(place: PathBuf, gone: Gone<'_>) -> Result<bool, Failure> {
     match gone {
         Gone::Trash(to_trash) => {
@@ -502,6 +586,26 @@ mod tests {
             looks.push(look(&place).unwrap());
         }
         assert_eq!(looks.iter().collect::<HashSet<_>>().len(), looks.len(), "{looks:?}");
+    }
+
+    #[test]
+    fn a_repository_is_found_at_any_depth() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        fs::create_dir_all(at("plain/objects")).unwrap();
+        fs::write(at("plain/HEAD"), "").unwrap();
+        assert_eq!(find_repositories(at("plain")).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(find_repositories(at("plain/HEAD")).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(find_repositories(at("nothing")).unwrap(), Vec::<PathBuf>::new());
+        fs::create_dir_all(at("plain/deep/er/.git/modules/x/.git")).unwrap();
+        fs::create_dir_all(at("plain/linked")).unwrap();
+        fs::write(at("plain/linked/.git"), "gitdir: /boats/lamp/.git/worktrees/linked\n").unwrap();
+        for name in ["plain/bare.git/objects", "plain/bare.git/refs"] {
+            fs::create_dir_all(at(name)).unwrap();
+        }
+        fs::write(at("plain/bare.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(find_repositories(at("plain")).unwrap(), [at("plain/bare.git"), at("plain/deep/er"), at("plain/linked")]);
+        assert_eq!(find_repositories(at("plain/linked")).unwrap(), [at("plain/linked")]);
     }
 
     #[test]

@@ -252,6 +252,15 @@ impl Repo {
         self.0.core.parts.store.state().repository(self.0.id)?.draft(&self.folder()).cloned()
     }
 
+    /// Those of these files that are repositories of their own, or folders with one in them, for the question before they are discarded: it has to name them as such. Without
+    /// a trash they stay, and [`Done::notes`](crate::Done::notes) says so.
+    ///
+    /// # Errors
+    /// If a folder can't be read.
+    pub async fn repositories_among(&self, files: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
+        self.read(|repository| async move { repository.repositories_among(files).await }).await
+    }
+
     /// Keeps what is typed, over a restart too. An empty one is forgotten.
     pub fn keep_draft(&self, draft: Draft) {
         let folder = self.folder();

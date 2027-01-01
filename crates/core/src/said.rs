@@ -9,7 +9,11 @@ const WIDEST: usize = 500;
 
 /// What was said, the oldest line first.
 #[derive(Debug, Default)]
-pub(crate) struct Said(VecDeque<String>);
+pub(crate) struct Said {
+    kept: VecDeque<String>,
+    /// How many lines went before these.
+    gone: usize,
+}
 
 impl Said {
     pub(crate) fn add(&mut self, mut line: String) {
@@ -18,14 +22,20 @@ impl Said {
             line.push('\u{2026}');
             line.shrink_to_fit();
         }
-        if self.0.len() == MOST {
-            self.0.pop_front();
+        if self.kept.len() == MOST {
+            self.kept.pop_front();
+            self.gone = self.gone.saturating_add(1);
         }
-        self.0.push_back(line);
+        self.kept.push_back(line);
     }
 
     pub(crate) fn lines(&self) -> Vec<String> {
-        self.0.iter().cloned().collect()
+        let gone = match self.gone {
+            0 => None,
+            1 => Some("[1 earlier line left out]".to_owned()),
+            gone => Some(format!("[{gone} earlier lines left out]")),
+        };
+        gone.into_iter().chain(self.kept.iter().cloned()).collect()
     }
 }
 
@@ -40,7 +50,7 @@ mod tests {
             said.add(number.to_string());
         }
         let lines = said.lines();
-        assert_eq!((lines.len(), lines[0].as_str()), (MOST, "3"));
+        assert_eq!((lines.len(), lines[0].as_str(), lines[1].as_str()), (MOST + 1, "[3 earlier lines left out]", "3"));
         assert_eq!(lines.last(), Some(&(MOST + 2).to_string()));
     }
 

@@ -69,7 +69,7 @@ pub use self::{
     reading::{CommitRow, DiffWish, History, HistoryOf, Pictures, Replaced},
     repo::{Repo, Running},
     selection::Tick,
-    services::{Publish, SigningIn},
+    services::{ForkedFrom, Publish, SigningIn},
     toolbar::RemoteButton,
     version::{NewVersion, Versions},
 };

@@ -10,7 +10,7 @@ The only way from the interface to a repository or a service. No Qt in here.
   It can be dropped at any time. A method without `async` answers from memory and may be called on Qt's thread.
 - **Changing** is a `Command` for `Repo::run`, through `asking::work(command.words(), thread, move |stop| async move { repo.run(command, stop).await }, …)`. Commands of a
   repository wait for each other. `clone_repository`, `create`, `clone_again`, `publish`, `fork` and `trash_folder` also write: they go through `asking::work` as well.
-- **The answer** is `Outcome::Done` (banner `words`, the way back `undo` for `Command::TakeBack`, `notes`, which are **always shown**, and
+- **The answer** is `Outcome::Done` (banner `words`, the way back `undo` for `Command::TakeBack`, `kept` for what can only be looked at in `Repo::undos`, `notes`, which are **always shown**, and
   sometimes an `ask` for what is left: then the dialog opens as well), `Outcome::Ask` (open the dialog; `ReplaceStash` and `NoTrash` carry the command that is run
   after a yes, for the others the same command is run again with the answer in it), or a `Failure` with its ways out, for `notices::failed`. The status was looked at anew by then: after
   `ChangedMeanwhile` the list is right again, and the user is told to look at it.
@@ -18,6 +18,14 @@ The only way from the interface to a repository or a service. No Qt in here.
   (`Repo::waiting`), `CommitOptions::amend` the commit the box was filled from. Take them when the dialog opens. If it is another by then, the answer is
   `ChangedMeanwhile`. A commit takes the files and lines that are chosen when `run` begins, and what is typed while it runs stays. What was
   taken out of the commit stays out as long as the app runs, also if another repository or worktree was open in between.
+- **A command counts for the branch the window showed** when `run` began. If another is checked out by its turn, the answer is `ChangedMeanwhile`. `Ask::Diverged` names its branch, and
+  the answer is `PullInto(branch, way)`.
+- **Contents that a partial clone left out:** `Repo::diff` fails with `ContentMissing`. `BringContents(compared, file)` fetches them, with a sign-in and to be stopped like any command; then
+  the diff is asked again.
+- **Copying from a diff:** `DiffView::text_of(cell.place, cell.numbers)` has the whole line, also of one that is cut or stands between the hunks.
+- **Where it was forked from:** `Repo::forked_from` from memory; `NotKnown` is no "no". It is known after the first `Changed(Service)`.
+- **Repositories among the files** are never deleted for good. Ask `Repo::repositories_among(files)` before "Discard" and "Discard all" and name them as repositories; those
+  that could not go to a trash stay, and a note says so.
 - **A `Repo` is one folder** and never becomes another worktree. If that folder is gone, everything answers `RepositoryGone` and `Event::Gone` comes.
 - **What is possible** is decided here: `repo.possible()` answers from memory for every menu entry, key and button (`Action`), with the reason if it is not, and the name of
   the default branch for "Update from **main**". Take it anew at `Changed` (any part), `Running` and `Accounts`. An entry that is no `Action` needs nothing but an open
@@ -35,7 +43,7 @@ The only way from the interface to a repository or a service. No Qt in here.
 | Toolbar §3 | `remote_button`, `running`, `unanswered` (git at a Flatpak's host does not answer), `fetched`, `status`, `folder` | `Fetch`, `Pull`, `Push`, `ForcePush` after `force_push`, `Publish`; `Repo::publish` from its dialog | `Changed(Status)`, `Running` |
 | Changes §3 | `changes(filter)` and `Changes::window`, `hook_lines` (what the hooks say while it commits, and after one refused), `draft`, `identity`, `rules`, `people`, `issues` | `choose`, `choose_all`, `keep_draft`; `Commit`, `UndoCommit`, `Discard`, `Ignore` | `Changed(Status)`, `Running` |
 | Diff §3 | `diff`, `DiffView::window`, `chosen_lines`, `pictures`; `DiffView::search` on a thread of its own | `choose_lines`, `DiffView::expand`, the command of `DiffView::discard` | `Changed(Status)` |
-| History §3 | `history`, `commits` by window, `files`, `diff`, `signature`, `look_ahead`, `tags`, `author_picture(commit)`, one question for each author | `CherryPick`, `Revert`, `Rewrite`, `Reset`, `CreateTag`, `DeleteTag`, `Switch` to a commit | `Changed(Refs)` |
+| History §3 | `possible` (`RewriteCommits`, `ResetToCommit`), `history`, `commits` by window, `files`, `diff`, `signature`, `look_ahead`, `tags`, `author_picture(commit)`, one question for each author | `CherryPick`, `Revert`, `Rewrite`, `Reset`, `CreateTag`, `DeleteTag`, `Switch` to a commit | `Changed(Refs)` |
 | Nothing to commit §3 | `remote_button`, `stashes`, `pull_request_here` | as the toolbar; `open_in_editor`, `show_in_folder`, `open_page` | `Changed(Status)` |
 | Repositories §4 | `Core::repositories(text)`; `look_at_all` in the background | `Core::open`, `remove`, `rename`, `locate`, `clone_again` of one that is missing and has a `remote`, `trash_folder` | `List` |
 | Worktrees §4 | `worktrees`, `leaving` | `Core::open_worktree`, `AddWorktree`, `RemoveWorktree`, `MoveWorktree`, `LockWorktree`, `PruneWorktrees` | `Changed(Refs)` |

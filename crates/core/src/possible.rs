@@ -49,10 +49,17 @@ pub enum Action {
     PreviewPullRequest,
     /// Show the pull request of this branch or begin one. A branch that the remote does not have yet is published first.
     PullRequest,
+    /// Rename, join, or put in another order the commits of this branch. That a merge can't be made again is a matter of the commits themselves. With changes in files it is
+    /// possible, as the user's configuration can let Git put them aside; if it does not, the answer is `WouldOverwrite`.
+    RewriteCommits,
+    /// Move the branch to another commit.
+    ResetToCommit,
 }
 
 impl Action {
-    /// All of them.
+    /// Those of History, which stand in no menu of the window.
+    pub const OF_HISTORY: [Self; 2] = [Self::RewriteCommits, Self::ResetToCommit];
+    /// All of the menus.
     pub const ALL: [Self; 21] = [
         Self::Push,
         Self::Pull,
@@ -100,7 +107,7 @@ impl Possible {
     }
 
     pub(crate) fn new(seen: &Seen<'_>) -> Self {
-        let off = Action::ALL.into_iter().filter_map(|action| Some((action, seen.why_not(action)?))).collect();
+        let off = Action::ALL.into_iter().chain(Action::OF_HISTORY).filter_map(|action| Some((action, seen.why_not(action)?))).collect();
         let default_branch = seen.branches.and_then(Branches::default_row).map(|row| row.name.clone());
         Self { off, default_branch }
     }
@@ -194,6 +201,10 @@ impl Seen<'_> {
                 self.not_default(status)?;
                 self.has_default()
             }
+            Action::RewriteCommits | Action::ResetToCommit => {
+                nothing_waits(status)?;
+                has_commit()
+            }
             Action::CompareToBranch => {
                 has_commit()?;
                 self.has_another()
@@ -267,7 +278,7 @@ fn nothing_waits(status: &Status) -> May {
         None | Some(OperationKind::Bisect) => Ok(()),
         Some(OperationKind::Merge | OperationKind::Squash) => Err("Finish the merge first"),
         Some(OperationKind::Rebase) => Err("Finish the rebase first"),
-        Some(OperationKind::CherryPick) => Err("Finish copying the commits first"),
+        Some(OperationKind::CherryPick) => Err("Finish the cherry-pick first"),
         Some(OperationKind::Revert) => Err("Finish reverting first"),
         Some(OperationKind::ApplyMail) => Err("Finish applying the patches first"),
     }
@@ -313,7 +324,7 @@ mod tests {
     #[test]
     fn nothing_is_possible_before_it_was_read() {
         let possible = at(None, service(false));
-        assert!(Action::ALL.into_iter().all(|action| possible.why_not(action) == Some(NOT_READ)));
+        assert!(Action::ALL.into_iter().chain(Action::OF_HISTORY).all(|action| possible.why_not(action) == Some(NOT_READ)));
     }
 
     #[test]
@@ -340,7 +351,10 @@ mod tests {
         assert!(at(Some(&status), service(false)).can(Action::StashAll));
         status.operation = Some(Operation { kind: OperationKind::Merge, branch: None, other: None, before: None, step: None });
         let possible = at(Some(&status), service(false));
-        for action in [Action::Push, Action::Pull, Action::NewBranch, Action::DiscardAll, Action::StashAll, Action::Merge, Action::Rebase] {
+        for action in [Action::Push, Action::Pull, Action::NewBranch, Action::DiscardAll, Action::StashAll, Action::Merge, Action::Rebase]
+            .into_iter()
+            .chain(Action::OF_HISTORY)
+        {
             assert_eq!(possible.why_not(action), Some("Finish the merge first"), "{action:?}");
         }
         assert!(possible.can(Action::Fetch) && possible.can(Action::ViewAtService));
@@ -364,12 +378,16 @@ mod tests {
         let possible = at(Some(&detached), AtService::Nowhere);
         assert_eq!(possible.why_not(Action::Push), Some(NO_BRANCH));
         assert!(
-            [Action::Fetch, Action::NewBranch, Action::NewWorktree, Action::CompareToBranch].into_iter().all(|action| possible.can(action))
+            [Action::Fetch, Action::NewBranch, Action::NewWorktree, Action::CompareToBranch]
+                .into_iter()
+                .chain(Action::OF_HISTORY)
+                .all(|action| possible.can(action))
         );
         let mut empty = detached;
         empty.head = Head::Unborn(BranchName::new("main").unwrap());
         let possible = at(Some(&empty), AtService::Nowhere);
         assert_eq!(possible.why_not(Action::NewWorktree), Some(NO_COMMIT));
+        assert_eq!(possible.why_not(Action::ResetToCommit), Some(NO_COMMIT));
         assert!(possible.can(Action::NewBranch), "the name of the branch to come");
     }
 

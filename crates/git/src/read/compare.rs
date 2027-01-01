@@ -66,7 +66,7 @@ impl Repository {
     }
 
     /// What `git diff` has to be asked for this, one after the other.
-    pub(super) async fn pairs(&self, compared: &Compared) -> Result<Vec<Vec<Revision>>, Failure> {
+    pub(crate) async fn pairs(&self, compared: &Compared) -> Result<Vec<Vec<Revision>>, Failure> {
         let empty = self.layout().objects.empty_tree();
         Ok(match compared {
             Compared::WorkingTree => vec![vec![if self.is_unborn().await? { empty } else { Revision::Head }]],

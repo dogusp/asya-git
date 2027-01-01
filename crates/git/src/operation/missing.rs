@@ -9,12 +9,47 @@ use std::collections::HashSet;
 use asya_for_git_model::{ChangeKind, Failure, FailureKind, ObjectId, Remote, RepoPath, Revision, Transport};
 
 use super::{Course, index::SUBMODULE};
-use crate::{FileChange, bytes};
+use crate::{Compared, Control, FileChange, Repository, Wanted, bytes};
 
 /// What a step starts from and what it leads to. None is nothing at all.
 pub(super) type Sides = (Option<ObjectId>, Option<ObjectId>);
 
+impl Repository {
+    /// Fetches what this file was and is in a comparison, if a partial clone left it out. Nothing that is here changes, and [`diff`](Self::diff) can be asked then.
+    ///
+    /// # Errors
+    /// Those of fetching; `ContentMissing` if it is still not here then, as where the remote is a folder that the user did not choose.
+    pub async fn bring_contents(&self, compared: &Compared, file: &Wanted, control: &Control) -> Result<(), Failure> {
+        Course::begin(self, control).await?.bring_contents(compared, file).await
+    }
+}
+
 impl Course<'_> {
+    async fn bring_contents(&self, compared: &Compared, file: &Wanted) -> Result<(), Failure> {
+        if !self.repository.layout().partial {
+            return Ok(());
+        }
+        let nothing = self.repository.layout().objects.empty_tree();
+        let mut wanted = HashSet::new();
+        for revisions in self.repository.pairs(compared).await? {
+            let mut commits = Vec::new();
+            for revision in revisions.iter().filter(|revision| **revision != nothing) {
+                if let Revision::Since(from, to) = revision {
+                    let (from, to) = (self.commit_of(from).await?, self.commit_of(to).await?);
+                    commits.extend(self.parted(&from, &to).await?);
+                    commits.push(to);
+                } else {
+                    commits.push(self.commit_of(revision).await?);
+                }
+            }
+            self.bring_trees(commits.iter()).await?;
+            let changed = self.repository.changed(&revisions, Some(file)).await?;
+            wanted.extend(changed.iter().flat_map(|file| <[_; 2]>::from(contents(file))).flatten());
+        }
+        self.bring(wanted.clone()).await?;
+        if self.not_here(&wanted).await?.is_empty() { Ok(()) } else { Err(Failure::new(FailureKind::ContentMissing)) }
+    }
+
     /// Before the files go from one commit to another. Without the first, all files of the other are needed.
     pub(super) async fn bring_files(&self, from: Option<&ObjectId>, to: &ObjectId) -> Result<(), Failure> {
         if !self.repository.layout().partial {
@@ -91,13 +126,17 @@ impl Course<'_> {
     }
 
     async fn bring(&self, wanted: HashSet<ObjectId>) -> Result<(), Failure> {
+        self.fetch_contents(&self.not_here(&wanted).await?).await
+    }
+
+    async fn not_here(&self, wanted: &HashSet<ObjectId>) -> Result<Vec<ObjectId>, Failure> {
         let here: HashSet<_> = match self.kinds(&wanted.iter().collect::<Vec<_>>()).await {
             Ok(here) => here.into_iter().map(|(id, _)| id).collect(),
             // A git that does not know `GIT_NO_LAZY_FETCH` ends at the first one that is missing. Those that are here are not fetched again.
             Err(failure) if failure.kind == FailureKind::ContentMissing => HashSet::new(),
             Err(failure) => return Err(failure),
         };
-        self.fetch_contents(&wanted.difference(&here).cloned().collect::<Vec<_>>()).await
+        Ok(wanted.difference(&here).cloned().collect())
     }
 
     /// As git itself fetches them (`promisor-remote.c`).

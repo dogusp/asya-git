@@ -7,7 +7,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use asya_for_git_core::{Action, Client, Command, Event, HistoryOf, Kept, Part, Publish, RemoteButton, Server, SigningIn};
+use asya_for_git_core::{Action, Client, Command, Event, ForkedFrom, HistoryOf, Kept, Part, Publish, RemoteButton, Server, SigningIn};
 use asya_for_git_model::{
     Account, AccountId, CheckState, FailureKind, Host, NewRepository, PullRequestState, RemoteAddress, RemoteName, ServiceKind, Visibility,
 };
@@ -86,6 +86,7 @@ async fn a_repository_is_published_and_what_failed_can_be_done_later() {
     let (mock, yard, account) = stage().await;
     let root = yard.boat("lamp", &[("a", "one\n")]);
     let repo = yard.open(&root).await;
+    assert_eq!(repo.forked_from(), ForkedFrom::NotKnown);
     assert_eq!(repo.possible().why_not(Action::ViewAtService), Some("This repository is at no service"));
     Mock::given(method("POST"))
         .and(path("/api-host/user/repos"))
@@ -128,6 +129,8 @@ async fn a_fork_leaves_the_users_remotes_alone() {
         .respond_with(ResponseTemplate::new(202).set_body_json(made("mara/lamp")))
         .mount(&mock)
         .await;
+    assert_eq!(repo.at_service().await.unwrap().name, "lamp");
+    assert_eq!(repo.forked_from(), ForkedFrom::Nothing);
     let fork = repo.fork(None, CancellationToken::new()).await.unwrap();
     assert_eq!(fork.key, "mara/lamp");
     assert_eq!(address_of(&yard, &root, "origin"), "https://github.com/mara/lamp.git");
@@ -135,6 +138,7 @@ async fn a_fork_leaves_the_users_remotes_alone() {
     assert_eq!(address_of(&yard, &root, "upstream-2"), LAMP);
     // Its default branch has a place to go to now.
     assert_eq!(repo.at_service().await.unwrap().parent.as_deref(), Some("harbour/lamp"));
+    assert_eq!(repo.forked_from(), ForkedFrom::Repository("harbour/lamp".into()));
     assert!(repo.possible().can(Action::PullRequest));
 }
 
@@ -150,6 +154,7 @@ async fn a_fork_that_was_not_made_changes_nothing() {
         .mount(&mock)
         .await;
     assert!(repo.fork(None, CancellationToken::new()).await.is_err());
+    assert!(!matches!(repo.forked_from(), ForkedFrom::Repository(_)));
     assert_eq!(yard.git(&root, &["remote"]), "origin");
     assert_eq!(address_of(&yard, &root, "origin"), LAMP);
 }
@@ -220,6 +225,8 @@ async fn checks_are_told_and_run_again_and_the_rules_of_the_branch_are_known() {
     let head = repo.status().unwrap().head.commit().cloned().unwrap();
     let told = repo.checks(&head).await.unwrap();
     assert_eq!((told.all.len(), told.all[0].state, told.is_partial), (1, CheckState::Failed, false));
+    // Whoever asks the service for the first time tells it too; this is about the new run.
+    yard.events.lock().unwrap().clear();
     repo.run_again(&told.all[0]).await.unwrap();
     assert_eq!(asked(&mock, "/jobs/399/rerun").await, 1);
     let changed = |event: &Event| matches!(event, Event::Changed(_, Part::Service));

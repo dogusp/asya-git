@@ -45,7 +45,10 @@ use asya_for_git_model::{
     ChangeKind, Failure, FailureKind, Head, ObjectId, Operation, OperationKind, Progress, RefName, RepoPath, Revision, Status, Tracking,
 };
 use tempfile::TempDir;
-use tokio::sync::{Mutex, OwnedMutexGuard, mpsc::UnboundedSender};
+use tokio::sync::{
+    Mutex, OwnedMutexGuard,
+    mpsc::{Sender, UnboundedSender},
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -86,8 +89,8 @@ pub struct Control {
     /// Hears how far it is.
     pub progress: Option<UnboundedSender<Progress>>,
     /// Hears what a command that may start hooks writes, line by line while it runs: what the hooks say, and git about them. Plain text without secrets; how
-    /// far it is stands in [`Self::progress`] alone. Whoever keeps the lines limits how many.
-    pub lines: Option<UnboundedSender<String>>,
+    /// far it is stands in [`Self::progress`] alone. Nobody waits for room in the channel: what finds none is left out, and a line says how many that were.
+    pub lines: Option<Sender<String>>,
     /// Lets git ask for a sign-in or a passphrase where it reaches a remote.
     pub asking: Option<Asking>,
     /// The user chose a folder of this computer as the remote. Without it none is opened, since the configuration of a stranger's repository can name one.

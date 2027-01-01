@@ -12,8 +12,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use asya_for_git_git::{
-    Carry, Checkout, ConfigKey, Delete, Ignored, Leaving, LockFile, MergeKind, Pull, PullBranch, ReadDiff, ResetKind, SeenChanges, Side,
-    Step, Switch,
+    Carry, Checkout, Compared, ConfigKey, Delete, Ignored, Leaving, LockFile, MergeKind, Pull, PullBranch, ReadDiff, ResetKind,
+    SeenChanges, Side, Step, Switch, Wanted,
 };
 use asya_for_git_model::{
     BranchName, CommitText, Failure, ObjectId, Operation, RefName, RemoteAddress, RemoteName, RepoPath, Revision, TagName,
@@ -109,6 +109,8 @@ pub enum Command {
     Fetch(Option<RemoteName>),
     /// Fetches and joins what the branch follows. Without a way the user's configuration decides, and if that says nothing, the user.
     Pull(Option<Pull>),
+    /// The answer to [`Ask::Diverged`]: pulls in this way, if the branch of the question is still checked out.
+    PullInto(BranchName, Pull),
     /// Sends the branch to the one it follows.
     Push {
         /// The branch that the user saw checked out.
@@ -231,6 +233,9 @@ pub enum Command {
     UpdateSubmodules,
     /// Fetches the large files of what is checked out.
     PullLargeFiles,
+    /// Fetches what a file was and is in this comparison, which a partial clone left out: after a `ContentMissing` failure of [`Repo::diff`](crate::Repo::diff), which is asked again
+    /// then.
+    BringContents(Compared, Wanted),
     /// Lets Git LFS keep files from now on.
     TrackLargeFiles(Ignored),
     /// Removes a lock that [`Repo::lock`](crate::Repo::lock) showed, on the user's word.
@@ -255,6 +260,9 @@ pub struct Done {
     pub words: String,
     /// What [`Command::TakeBack`] takes to undo it: the banner's way back.
     pub undo: Option<u64>,
+    /// What was there before is kept under this number, but no single step brings it back: [`Repo::undos`](crate::Repo::undos) has the contents to look at, in `Undo::kept`.
+    /// [`Command::TakeBack`] refuses it, so there is no "Undo" for it.
+    pub kept: Option<u64>,
     /// What the user has to know beside it, each a sentence: a stash that is still there, a file that stayed, a remote that did not answer.
     pub notes: Vec<Note>,
     /// A part of it is still to be decided. What is told above was done all the same.
@@ -288,8 +296,10 @@ pub enum Ask {
     NoTrashForWorktree,
     /// The worktree is locked, for this reason, and has to be unlocked first.
     WorktreeLocked(Option<String>),
-    /// Both sides have commits: merge or rebase? Run it again with a way.
+    /// Both sides have commits: merge or rebase? [`Command::PullInto`] is run with this branch and the way.
     Diverged {
+        /// The branch the question is about.
+        branch: BranchName,
         /// Commits only here.
         ahead: u32,
         /// Commits only there.
@@ -333,14 +343,14 @@ impl Command {
             Self::DropStash(_) => "Discarding stashed changes".into(),
             Self::Fetch(Some(remote)) => format!("Fetching {remote}"),
             Self::Fetch(None) => "Fetching".into(),
-            Self::Pull(_) => "Pulling".into(),
+            Self::Pull(_) | Self::PullInto(..) => "Pulling".into(),
             Self::Push { .. } => "Pushing".into(),
             Self::ForcePush { .. } => "Force pushing".into(),
             Self::Publish(remote, branch) => format!("Publishing {branch} to {remote}"),
             Self::PushTags(remote, _) => format!("Pushing tags to {remote}"),
             Self::Merge { other, .. } => format!("Merging {}", short(other)),
             Self::Rebase(_) => "Rebasing".into(),
-            Self::CherryPick(commits, _) => format!("Copying {}", commits_of(commits.len())),
+            Self::CherryPick(commits, _) => format!("Cherry-picking {}", commits_of(commits.len())),
             Self::Revert(commits) => format!("Reverting {}", commits_of(commits.len())),
             Self::Rewrite { .. } => "Rewriting commits".into(),
             Self::Reset { to, .. } => format!("Resetting to {}", to.short()),
@@ -364,10 +374,28 @@ impl Command {
             Self::Set(..) => "Changing a setting".into(),
             Self::UpdateSubmodules => "Updating submodules".into(),
             Self::PullLargeFiles => "Getting large files".into(),
+            Self::BringContents(_, file) => format!("Getting {}", file.path.file_name()),
             Self::TrackLargeFiles(_) => "Setting up Git LFS".into(),
             Self::RemoveLock(_) => "Removing a lock".into(),
             Self::TakeBack(_) => "Undoing".into(),
         }
+    }
+
+    /// Whether it goes by what is checked out without naming it. Then it is meant for the branch that the user saw, and for no other.
+    pub(crate) const fn is_for_what_is_checked_out(&self) -> bool {
+        matches!(
+            self,
+            Self::Commit(..)
+                | Self::UndoCommit(_)
+                | Self::Stash { .. }
+                | Self::Pull(_)
+                | Self::Merge { .. }
+                | Self::Rebase(_)
+                | Self::CherryPick(_, None)
+                | Self::Revert(_)
+                | Self::Rewrite { .. }
+                | Self::Reset { .. }
+        )
     }
 
     /// Whether it may reach a remote, and so may need the sign-in. In a partial clone that is everything that brings files or old versions of them
@@ -378,12 +406,14 @@ impl Command {
             | Self::CheckOutPullRequest(..)
             | Self::Fetch(_)
             | Self::Pull(_)
+            | Self::PullInto(..)
             | Self::Push { .. }
             | Self::ForcePush { .. }
             | Self::Publish(..)
             | Self::PushTags(..)
             | Self::UpdateSubmodules
             | Self::PullLargeFiles
+            | Self::BringContents(..)
             | Self::Discard(_)
             | Self::DiscardForGood(_)
             | Self::DiscardLines { .. }
@@ -450,6 +480,11 @@ mod tests {
         assert!(delete(Some(there)).may_reach_a_remote());
         // A partial clone fetches what these need.
         assert!(Command::Pull(None).may_reach_a_remote() && Command::Stash { replace: false }.may_reach_a_remote());
+        let parts =
+            [(Command::Stash { replace: false }, true), (Command::Fetch(None), false), (Command::CherryPick(Vec::new(), None), true)];
+        for (command, is_for_it) in parts {
+            assert_eq!(command.is_for_what_is_checked_out(), is_for_it, "{command:?}");
+        }
         assert!(Command::Rebase(Revision::Head).may_reach_a_remote());
         assert!(!Command::PruneWorktrees.may_reach_a_remote());
     }

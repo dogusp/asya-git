@@ -377,8 +377,10 @@ impl Lines {
                 let _ = progress.send(step);
             }
         } else {
-            if let Some(live) = self.live.as_ref().filter(|_| !self.is_cut) {
-                live.tell(&self.line);
+            match &mut self.live {
+                Some(live) if self.is_cut => live.leave_out(),
+                Some(live) => live.tell(&self.line),
+                None => {}
             }
             self.line.push(b'\n');
             self.kept.push(&self.line);
@@ -432,7 +434,7 @@ mod tests {
 
     fn lines(parts: &[&[u8]]) -> (Vec<u8>, Vec<Progress>, Vec<String>) {
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let (live, mut heard) = mpsc::unbounded_channel();
+        let (live, mut heard) = mpsc::channel(100);
         let live = Some(Live::new(live, None));
         let mut lines = Lines { line: Vec::new(), is_cut: false, after_return: false, kept: Kept::default(), progress: Some(sender), live };
         for part in parts {
@@ -461,7 +463,7 @@ mod tests {
         let long = vec![b'x'; LINE_MAX + 5];
         let (kept, _, heard) = lines(&[b"before\n", &long, b"\nafter\n"]);
         assert_eq!(kept.len(), b"before\n".len() + long.len() + b"\nafter\n".len());
-        assert_eq!(heard, ["before", "after"]);
+        assert_eq!(heard, ["before", "[1 line left out]", "after"]);
     }
 
     #[test]

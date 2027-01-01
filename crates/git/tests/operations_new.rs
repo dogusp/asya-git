@@ -171,6 +171,33 @@ async fn a_gitignore_that_leads_elsewhere_is_not_written() {
     assert_eq!(fs::read(harbour.path("elsewhere")).unwrap(), b"");
 }
 
+/// It can lie where Git does not look, as in a folder that is ignored.
+#[tokio::test]
+async fn a_worktree_with_a_repository_in_it_never_goes_for_good() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write(".gitignore", "built/\n");
+    boat.commit("One");
+    let repository = harbour.open(&boat).await;
+    let folder = harbour.path("side");
+    let new = Checkout::New { name: branch("side"), from: Revision::Head };
+    repository.add_worktree(&folder, &new, &Control::default()).await.unwrap();
+    let inner = harbour.init("side/built/inner", &[]);
+    inner.write("work", "nowhere else\n");
+    inner.commit("Inside");
+    let told = repository.leaving(&folder).await.unwrap();
+    for gone in [Gone::ForGood, Gone::Trash(&no_trash)] {
+        let removed = repository.remove_worktree(&folder, told, gone, &Control::default()).await.unwrap();
+        let Removed::Repositories(own) = removed else { panic!("{removed:?}") };
+        assert!(own.len() == 1 && own[0].ends_with("side/built/inner"), "{own:?}");
+        assert_eq!(inner.git(&["log", "--format=%s"]), "Inside");
+    }
+    fs::remove_dir_all(&inner.root).unwrap();
+    let told = repository.leaving(&folder).await.unwrap();
+    assert!(matches!(repository.remove_worktree(&folder, told, Gone::ForGood, &Control::default()).await.unwrap(), Removed::Done(_)));
+    assert!(!exists(&folder));
+}
+
 #[tokio::test]
 async fn submodules_are_brought_to_their_commit() {
     let harbour = Harbour::new();

@@ -13,6 +13,8 @@ use asya_for_git_model::{DiffContent, DiffLine, EndOfLine, FileDiff, Hunk, LineK
 const COLOURED: usize = 200_000;
 /// So many places are found at most.
 const FOUND: usize = 10_000;
+/// A longer line is not copied: it would fill the memory of whoever takes it.
+const COPIED: usize = 16 * 1024 * 1024;
 
 /// A line of one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +253,21 @@ impl DiffView {
     /// What is copied of a line of a hunk: its text as it is, without what was made visible.
     #[must_use]
     pub fn copied(&self, hunk: usize, line: usize) -> Option<String> {
-        Some(self.encodings.decode(hunks(self.file()).get(hunk)?.lines.get(line)?).into_owned())
+        self.copied_whole(hunks(self.file()).get(hunk)?.lines.get(line)?)
+    }
+
+    /// The same for any line that [`DiffView::window`] gave, by its [`DiffCell::place`] and [`DiffCell::numbers`]: also one between the hunks, and all of one of which only
+    /// the start is shown. None if it is longer than 16 MiB; then nothing should be copied, for a part would be taken for the whole.
+    #[must_use]
+    pub fn text_of(&self, place: Option<(usize, usize)>, numbers: LineNumbers) -> Option<String> {
+        match place {
+            Some((hunk, line)) => self.copied(hunk, line),
+            None => self.copied_whole(&self.whole.as_ref()?.line(numbers)?),
+        }
+    }
+
+    fn copied_whole(&self, line: &DiffLine) -> Option<String> {
+        (line.bytes.len() <= COPIED).then(|| self.encodings.decode(line).into_owned())
     }
 }
 

@@ -10,7 +10,7 @@ use asya_for_git_model::{
     BranchName, Failure, FailureKind, NotOnThisSystem, ObjectId, Progress, RefName, RemoteAddress, RemoteName, RepoPath, Revision, TagName,
 };
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{Sender, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -120,7 +120,7 @@ pub(crate) struct Command {
     input: Vec<u8>,
     limit: usize,
     progress: Option<UnboundedSender<Progress>>,
-    lines: Option<UnboundedSender<String>>,
+    lines: Option<Sender<String>>,
     cancel: CancellationToken,
     asking: Option<Asking>,
     variables: Vec<(&'static str, OsString)>,
@@ -300,7 +300,7 @@ impl Command {
     }
 
     /// Who hears the lines it writes beside its answer, without secrets.
-    pub(crate) fn says(mut self, lines: UnboundedSender<String>) -> Self {
+    pub(crate) fn says(mut self, lines: Sender<String>) -> Self {
         self.lines = Some(lines);
         self
     }
@@ -649,7 +649,7 @@ mod tests {
         let git = git(folder.path()).await;
         let (cancel, ready) = (CancellationToken::new(), folder.path().join("ready"));
         let asking = Asking { settings: Vec::new(), ..ours(Path::new("/helper")) };
-        let (lines, mut heard) = mpsc::unbounded_channel();
+        let (lines, mut heard) = mpsc::channel(10);
         let running = git
             .command("wait")
             .says(lines)

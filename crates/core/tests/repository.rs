@@ -369,3 +369,106 @@ async fn the_words_of_a_hook_are_there_while_it_runs_and_after_it_refused() {
     done(&repo, commit("second")).await;
     assert_eq!(repo.hook_lines(), Vec::<String>::new());
 }
+
+/// It is no file, so nobody is asked whether it may go for good. The user hears that it stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_among_the_files_stays_without_a_trash() {
+    let yard = yard_with("http://127.0.0.1:9", false);
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let inner = yard.boat("lamp/b", &[("work", "nowhere else\n")]);
+    fs::write(root.join("a"), "two\n").unwrap();
+    let repo = yard.open(&root).await;
+    let files = [path("a"), path("b")];
+    assert_eq!(repo.repositories_among(&files).await.unwrap(), [path("b")]);
+    let answer = done(&repo, Command::Discard(files.to_vec())).await;
+    assert!(answer.notes[0].text.starts_with("b is a repository of its own"), "{answer:?}");
+    let Some(Ask::NoTrash { files, then }) = answer.ask else { panic!("the file can go") };
+    assert_eq!(files, [path("a")]);
+    done(&repo, *then).await;
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "one\n");
+    assert_eq!(yard.git(&inner, &["log", "--format=%s"]), "first");
+}
+
+/// Both branches stand at the same commit, so only the name says which one was meant.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_meant_for_one_branch_is_not_done_to_another() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    yard.git(&root, &["branch", "bow"]);
+    common::hook(&root, "post-checkout", &format!("while [ ! -e '{}' ]; do sleep 0.05; done", yard.path("go").display()));
+    fs::write(root.join("a"), "two\n").unwrap();
+    let repo = yard.open(&root).await;
+    let switching = tokio::spawn({
+        let repo = repo.clone();
+        async move { run(&repo, Command::Switch { to: Switch::Branch(branch("bow")), carry: Some(Carry::Bring) }).await }
+    });
+    yard.until(|| repo.running().is_some()).await;
+    assert_eq!(repo.branch(), Some(branch("main")));
+    // All of these are given while the window still shows `main`.
+    let (one, two, three, ()) = tokio::join!(
+        run(&repo, commit("for main")),
+        run(&repo, Command::Stash { replace: false }),
+        run(&repo, Command::Rebase(asya_for_git_model::Revision::Head)),
+        async { fs::write(yard.path("go"), "").unwrap() }
+    );
+    for answer in [one, two, three] {
+        assert_eq!(answer.unwrap_err().kind, FailureKind::ChangedMeanwhile);
+    }
+    switching.await.unwrap().unwrap();
+    assert_eq!(yard.git(&root, &["log", "--all", "--format=%s"]), "first");
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "two\n");
+    done(&repo, commit("for bow")).await;
+    assert_eq!(yard.git(&root, &["log", "-1", "--format=%s", "bow"]), "for bow");
+}
+
+/// The box stores what is typed a moment after the last key, which can be after the button.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_was_sent_is_no_draft_any_more() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let repo = yard.open(&root).await;
+    for (stored, left) in [("Turn", None), ("The next one", Some("The next one"))] {
+        fs::write(root.join("a"), format!("{stored}\n")).unwrap();
+        repo.refresh().await.unwrap();
+        repo.keep_draft(Draft::new("Tur", "", Vec::new()));
+        let (answer, ()) = tokio::join!(run(&repo, commit("Turn")), async { repo.keep_draft(Draft::new(stored, "", Vec::new())) });
+        answer.unwrap();
+        assert_eq!(repo.draft().map(|draft| draft.summary).as_deref(), left);
+    }
+}
+
+/// A hook can write for ever. Only the end is kept, and it is said that there was more.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_that_writes_without_end_fills_nothing() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    common::hook(&root, "pre-commit", "yes | head -n 50000 >&2; exit 1");
+    fs::write(root.join("a"), "two\n").unwrap();
+    let repo = yard.open(&root).await;
+    assert!(run(&repo, commit("second")).await.is_err());
+    let lines = repo.hook_lines();
+    assert_eq!(lines.len(), 201);
+    assert!(lines[0].ends_with("earlier lines left out]"), "{}", lines[0]);
+}
+
+/// What is looked at is cut, what is copied is not, in a hunk and between two.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_line_is_copied_whole() {
+    let yard = yard();
+    let (long, longer) = ("x".repeat(6_000), format!("\t{}", "y".repeat(7_000)));
+    let lines = |last: &str| format!("{long}\n{}{last}\n", "line\n".repeat(40));
+    let root = yard.boat("lamp", &[("a", &lines("end"))]);
+    fs::write(root.join("a"), lines(&longer)).unwrap();
+    let repo = yard.open(&root).await;
+    let mut view = view(&repo, "a").await;
+    view.expand_all(true);
+    let cells = view.window(0, 100).into_iter().filter_map(|row| if let DiffRow::Line(cell) = row { Some(cell) } else { None });
+    let cut: Vec<_> = cells.filter(|cell| cell.cut > 0).collect();
+    let [between, inside] = cut.as_slice() else { panic!("{}", cut.len()) };
+    assert!(between.place.is_none() && inside.place.is_some());
+    assert_eq!(view.text_of(between.place, between.numbers), Some(long));
+    assert_eq!(view.text_of(inside.place, inside.numbers), Some(longer));
+    assert_eq!(view.text_of(None, asya_for_git_model::LineNumbers { old: None, new: Some(1_000) }), None);
+}

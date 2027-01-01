@@ -3,7 +3,7 @@
 use asya_for_git_git::{Control, Git};
 use asya_for_git_helper::Ssh;
 use asya_for_git_model::{Failure, Progress, Remote, RemoteAddress, RemoteName, Status};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{Sender, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -23,7 +23,7 @@ pub(crate) struct Line {
     pub(crate) stop: CancellationToken,
     pub(crate) progress: UnboundedSender<Progress>,
     /// Hears what hooks say.
-    pub(crate) lines: Option<UnboundedSender<String>>,
+    pub(crate) lines: Option<Sender<String>>,
 }
 
 impl Line {
@@ -56,7 +56,7 @@ pub(crate) fn addresses_of(command: &Command, remotes: &[Remote], status: Option
         | Command::DeleteRemoteBranch(name, ..)
         | Command::DeleteTag(_, Some(name)) => to(name),
         Command::DeleteBranch(delete) => delete.at_remote.as_ref().map(|(name, ..)| to(name)).unwrap_or_default(),
-        Command::Pull(_) => followed.map(from).unwrap_or_default(),
+        Command::Pull(_) | Command::PullInto(..) => followed.map(from).unwrap_or_default(),
         Command::CheckOutPullRequest(request, _) => request.address.clone().map_or_else(|| from(&request.remote), |address| vec![address]),
         _ => {
             let own = status.and_then(|status| the_remote(remotes, status));

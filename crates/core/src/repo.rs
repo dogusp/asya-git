@@ -39,6 +39,8 @@ use crate::{
 
 /// So many changed files are listed.
 const MOST_FILES: usize = 100_000;
+/// So many lines of a hook wait to be taken over. More are left out.
+const HEARD: usize = 256;
 /// How often it is looked whether what runs at the host of a Flatpak still answers.
 const SILENCE: Duration = Duration::from_secs(1);
 
@@ -433,7 +435,7 @@ impl Repo {
     }
 
     /// What the hooks of the command that runs have said so far, or else those of the last one that the user gave: the last 200 lines, as plain text without
-    /// secrets. They stay after it ended, since they say why a hook refused. New ones come as [`Event::Running`], a few times a second at most.
+    /// secrets. Before them, or where some are missing, a line in square brackets says how many were left out. They stay after it ended, since they say why a hook refused. New ones come as [`Event::Running`], a few times a second at most.
     #[must_use]
     pub fn hook_lines(&self) -> Vec<String> {
         lock(&self.0.now).said.lines()
@@ -491,7 +493,7 @@ impl Repo {
         let ssh =
             *self.0.ssh.get_or_init(|| async { engine.repository.ssh_version().await.map_or(Ssh::Missing, |text| Ssh::read(&text)) }).await;
         let (sender, mut progress) = mpsc::unbounded_channel();
-        let (speaker, mut lines) = mpsc::unbounded_channel();
+        let (speaker, mut lines) = mpsc::channel(HEARD);
         // What runs in the background takes nothing away that the user may be reading.
         let speaker = asks.then_some(speaker);
         let line = Line { git: self.0.core.git().await?, ssh, asks, loosens: engine.loosens, stop, progress: sender, lines: speaker };
