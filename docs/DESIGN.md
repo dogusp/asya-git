@@ -132,7 +132,7 @@ the scrim closes it. The worktree part is always there unless the setting hides 
 | no remote | Publish repository | Only on this computer |
 | no branch | Publish branch, disabled | Cannot publish without a branch |
 | running | Pushing to origin… | progress as a bar and in words |
-| merge or rebase going on | Merging…, disabled | Solve the conflicts first |
+| merge or rebase going on | Merging…, disabled | Finish it or give it up first |
 
 An arrow beside it holds the other choices (fetch, force push).
 

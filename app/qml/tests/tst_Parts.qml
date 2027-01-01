@@ -169,15 +169,15 @@ TestCase {
         button.progress = 0.5
         verify(findChild(button, "toolbarProgress").visible)
         button.enabled = false
-        button.reason = "Solve the conflicts first"
-        verify(button.Accessible.description.endsWith("Solve the conflicts first"))
+        button.reason = "Finish it or give it up first"
+        verify(button.Accessible.description.endsWith("Finish it or give it up first"))
     }
 
     function test_a_part_that_is_off_tells_the_pointer_why() {
-        const button = make(toolbarMaker, { enabled: false, reason: "Solve the conflicts first" })
+        const button = make(toolbarMaker, { enabled: false, reason: "Finish it or give it up first" })
         mouseMove(button, 20, 20)
         tryVerify(() => findChild(T.Overlay.overlay, "toolTipText")?.visible ?? false, 3000)
-        compare(findChild(T.Overlay.overlay, "toolTipText").text, "Solve the conflicts first")
+        compare(findChild(T.Overlay.overlay, "toolTipText").text, "Finish it or give it up first")
     }
 
     function test_the_title_bar_data() {

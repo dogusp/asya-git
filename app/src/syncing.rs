@@ -76,7 +76,7 @@ pub(crate) fn shown(known: &Known) -> Shown {
         }
         Some(B::PublishRepository) => usable("Publish repository".into(), "Only on this computer".into()),
         Some(B::NoBranch) => waits("Publish branch", "Cannot publish without a branch"),
-        Some(B::Waiting(kind)) => waits(waiting(*kind), "Solve the conflicts first"),
+        Some(B::Waiting(kind)) => waits(waiting(*kind), "Finish it or give it up first"),
     };
     let shown = Shown { kind: kind(known.button.as_ref()), ..shown };
     let Some(running) = &known.running else { return shown };
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(words(RemoteButton::PublishRepository).1, "Only on this computer");
         assert!(!words(RemoteButton::NoBranch).4);
         let waits = words(RemoteButton::Waiting(OperationKind::Merge));
-        assert_eq!((waits.0.as_str(), waits.1.as_str(), waits.4), ("Merging…", "Solve the conflicts first", false));
+        assert_eq!((waits.0.as_str(), waits.1.as_str(), waits.4), ("Merging…", "Finish it or give it up first", false));
     }
 
     #[test]
