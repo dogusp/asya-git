@@ -164,6 +164,9 @@ files and diff. Several chosen: their joint diff with "3 commits chosen". Compar
 - Leaving out hooks and the empty commit count for one commit; sign-off stays on until the repository or worktree changes.
 - While amending, what is typed isn't kept over a restart; the draft of the next commit comes back afterwards.
 
+- Alt+Up and Alt+Down move a commit one place. Dropping between rows reorders, dropping onto a row squashes; squashing from the menu joins into the oldest commit. Reset offers
+  "Keep the changes" first.
+
 ## 4. Foldouts
 
 - **Repositories** (5): filter, "Add" (clone, create, add), recent, then by service and owner. A missing one is marked and offers find, clone again, remove.
@@ -226,6 +229,8 @@ Accounts (15), Integrations (editor, terminal, own commands), Git (name, email, 
 form; worktrees in the toolbar), Notifications, Prompts (what is asked before discarding, stash, force push, undo…; what to do with changes when switching), Advanced (background fetch,
 state in the list, new version, log), Accessibility (underlined links, marks in the diff, motion). A change counts at once, except name and email, which have "Save".
 Repository settings: remote, ignored files, name and email here, account, fork.
+
+The view options of the diff are on the Appearance page, the warning about long summaries on Prompts (2027-01-01).
 
 ## 7. First start
 

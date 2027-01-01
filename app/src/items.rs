@@ -1,16 +1,19 @@
 //! The short lists of the open repository: branches, pull requests and worktrees in the foldouts, and the files that have a conflict. Each row
 //! carries what it stands for, and [`act`] does what its menu or a click says.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use asya_for_git_core::{BranchList, BranchRow, Carry, Command, Delete, HistoryOf, Leaving, Repo, Side, Switch};
+use asya_for_git_core::{BranchList, BranchRow, Carry, Command, Delete, HistoryOf, Leaving, PullBranch, Repo, Side, Switch};
 use asya_for_git_model::{
-    BranchName, Change, CheckState, ConflictSide, Failure, FailureKind, ObjectId, PullRequest, PullRequestState, RemoteName, Revision,
-    Worktree, WorktreeState,
+    BranchName, Change, Check, CheckState, ConflictSide, Failure, FailureKind, ObjectId, PullRequest, PullRequestState, RemoteName, Revision,
+    Upstream, Worktree, WorktreeState,
 };
 
 use crate::{
-    desk, doing, notices, open,
+    branching, desk, doing, notices, open,
     questions::{self, Question},
     rows, signing,
 };
@@ -29,6 +32,7 @@ pub(crate) enum Of {
     Pulls,
     Worktrees,
     Conflicts,
+    Checks,
 }
 
 impl Of {
@@ -38,6 +42,7 @@ impl Of {
             "pulls" => Self::Pulls,
             "worktrees" => Self::Worktrees,
             "conflicts" => Self::Conflicts,
+            "checks" => Self::Checks,
             _ => Self::Branches,
         }
     }
@@ -49,6 +54,7 @@ impl Of {
             Self::Pulls => ["pull request", "pull requests"],
             Self::Worktrees => ["worktree", "worktrees"],
             Self::Conflicts => ["file", "files"],
+            Self::Checks => ["check", "checks"],
         }
     }
 
@@ -70,6 +76,7 @@ pub(crate) enum Thing {
     Pull(Box<PullRequest>),
     Worktree(Worktree),
     Conflict(Box<Change>),
+    Check(Box<Check>),
 }
 
 /// What no two rows have in common.
@@ -92,7 +99,7 @@ pub(crate) struct Item {
     pub(crate) is_current: bool,
     pub(crate) ahead: u32,
     pub(crate) behind: u32,
-    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "missing", "locked", "main", "here", "lines".
+    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "missing", "locked", "main", "here", "lines", "staged", "page", "again", "failed".
     pub(crate) traits: Vec<&'static str>,
     pub(crate) thing: Thing,
 }
@@ -106,6 +113,7 @@ impl rows::Row for Item {
             Thing::Pull(request) => Key::Number(request.number),
             Thing::Worktree(worktree) => Key::Folder(worktree.folder.clone()),
             Thing::Conflict(change) => Key::Bytes(change.path.as_bytes().to_vec()),
+            Thing::Check(check) => Key::Bytes(check.key.clone().into_bytes()),
         }
     }
 }
@@ -118,6 +126,7 @@ impl Item {
             Thing::Pull(request) => request.number.to_string(),
             Thing::Worktree(worktree) => worktree.folder.display().to_string(),
             Thing::Conflict(change) => change.path.to_string(),
+            Thing::Check(check) => check.key.clone(),
         }
     }
 
@@ -190,6 +199,54 @@ fn of_branch(group: &'static str, row: BranchRow) -> Item {
         traits,
         thing: Thing::Branch(row),
     }
+}
+
+/// "40 seconds", "3 minutes".
+fn lasting(seconds: u64) -> String {
+    let (number, one) = match seconds {
+        0..60 => (seconds, "second"),
+        60..3600 => (seconds / 60, "minute"),
+        _ => (seconds / 3600, "hour"),
+    };
+    format!("{number} {one}{}", if number == 1 { "" } else { "s" })
+}
+
+fn of_check(check: Check) -> Item {
+    let (glyph, state) = match check.state {
+        CheckState::Passed => ("check", "passed"),
+        CheckState::Skipped => ("minus", "left out"),
+        CheckState::Running => ("sync", "runs or waits"),
+        CheckState::ActionNeeded => ("bell", "waits for somebody"),
+        CheckState::Cancelled => ("close", "was stopped"),
+        CheckState::Failed => ("warning", "failed"),
+    };
+    let summary = Some(check.summary.trim().to_owned()).filter(|summary| !summary.is_empty());
+    let parts = [Some(state.to_owned()), check.seconds.map(|seconds| format!("took {}", lasting(seconds))), summary];
+    let traits = [(check.page.is_some(), "page"), (check.can_run_again, "again"), (check.state == CheckState::Failed, "failed")];
+    Item {
+        group: "",
+        name: check.group.iter().chain([&check.name]).cloned().collect::<Vec<_>>().join(" · "),
+        note: parts.into_iter().flatten().collect::<Vec<_>>().join(" · "),
+        glyph,
+        is_current: false,
+        ahead: 0,
+        behind: 0,
+        traits: traits.into_iter().filter(|(has, _)| *has).map(|(_, word)| word).collect(),
+        thing: Thing::Check(Box::new(check)),
+    }
+}
+
+/// The worst first. One that is told twice stands there once.
+fn of_checks(mut all: Vec<Check>) -> Vec<Item> {
+    all.sort_by_key(|check| std::cmp::Reverse(check.state));
+    let mut seen = std::collections::HashSet::new();
+    all.into_iter().filter(|check| seen.insert(check.key.clone())).map(of_check).collect()
+}
+
+/// When to ask again by itself: while a check runs.
+pub(crate) fn asks_again_after(rows: &[Item]) -> Option<Duration> {
+    let runs = |row: &Item| matches!(&row.thing, Thing::Check(check) if check.state == CheckState::Running);
+    rows.iter().any(runs).then_some(Duration::from_secs(15))
 }
 
 const fn checks(state: CheckState) -> &'static str {
@@ -271,7 +328,7 @@ fn of_conflict(change: &Change) -> Option<Item> {
         None => format!("Here {}, there {}: choose one", did(&conflict.ours), did(&conflict.theirs)),
     };
     Some(Item {
-        group: "",
+        group: "To solve",
         name: change.path.to_string(),
         note,
         glyph: if conflict.marks == Some(0) { "check" } else { "state-conflicted" },
@@ -283,8 +340,47 @@ fn of_conflict(change: &Change) -> Option<Item> {
     })
 }
 
+/// A file that is staged already: solved by hand, or joined by Git alone. Git keeps nothing staged of one that still has a conflict.
+fn of_staged(change: &Change) -> Option<Item> {
+    (change.conflict.is_none() && change.staged).then(|| Item {
+        group: "Staged already",
+        name: change.path.to_string(),
+        note: "It goes into the commit".to_owned(),
+        glyph: "check",
+        is_current: false,
+        ahead: 0,
+        behind: 0,
+        traits: vec!["staged"],
+        thing: Thing::Conflict(Box::new(change.clone())),
+    })
+}
+
+fn conflicts_of(changes: &[Change]) -> Vec<Item> {
+    changes.iter().filter_map(of_conflict).chain(changes.iter().filter_map(of_staged)).collect()
+}
+
 fn conflicts(repo: &Repo) -> Vec<Item> {
-    repo.status().map(|status| status.changes.iter().filter_map(of_conflict).collect()).unwrap_or_default()
+    repo.status().map(|status| conflicts_of(&status.changes)).unwrap_or_default()
+}
+
+/// The commit whose checks are meant: this one, or of a branch the one that the service has.
+async fn checked(repo: &Repo, subject: &str) -> Result<ObjectId, Failure> {
+    let missing = || Failure::new(FailureKind::NotFound);
+    let row = match branching::revision(subject) {
+        Some(Revision::Object(commit)) => return Ok(commit),
+        Some(Revision::Ref(_)) => branching::row(repo, subject),
+        _ => repo.branch().and_then(|branch| branching::row(repo, &branch.to_ref().to_string())),
+    };
+    match row {
+        Some(BranchRow { upstream: Some(upstream), .. }) if upstream.exists => tip_of(repo, &upstream).await?.ok_or_else(missing),
+        Some(row) => Ok(row.tip),
+        None => repo.status().and_then(|status| status.head.commit().cloned()).ok_or_else(missing),
+    }
+}
+
+async fn tip_of(repo: &Repo, upstream: &Upstream) -> Result<Option<ObjectId>, Failure> {
+    let of = HistoryOf::Of(Revision::Ref(upstream.branch.to_ref_at(&upstream.remote)));
+    Ok(repo.history(&of).await?.id(0).cloned())
 }
 
 /// What is known without asking anybody, so that a foldout is not empty for a moment.
@@ -292,15 +388,21 @@ pub(crate) fn known(of: Of, repo: &Repo) -> Option<Vec<Item>> {
     match of {
         Of::Branches => repo.known_branches().map(|branches| of_branches(branches.matching(""))),
         Of::Conflicts => Some(conflicts(repo)),
-        Of::Pulls | Of::Worktrees => None,
+        Of::Pulls | Of::Worktrees | Of::Checks => None,
     }
 }
 
-/// Reads a list, and whether there are more rows than those.
-pub(crate) async fn read(of: Of, repo: Repo) -> Result<(Vec<Item>, bool), Failure> {
+/// Reads a list, and whether there are more rows than those. `subject` is for checks: the id of a commit or the full name of a branch, and nothing
+/// for what is checked out.
+pub(crate) async fn read(of: Of, repo: Repo, subject: String) -> Result<(Vec<Item>, bool), Failure> {
     match of {
         Of::Branches => Ok((of_branches(repo.all_branches().await?.matching("")), false)),
         Of::Conflicts => Ok((conflicts(&repo), false)),
+        Of::Checks => {
+            let commit = checked(&repo, &subject).await?;
+            let checks = repo.checks(&commit).await?;
+            Ok((of_checks(checks.all), checks.is_partial))
+        }
         Of::Worktrees => {
             let open = repo.folder();
             Ok((repo.worktrees().await?.into_iter().map(|worktree| of_worktree(worktree, &open)).collect(), false))
@@ -335,7 +437,58 @@ pub(crate) fn act(item: &Item, verb: &str) {
         Thing::Pull(request) => act_on_pull(repo, (**request).clone(), verb),
         Thing::Worktree(worktree) => act_on_worktree(repo, worktree, verb),
         Thing::Conflict(change) => act_on_conflict(repo, change, verb),
+        Thing::Check(check) => match verb {
+            "again" => run_again(repo, vec![(**check).clone()]),
+            _ => show_page(check.page.clone()),
+        },
     }
+}
+
+/// Runs all checks again that failed and can.
+pub(crate) fn run_failed_again(rows: &[Item]) {
+    if let Some(repo) = open::repo() {
+        run_again(repo, failed(rows));
+    }
+}
+
+/// Whether that would do anything.
+pub(crate) fn can_run_failed(rows: &[Item]) -> bool {
+    !failed(rows).is_empty()
+}
+
+fn failed(rows: &[Item]) -> Vec<Check> {
+    let check = |row: &Item| match &row.thing {
+        Thing::Check(check) if check.can_run_again && check.state == CheckState::Failed => Some((**check).clone()),
+        _ => None,
+    };
+    rows.iter().filter_map(check).collect()
+}
+
+fn run_again(repo: Repo, checks: Vec<Check>) {
+    notices::action_begins();
+    desk::spawn(async move {
+        // Some services run a whole group for one of its checks, and refuse the next one then. So one that fails stops no other.
+        let (number, mut failures) = (checks.len(), Vec::new());
+        for check in checks {
+            failures.extend(repo.run_again(&check).await.err());
+        }
+        if let Some(first) = failures.first() {
+            let words = match (number, failures.len()) {
+                (1, _) => "The check does not run again.".to_owned(),
+                (_, failed) => format!("{failed} of {number} checks do not run again."),
+            };
+            notices::failed(&words, first, &[]);
+        }
+    });
+}
+
+fn show_page(page: Option<String>) {
+    let (Some(core), Some(page)) = (open::core(), page) else { return };
+    desk::spawn(async move {
+        if let Err(failure) = core.open_page(&page, None).await {
+            notices::failed("The page could not be opened.", &failure, &[]);
+        }
+    });
 }
 
 /// The remote and the name there of a branch that is only at a remote.
@@ -357,6 +510,7 @@ fn act_on_branch(repo: Repo, row: &BranchRow, verb: &str) {
             }
         },
         "delete" => delete(repo, row.clone()),
+        "checks" => open::want("checks", row.reference.to_string()),
         _ => {}
     }
 }
@@ -383,16 +537,23 @@ pub(crate) fn delete(repo: Repo, row: BranchRow) {
         }
     };
     desk::spawn(async move {
-        let at_remote = match row.upstream.filter(|upstream| upstream.exists) {
-            Some(upstream) => {
-                let of = HistoryOf::Of(Revision::Ref(upstream.branch.to_ref_at(&upstream.remote)));
-                let tip = repo.history(&of).await.ok().and_then(|history| history.id(0).cloned());
-                tip.map(|tip| (upstream.remote, upstream.branch, tip))
-            }
+        let at_remote = match row.upstream.filter(|upstream| is_its_own(&name, upstream)) {
+            Some(upstream) => tip_of(&repo, &upstream).await.ok().flatten().map(|tip| (upstream.remote, upstream.branch, tip)),
             None => None,
         };
         questions::ask(delete_question(&repo, &name, leave.as_ref(), at_remote));
     });
+}
+
+/// Whether the branch at the remote is the same one. A branch that was made from `origin/main` and follows it must never take that with it.
+fn is_its_own(name: &BranchName, upstream: &Upstream) -> bool {
+    upstream.exists && upstream.branch == *name
+}
+
+/// Deletes it, after going to `leave` if it is checked out.
+fn delete_commands(name: &BranchName, leave: Option<&BranchName>, at_remote: Option<(RemoteName, BranchName, ObjectId)>) -> Vec<Command> {
+    let leave = leave.map(|default| Command::Switch { to: Switch::Branch(default.clone()), carry: Some(Carry::Bring) });
+    leave.into_iter().chain([Command::DeleteBranch(Delete { name: name.clone(), not_merged: false, at_remote })]).collect()
 }
 
 fn delete_question(
@@ -404,10 +565,7 @@ fn delete_question(
     let back = "Right afterwards that can be taken back.";
     let text = leave.map_or_else(|| back.to_owned(), |default| format!("You go to {default} first, and open changes come along. {back}"));
     let runs = |at_remote| {
-        let delete = Command::DeleteBranch(Delete { name: name.clone(), not_merged: false, at_remote });
-        let leave = leave.map(|default| Command::Switch { to: Switch::Branch(default.clone()), carry: Some(Carry::Bring) });
-        let commands: Vec<_> = leave.into_iter().chain([delete]).collect();
-        let repo = repo.clone();
+        let (commands, repo) = (delete_commands(name, leave, at_remote), repo.clone());
         move || doing::run_all(repo.clone(), commands.clone(), |_| {})
     };
     let question = Question::new(format!("Delete {name}?"), text).deleting("Delete", runs(None));
@@ -420,14 +578,8 @@ fn delete_question(
 
 fn act_on_pull(repo: Repo, request: PullRequest, verb: &str) {
     match verb {
-        "browser" => {
-            let Some(core) = open::core() else { return };
-            desk::spawn(async move {
-                if let Err(failure) = core.open_page(&request.page, None).await {
-                    notices::failed("The page could not be opened.", &failure, &[]);
-                }
-            });
-        }
+        "browser" => show_page(Some(request.page)),
+        "checks" => open::want("checks", request.head.as_str()),
         "open" => {
             notices::action_begins();
             desk::spawn(check_out(repo, request));
@@ -436,23 +588,26 @@ fn act_on_pull(repo: Repo, request: PullRequest, verb: &str) {
     }
 }
 
+/// The answers when there are open changes, the wanted one first.
+fn check_out_ways(branch: &PullBranch) -> [(&'static str, Command); 2] {
+    let with = |carry| Command::CheckOutPullRequest(branch.clone(), carry);
+    [("Put them aside", with(Carry::Stash { replace: false })), ("Bring them along", with(Carry::Bring))]
+}
+
 async fn check_out(repo: Repo, request: PullRequest) {
     let branch = match repo.branch_of(&request).await {
         Ok(branch) => branch,
         Err(failure) => return notices::failed("The branch of the pull request can't be reached.", &failure, &[]),
     };
-    let way = |carry: Carry| {
-        let (repo, branch) = (repo.clone(), branch.clone());
-        move || doing::run_in(repo.clone(), Command::CheckOutPullRequest(branch.clone(), carry))
-    };
     if repo.status().is_some_and(|status| status.is_clean()) {
-        way(Carry::Bring)();
+        doing::run_in(repo, Command::CheckOutPullRequest(branch, Carry::Bring));
         return;
     }
     let text = "You have changes that are not committed. They can come along, or be put aside on this branch until you are back.";
-    let question = Question::new("Take your changes with you?", text)
-        .way("Put them aside", way(Carry::Stash { replace: false }))
-        .way("Bring them along", way(Carry::Bring));
+    let question = check_out_ways(&branch).into_iter().fold(Question::new("Take your changes with you?", text), |question, (words, command)| {
+        let repo = repo.clone();
+        question.way(words, move || doing::run_in(repo.clone(), command.clone()))
+    });
     questions::ask(question.of(repo.id()));
 }
 
@@ -462,7 +617,6 @@ fn act_on_worktree(repo: Repo, worktree: &Worktree, verb: &str) {
     let is_missing = worktree.state == WorktreeState::Missing;
     match verb {
         "open" if !is_here && !is_missing => open::open_worktree(repo.id(), folder),
-        "lock" => doing::run_in(repo, Command::LockWorktree(folder, Some(String::new()))),
         "unlock" => doing::run_in(repo, Command::LockWorktree(folder, None)),
         "delete" if !worktree.main && !is_here => remove(repo, folder, is_missing),
         "terminal" | "files" | "editor" => {
@@ -520,6 +674,8 @@ fn remove(repo: Repo, folder: PathBuf, is_missing: bool) {
 fn act_on_conflict(repo: Repo, change: &Change, verb: &str) {
     let path = change.path.clone();
     match verb {
+        // One that is staged already has nothing to solve.
+        "ours" | "theirs" | "solved" if change.conflict.is_none() => {}
         "ours" => doing::run_in(repo, Command::SolveWith(path, Side::Ours)),
         "theirs" => doing::run_in(repo, Command::SolveWith(path, Side::Theirs)),
         "solved" => doing::run_in(repo, Command::MarkSolved { files: vec![path], anyway: false }),
@@ -550,7 +706,7 @@ pub(crate) fn sign_in() {
 
 #[cfg(test)]
 mod tests {
-    use asya_for_git_model::{ChangeKind, Conflict, Head, RefName, RepoPath, Tracking, Upstream};
+    use asya_for_git_model::{ChangeKind, Conflict, Head, RefName, RepoPath, Tracking};
 
     use super::*;
 
@@ -633,6 +789,81 @@ mod tests {
         assert_eq!((item.note.as_str(), item.traits.len()), ("Here changed, there deleted: choose one", 0));
         assert_eq!(of_conflict(&change(Some(1))).unwrap().note, "1 place to solve");
         assert_eq!(of_conflict(&Change { conflict: None, ..change(None) }), None);
+    }
+
+    fn check(key: &str, state: CheckState, can_run_again: bool) -> Check {
+        Check {
+            key: key.into(),
+            name: key.into(),
+            group: Some("Build".into()),
+            state,
+            summary: String::new(),
+            seconds: Some(125),
+            page: None,
+            steps: Vec::new(),
+            can_run_again,
+        }
+    }
+
+    #[test]
+    fn the_worst_check_comes_first_and_says_how_it_stands() {
+        let all = vec![check("lint", CheckState::Passed, true), check("test", CheckState::Failed, true), check("lint", CheckState::Passed, true)];
+        let rows = of_checks(all);
+        assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["Build · test", "Build · lint"]);
+        assert_eq!((rows[0].note.as_str(), rows[0].traits.as_slice()), ("failed · took 2 minutes", ["again", "failed"].as_slice()));
+        assert_eq!(asks_again_after(&rows), None);
+        assert!(asks_again_after(&of_checks(vec![check("test", CheckState::Running, false)])).is_some());
+    }
+
+    #[test]
+    fn only_failed_checks_that_can_are_run_again() {
+        let all = [(CheckState::Failed, true), (CheckState::Failed, false), (CheckState::Passed, true)];
+        let all = all.into_iter().zip(["a", "b", "c"]).map(|((state, can), key)| check(key, state, can)).collect();
+        assert_eq!(failed(&of_checks(all)).iter().map(|check| check.key.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn a_branch_never_takes_the_one_it_was_made_from() {
+        let name = |name: &str| BranchName::new(name).unwrap();
+        let upstream = |branch: &str, exists| Upstream { remote: RemoteName::origin(), branch: name(branch), exists, ahead: 0, behind: 0 };
+        assert!(is_its_own(&name("bow"), &upstream("bow", true)));
+        assert!(!is_its_own(&name("bow"), &upstream("main", true)) && !is_its_own(&name("bow"), &upstream("bow", false)));
+    }
+
+    #[test]
+    fn deleting_leaves_the_branch_first_and_takes_the_one_at_the_remote_only_if_asked() {
+        let (bow, main) = (BranchName::new("bow").unwrap(), BranchName::new("main").unwrap());
+        let tip = ObjectId::parse(&"a".repeat(40)).unwrap();
+        let delete = |at_remote| Command::DeleteBranch(Delete { name: bow.clone(), not_merged: false, at_remote });
+        assert_eq!(delete_commands(&bow, None, None), [delete(None)]);
+        let there = Some((RemoteName::origin(), bow.clone(), tip));
+        let leave = Command::Switch { to: Switch::Branch(main.clone()), carry: Some(Carry::Bring) };
+        assert_eq!(delete_commands(&bow, Some(&main), there.clone()), [leave, delete(there)]);
+    }
+
+    #[test]
+    fn a_pull_request_takes_open_changes_along_or_puts_them_aside() {
+        let bow = BranchName::new("bow").unwrap();
+        let branch = PullBranch { remote: RemoteName::origin(), address: None, source: bow.to_ref(), name: bow };
+        let [(aside, first), (along, second)] = check_out_ways(&branch);
+        assert_eq!((aside, first), ("Put them aside", Command::CheckOutPullRequest(branch.clone(), Carry::Stash { replace: false })));
+        assert_eq!((along, second), ("Bring them along", Command::CheckOutPullRequest(branch, Carry::Bring)));
+    }
+
+    #[test]
+    fn staged_files_stand_under_those_to_solve() {
+        let change = |path: &str, conflict, staged| Change {
+            path: RepoPath::new(path).unwrap(),
+            from: None,
+            kind: ChangeKind::Modified,
+            tracking: Tracking::Tracked,
+            conflict,
+            submodule: None,
+            staged,
+        };
+        let conflict = Conflict { ours: ConflictSide::Modified, theirs: ConflictSide::Modified, marks: Some(1) };
+        let rows = conflicts_of(&[change("a", None, true), change("b", None, false), change("c", Some(conflict), false)]);
+        assert_eq!(rows.iter().map(|row| (row.name.as_str(), row.group)).collect::<Vec<_>>(), [("c", "To solve"), ("a", "Staged already")]);
     }
 
     #[test]

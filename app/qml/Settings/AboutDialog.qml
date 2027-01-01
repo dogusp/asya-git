@@ -19,6 +19,21 @@ Dialog {
         weight: Theme.weightMedium
         text: "Version " + about.version
     }
+    Flow {
+        width: parent.width
+        spacing: Theme.space12
+
+        Button { objectName: "aboutLook"; text: "Look for a newer version"; enabled: !about.looking; reason: "Looking…"; onClicked: about.lookNow() }
+        Button { objectName: "aboutNewer"; text: "Open its page"; visible: about.newer; onClicked: about.openNewer() }
+    }
+    Label {
+        objectName: "aboutNews"
+        width: parent.width
+        visible: text.length > 0
+        wrapMode: Text.Wrap
+        text: about.news
+        onTextChanged: if (text.length > 0) Accessible.announce(text)
+    }
     Label {
         width: parent.width
         wrapMode: Text.Wrap

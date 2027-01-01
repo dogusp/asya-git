@@ -2,7 +2,7 @@
 
 use core::pin::Pin;
 
-use asya_for_git_core::{ConfigKey, Git};
+use asya_for_git_core::OwnSettings;
 use asya_for_git_model::{Account, Failure, FailureKind};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -65,16 +65,6 @@ pub struct IdentityRust {
     email_problem: QString,
 }
 
-fn key(name: &str) -> Result<ConfigKey, Failure> {
-    ConfigKey::new(name).map_err(|error| Failure::with_details(FailureKind::Unknown, error.to_string()))
-}
-
-async fn read(git: &Git) -> Result<(String, String), Failure> {
-    let name = git.global_setting(&key("user.name")?).await?;
-    let email = git.global_setting(&key("user.email")?).await?;
-    Ok((name.unwrap_or_default(), email.unwrap_or_default()))
-}
-
 /// What Git does not know comes from the account.
 fn filled((name, email): (String, String), account: Option<&Account>) -> (String, String) {
     let or = |text: String, other: Option<&String>| if text.trim().is_empty() { other.cloned().unwrap_or_default() } else { text };
@@ -112,8 +102,9 @@ impl qobject::Identity {
         });
         let thread = self.qt_thread();
         let question = async move {
-            let git = core.look_for_git_again().await?;
-            read(&git).await
+            core.look_for_git_again().await?;
+            let OwnSettings { name, email, .. } = core.own_settings().await?;
+            Ok((name.unwrap_or_default(), email.unwrap_or_default()))
         };
         self.rust_mut().asking.ask(thread, question, |object, answer: Result<(String, String), Failure>| {
             object.change(|object| {
@@ -153,9 +144,9 @@ impl qobject::Identity {
             return;
         }
         let save = move |_| async move {
-            let git = core.git().await?;
-            git.set_global_setting(&key("user.name")?, Some(&name)).await?;
-            git.set_global_setting(&key("user.email")?, Some(&email)).await
+            // What is not asked for here stays as it is.
+            let before = core.own_settings().await?;
+            core.set_own_settings(OwnSettings { name: Some(name), email: Some(email), ..before }).await
         };
         asking::work("Saving your name and email", self.qt_thread(), save, |mut object, answer: Result<(), Failure>| {
             let is_saved = answer.is_ok();

@@ -89,6 +89,7 @@ qml_tests! {
     popups "tst_Popups.qml"
     remote "tst_Remote.qml"
     repositories "tst_Repositories.qml"
+    settings "tst_Settings.qml"
     start "tst_Start.qml"
     theme "tst_Theme.qml"
     window_body "tst_Window.qml"

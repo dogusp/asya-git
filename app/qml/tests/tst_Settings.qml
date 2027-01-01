@@ -143,6 +143,9 @@ TestCase {
         const dialog = open(aboutMaker)
         compare(part(dialog, "aboutVersion").text, "Version 1.0.0")
         compare(part(dialog, "aboutText").text, "Text of One")
+        verify(!part(dialog, "aboutNewer").visible)
+        part(dialog, "aboutLook").click()
+        verify(part(dialog, "aboutNewer").visible && part(dialog, "aboutNews").visible)
         part(dialog, "aboutLicence").asked(1)
         compare(part(dialog, "aboutText").text, "Text of Two")
     }

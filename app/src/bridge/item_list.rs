@@ -54,15 +54,21 @@ pub mod qobject {
         #[qproperty(bool, partial, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, problem, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, needs_sign_in, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, has_failed, READ, NOTIFY = shown_changed)]
         type ItemList = super::ItemListRust;
 
         /// Something of it is another than before.
         #[qsignal]
         fn shown_changed(self: Pin<&mut ItemList>);
 
-        /// Shows "branches", "pulls", "worktrees" or "conflicts"; the same again reads them again.
+        /// Shows "branches", "pulls", "worktrees", "conflicts" or "checks"; the same again reads them again. `subject` is for checks: the id of a
+        /// commit or the full name of a branch, and nothing for what is checked out.
         #[qinvokable]
-        fn load(self: Pin<&mut ItemList>, what: &QString);
+        fn load(self: Pin<&mut ItemList>, what: &QString, subject: &QString);
+
+        /// Runs all checks again that failed and can.
+        #[qinvokable]
+        fn run_failed_again(self: &ItemList);
 
         /// Those with this text in them.
         #[qinvokable]
@@ -171,6 +177,9 @@ pub struct ItemListRust {
     partial: bool,
     problem: QString,
     needs_sign_in: bool,
+    /// Some checks failed and can run again.
+    has_failed: bool,
+    subject: String,
 }
 
 list_model!(qobject::ItemList, Item, ROLES, cell);
@@ -193,14 +202,20 @@ fn cell(row: &Item, role: &str) -> QVariant {
 }
 
 impl qobject::ItemList {
-    fn load(mut self: Pin<&mut Self>, what: &QString) {
-        let of = Of::named(&what.to_string());
-        if self.of != Some(of) {
+    fn load(mut self: Pin<&mut Self>, what: &QString, subject: &QString) {
+        let (of, subject) = (Of::named(&what.to_string()), subject.to_string());
+        if self.of != Some(of) || self.subject != subject {
             let mut object = self.as_mut().rust_mut();
             object.of = Some(of);
+            object.subject = subject;
             object.all.clear();
+            object.partial = false;
         }
         self.read();
+    }
+
+    fn run_failed_again(&self) {
+        items::run_failed_again(&self.all);
     }
 
     fn read(mut self: Pin<&mut Self>) {
@@ -218,8 +233,8 @@ impl qobject::ItemList {
         }
         self.as_mut().show();
         let Some(repo) = repo else { return self.rust_mut().asking.forget() };
-        let thread = self.qt_thread();
-        self.rust_mut().asking.ask(thread, items::read(of, repo), |mut object, answer| {
+        let (thread, subject) = (self.qt_thread(), self.subject.clone());
+        self.rust_mut().asking.ask(thread, items::read(of, repo, subject), |mut object, answer| {
             let mut this = object.as_mut().rust_mut();
             this.loading = false;
             match answer {
@@ -229,7 +244,12 @@ impl qobject::ItemList {
                     this.problem = QString::from(&told(&failure));
                 }
             }
-            object.show();
+            let again = items::asks_again_after(&this.all);
+            object.as_mut().show();
+            if let Some(pause) = again {
+                let thread = object.qt_thread();
+                object.rust_mut().asking.ask(thread, tokio::time::sleep(pause), |object, ()| object.read());
+            }
         });
     }
 
@@ -237,6 +257,7 @@ impl qobject::ItemList {
         let rows = items::filtered(&self.all, &self.wanted);
         self.as_mut().show_rows(&rows);
         let mut object = self.as_mut().rust_mut();
+        object.has_failed = items::can_run_failed(&object.all);
         object.filtered = !object.wanted.trim().is_empty();
         object.found = QString::from(&object.of.unwrap_or_default().count(rows.len()));
         let current = if object.filtered { None } else { rows.iter().position(|row| row.is_current) };
@@ -266,7 +287,11 @@ impl qobject::ItemList {
 
     /// Another repository: nothing of the one before may be seen or acted on.
     fn begin_again(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().all.clear();
+        {
+            let mut object = self.as_mut().rust_mut();
+            object.all.clear();
+            object.partial = false;
+        }
         self.read();
     }
 }
@@ -285,6 +310,7 @@ impl cxx_qt::Initialize for qobject::ItemList {
                 Some(Of::Branches | Of::Worktrees) => part == Part::Refs,
                 Some(Of::Conflicts) => part == Part::Status,
                 Some(Of::Pulls) => part == Part::Service,
+                Some(Of::Checks) => matches!(part, Part::Service | Part::Refs),
                 None => false,
             };
             if is_about && open::is_open(id) {

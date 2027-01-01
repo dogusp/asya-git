@@ -53,7 +53,7 @@ pub mod qobject {
         #[qsignal]
         fn finished(self: Pin<&mut GitForm>);
 
-        /// Begins with a "branch", "rename", "worktree", "move", "tag" or "fork". `start` is the full name of a branch, the id of a commit or the
+        /// Begins with a "branch", "rename", "worktree", "move", "lock", "tag" or "fork". `start` is the full name of a branch, the id of a commit or the
         /// folder of a worktree; empty for what is checked out.
         #[qinvokable]
         fn begin(self: Pin<&mut GitForm>, kind: &QString, start: &QString);
@@ -62,7 +62,8 @@ pub mod qobject {
         #[qinvokable]
         fn check(self: Pin<&mut GitForm>, name: &QString);
 
-        /// Does it. `goes` is for a branch: it is checked out then. `text` is the message of a tag.
+        /// Does it. `goes` is for a branch: it is checked out then. `text` is the message of a tag, the reason of a lock or the
+        /// owner of a fork.
         #[qinvokable]
         fn submit(self: Pin<&mut GitForm>, text: &QString, folder: &QString, goes: bool);
     }
@@ -77,6 +78,7 @@ enum Kind {
     Rename,
     Worktree,
     Move,
+    Lock,
     Tag,
     Fork,
 }
@@ -87,6 +89,7 @@ impl Kind {
             "rename" => Self::Rename,
             "worktree" => Self::Worktree,
             "move" => Self::Move,
+            "lock" => Self::Lock,
             "tag" => Self::Tag,
             "fork" => Self::Fork,
             _ => Self::Branch,
@@ -153,6 +156,12 @@ fn free_folder(typed: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// What is said after a fork, and what sends the branch there.
+fn forked(fork: &RemoteRepository, branch: Option<BranchName>) -> (String, Option<Command>) {
+    let words = format!("Forked to {}/{}. Pushing goes there from now on.", fork.owner, fork.name);
+    (words, branch.map(|branch| Command::Push { branch, without_hooks: false }))
+}
+
 fn begins_at(repo: &Repo, start: &str) -> String {
     match branching::revision(start) {
         Some(Revision::Ref(name)) => {
@@ -195,6 +204,10 @@ impl qobject::GitForm {
                     object.usual_folder = QString::from(&start);
                     object.ready = true;
                 }
+                Kind::Lock => {
+                    object.folder = PathBuf::from(&start);
+                    object.ready = true;
+                }
                 Kind::Tag => object.about = QString::from(&begins_at(&repo, &start).replacen("It begins at", "It stands at", 1)),
                 Kind::Fork => object.busy = true,
             }
@@ -222,7 +235,7 @@ impl qobject::GitForm {
     fn read_owners(self: Pin<&mut Self>, repo: Repo) {
         let thread = self.qt_thread();
         let question = async move {
-            let (Some(core), Some(account)) = (open::core(), repo.account()) else { return Err(Failure::new(FailureKind::NotFound)) };
+            let (Some(core), Some(account)) = (open::core(), repo.account()) else { return Err(Failure::new(FailureKind::SignIn(String::new()))) };
             core.owners(&account).await
         };
         self.rust_mut().asking.ask(thread, question, |object, answer: Result<Vec<Owner>, Failure>| {
@@ -260,7 +273,7 @@ impl qobject::GitForm {
                     object.usual_folder = QString::from(&folder.display().to_string());
                     branching::checkout(&repo, name).map(|(checkout, words)| (words, Wanted::Worktree(checkout)))
                 }),
-                Kind::Move | Kind::Fork => return,
+                Kind::Move | Kind::Lock | Kind::Fork => return,
             };
             match answer {
                 Ok((words, wanted)) => {
@@ -317,6 +330,10 @@ impl qobject::GitForm {
                 }
                 Err(problem) => return self.change(|object| object.problem = QString::from(&problem)),
             },
+            (Kind::Lock, _) => {
+                doing::run_in(repo, Command::LockWorktree(self.folder.clone(), Some(text.trim().to_owned())));
+                true
+            }
             (Kind::Fork, _) => return self.fork(repo, &text),
             _ => false,
         };
@@ -350,15 +367,10 @@ impl qobject::GitForm {
         let work = move |stop: CancellationToken| async move {
             let answer = repo.fork(Some(&owner), stop).await;
             if let Ok(fork) = &answer {
-                let words = format!("Forked to {}/{}. Pushing goes there from now on.", fork.owner, fork.name);
+                let (words, push) = forked(fork, repo.branch());
                 let banner = Banner::new(Notice::Done, words);
-                notices::show(match repo.branch() {
-                    Some(branch) => banner.with_action(
-                        "Push",
-                        std::sync::Arc::new(move || {
-                            doing::run_in(repo.clone(), Command::Push { branch: branch.clone(), without_hooks: false });
-                        }),
-                    ),
+                notices::show(match push {
+                    Some(push) => banner.with_action("Push", std::sync::Arc::new(move || doing::run_in(repo.clone(), push.clone()))),
                     None => banner,
                 });
             }

@@ -15,13 +15,13 @@ Column {
         onSaved: page.isSaved = true
     }
     GitChoice {
-        id: git
+        id: gitHere
 
         onShownChanged: {
-            if (!branch.input.activeFocus)
-                branch.text = git.branch
-            if (!program.input.activeFocus)
-                program.text = git.chosen ? git.program : ""
+            if (!firstBranch.input.activeFocus)
+                firstBranch.text = gitHere.branch
+            if (!gitProgram.input.activeFocus)
+                gitProgram.text = gitHere.chosen ? gitHere.program : ""
         }
         onTaken: identity.look()
         Component.onCompleted: look()
@@ -85,20 +85,24 @@ Column {
         text: identity.problem
     }
     TextField {
-        id: branch
+        id: firstBranch
 
         objectName: "settingsBranch"
         width: parent.width
         label: "First branch of a new repository"
         placeholder: "main"
-        problem: git.branchProblem
+        problem: gitHere.branchProblem
         enabled: !identity.noGit
-        input.onEditingFinished: git.setBranch(text)
+    }
+    Connections {
+        target: firstBranch.input
+
+        function onEditingFinished() { gitHere.setBranch(firstBranch.text) }
     }
     GitProgram {
-        id: program
+        id: gitProgram
 
         width: parent.width
-        git: git
+        git: gitHere
     }
 }

@@ -3,7 +3,7 @@
 use core::pin::Pin;
 use std::time::SystemTime;
 
-use asya_for_git_core::{Added, ConfigKey};
+use asya_for_git_core::Added;
 use asya_for_git_model::{Failure, FailureKind};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
@@ -154,10 +154,7 @@ impl qobject::RepositoryMaker {
         let words = format!("Creating {}", form.name);
         let folder = form.folder().display().to_string();
         let create = move |stop| async move {
-            let owner = match ConfigKey::new("user.name") {
-                Ok(key) => core.git().await?.global_setting(&key).await?,
-                Err(_) => None,
-            };
+            let owner = core.own_settings().await?.name;
             let request = form.request(owner.as_deref().unwrap_or("the authors"), adding::year(SystemTime::now()));
             core.create(request, stop).await
         };

@@ -80,10 +80,10 @@ fn tell(repo: &Repo, command: &Command, answer: Result<Outcome, Failure>) {
     match answer {
         Ok(Outcome::Done(done)) => tell_done(repo, command, done),
         Ok(Outcome::Ask(ask)) => decide(repo, command, ask),
-        Err(Failure { kind: FailureKind::NotMerged(_), .. }) if matches!(command, Command::DeleteBranch(delete) if !delete.not_merged) => {
-            questions::ask(unmerged(repo, command));
-        }
-        Err(failure) => notices::failed(not_done(command), &failure, &ways(repo, command, &failure)),
+        Err(failure) => match even_unmerged(command, &failure) {
+            Some(then) => questions::ask(unmerged(repo, then)),
+            None => notices::failed(not_done(command), &failure, &ways(repo, command, &failure)),
+        },
     }
 }
 
@@ -309,12 +309,18 @@ fn decide(repo: &Repo, command: &Command, ask: Ask) {
     questions::ask(question(repo, command, ask).of(repo.id()));
 }
 
+/// What deletes the branch all the same, if this failed for commits that are nowhere else. None if nobody has to be asked that.
+fn even_unmerged(command: &Command, failure: &Failure) -> Option<Command> {
+    match (command, &failure.kind) {
+        (Command::DeleteBranch(delete), FailureKind::NotMerged(_)) if !delete.not_merged => {
+            Some(Command::DeleteBranch(asya_for_git_core::Delete { not_merged: true, ..delete.clone() }))
+        }
+        _ => None,
+    }
+}
+
 /// Commits that are nowhere else go with the branch only after a word of its own.
-fn unmerged(repo: &Repo, command: &Command) -> Question {
-    let then = match command.clone() {
-        Command::DeleteBranch(delete) => Command::DeleteBranch(asya_for_git_core::Delete { not_merged: true, ..delete }),
-        other => other,
-    };
+fn unmerged(repo: &Repo, then: Command) -> Question {
     let text = "It has commits that are in no other branch and at no remote. Right afterwards that can be taken back, later it can't.";
     Question::new("Delete the branch with its commits?", text).deleting("Delete", runs(repo, vec![then])).of(repo.id())
 }
@@ -444,6 +450,16 @@ mod tests {
         let push = Command::Push { branch: BranchName::new("main").unwrap(), without_hooks: false };
         assert!(matches!(without_hooks(&push), Some(Command::Push { without_hooks: true, .. })));
         assert_eq!(without_hooks(&Command::Fetch(None)), None);
+    }
+
+    #[test]
+    fn unmerged_commits_are_asked_about_once() {
+        let name = BranchName::new("bow").unwrap();
+        let delete = |not_merged| Command::DeleteBranch(asya_for_git_core::Delete { name: name.clone(), not_merged, at_remote: None });
+        let failure = Failure::new(FailureKind::NotMerged(name.clone()));
+        assert_eq!(even_unmerged(&delete(false), &failure), Some(delete(true)));
+        assert_eq!(even_unmerged(&delete(true), &failure), None, "it was asked already");
+        assert_eq!(even_unmerged(&delete(false), &Failure::new(FailureKind::ChangedMeanwhile)), None);
     }
 
     #[test]
