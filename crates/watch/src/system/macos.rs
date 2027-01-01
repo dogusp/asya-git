@@ -1,4 +1,4 @@
-//! macOS: FSEvents, which tells of whole trees.
+//! macOS: `FSEvents`, which tells of whole trees.
 
 use std::{borrow::Cow, ffi::OsStr, io, os::unix::ffi::OsStrExt as _, path::Path};
 

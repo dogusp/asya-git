@@ -92,7 +92,7 @@ cp "${runtimes[${#runtimes[@]} - 1]}"/*.dll "$bundle/"
 # A part that is missing gives no error before it is needed.
 missing=0
 for part in Qt6{Core,Gui,Qml,Quick,Svg}.dll vcruntime140.dll vcruntime140_1.dll msvcp140.dll plugins/platforms/qwindows.dll \
-  plugins/imageformats/{qgif,qico,qjpeg,qsvg}.dll qml/QtQuick/{,Effects/,Templates/,Window/}qmldir qml/QtQml/Models/qmldir \
+  plugins/imageformats/{qgif,qico,qjpeg,qsvg}.dll qml/QtQuick/{,Controls/impl/,Effects/,Templates/,Window/}qmldir qml/QtQml/Models/qmldir \
   git/cmd/git.exe git/ucrt64/bin/git-lfs.exe licences/{asya-for-git,rust-libraries,SOURCES,qt/LGPL-3.0-only,git/GPL-3.0,git/parts-of-MinGit}.txt licences/rust-standard-library.html git/LICENSE.txt; do
   [[ -s $bundle/$part ]] || { echo "error: $part is not in the bundle" >&2; missing=1; }
 done

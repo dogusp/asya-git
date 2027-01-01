@@ -110,9 +110,12 @@ struct Program {
     session: Vec<(&'static str, OsString)>,
 }
 
+/// The hooks of a folder, each with the hash of what it is, if it leads to something.
+pub(crate) type Hooks = Vec<(PathBuf, Option<String>)>;
+
 /// What the host says before anything else runs there.
 #[derive(Debug, PartialEq, Eq)]
-struct Look {
+pub(crate) struct Look {
     /// The `git` in the `PATH` of the user's session.
     git: Option<PathBuf>,
     session: Vec<(&'static str, OsString)>,

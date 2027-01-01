@@ -7,7 +7,9 @@ mod common;
 use std::fs;
 
 use asya_for_git_git::{Carry, Control, Joined, MergeKind, MergePreview, Repository, Side, Step, Takes, UndoState};
-use asya_for_git_model::{FailureKind, ObjectId, OperationKind, RefName, Revision};
+#[cfg(unix)]
+use asya_for_git_model::Revision;
+use asya_for_git_model::{FailureKind, ObjectId, OperationKind, RefName};
 use common::{Boat, Harbour, branch, commit, exists, kind, object, path, read, status, text};
 
 /// `main` and `side` both changed `a`; `side` has a new file too.

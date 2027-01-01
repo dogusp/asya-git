@@ -6,11 +6,17 @@ mod common;
 
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+use asya_for_git_git::Gone;
 #[cfg(unix)]
 use asya_for_git_git::{Asking, Git, Install};
-use asya_for_git_git::{Carry, Control, Gone, MergeKind, ResetKind, Switch};
+use asya_for_git_git::{Carry, Control, MergeKind, ResetKind, Switch};
 use asya_for_git_model::{Failure, FailureKind, RefName};
-use common::{Harbour, branch, commit, kind, object, read, request, status, trash};
+#[cfg(target_os = "linux")]
+use common::trash;
+use common::{Harbour, branch, kind, read, request, status};
+#[cfg(unix)]
+use common::{commit, object};
 
 /// Stopped a little later each time, from before the start to after the end. Whatever was reached, it is one of the two states and never one between them.
 #[tokio::test]

@@ -1,5 +1,6 @@
 //! The Mac's notification centre. It is there only for an app in its bundle: any other program is ended by the first question to it.
-#![allow(clippy::unused_async, reason = "the same interface waits on another system")]
+
+#![allow(clippy::unused_async, clippy::unused_async_trait_impl, reason = "the same interface waits on another system")]
 #![allow(unsafe_code, reason = "a class of our own is the only way to hear of a click, and Apple's header is what vouches for its shape")]
 
 use std::sync::{Mutex, PoisonError};

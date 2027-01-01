@@ -15,7 +15,9 @@ use asya_for_git_core::{
     Ask, Carry, ChangeFilter, CloneRequest, Command, Compared, DiffLook, DiffRow, DiffView, DiffWish, Outcome, Pull, Repo, Switch, Tick,
     View, Wanted,
 };
-use asya_for_git_model::{FailureKind, RemoteAddress, RepoPath};
+#[cfg(target_os = "linux")]
+use asya_for_git_model::RepoPath;
+use asya_for_git_model::{FailureKind, RemoteAddress};
 use common::{Yard, branch, commit, done, path, run, yard};
 use tokio_util::sync::CancellationToken;
 

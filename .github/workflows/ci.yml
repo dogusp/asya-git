@@ -79,13 +79,6 @@ jobs:
           python3 -I -m unittest discover -s packaging/tests
           python3 -I -m unittest discover -s .claude/hooks -p 'test_*.py'
 
-      - name: What the desktop reads is right
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends desktop-file-utils appstream
-          desktop-file-validate packaging/share/*.desktop
-          appstreamcli validate --no-net packaging/share/*.metainfo.xml
-
   linux:
     name: Linux (Fedora 45, Qt 6.12)
     runs-on: ubuntu-24.04
@@ -109,7 +102,8 @@ jobs:
         run: |
           dnf -y --setopt=install_weak_deps=False install \
             qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel qt6-qtsvg wayland-devel libxcb-devel gcc-c++ \
-            dbus-daemon gnome-keyring git git-lfs openssh-clients gnupg2 tar zstd procps-ng util-linux shadow-utils rustup
+            dbus-daemon gnome-keyring git git-lfs openssh-clients gnupg2 tar zstd procps-ng util-linux shadow-utils rustup \
+            desktop-file-utils appstream
           useradd --create-home --uid 1001 ci
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,6 +113,12 @@ jobs:
       - name: Hand the checkout to the user of the tests
         shell: bash
         run: chown -R ci:ci "$GITHUB_WORKSPACE"
+
+      # Here and not on Ubuntu, whose AppStream is too old to know the licence of the font.
+      - name: What the desktop reads is right
+        run: |
+          desktop-file-validate packaging/share/*.desktop
+          appstreamcli validate --no-net packaging/share/*.metainfo.xml
 
       - name: Install Rust
         run: |

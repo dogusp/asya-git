@@ -1,6 +1,7 @@
 //! The shell for links and files, and Explorer for folders.
 
 use std::{
+    ffi::OsStr,
     os::windows::process::CommandExt as _,
     path::{Path, PathBuf},
     process::Command,
@@ -31,7 +32,7 @@ pub(super) async fn show(path: &Path, _: Option<&str>) -> Result<(), OpenError> 
 
 /// Asked for `a`, the shell also finds `a.exe` beside it.
 pub(super) fn would_run(path: &Path) -> bool {
-    path.extension().is_none_or(|ending| ending.is_empty())
+    path.extension().is_none_or(OsStr::is_empty)
 }
 
 async fn shell(what: PathBuf) -> Result<(), OpenError> {

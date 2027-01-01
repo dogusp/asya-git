@@ -1,4 +1,4 @@
-//! AppKit. Its changes are told through the application's main loop, which Qt runs.
+//! `AppKit`. Its changes are told through the application's main loop, which Qt runs.
 #![allow(clippy::unused_async, reason = "the same interface waits on another system")]
 #![allow(unsafe_code, reason = "Apple's calls for listening have no safe form; everything else here is safe")]
 

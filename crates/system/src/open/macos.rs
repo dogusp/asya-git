@@ -16,12 +16,12 @@ pub(super) async fn link(address: &Url, _: Option<&str>) -> Result<(), OpenError
 }
 
 pub(super) async fn file(path: &Path, _: Option<&str>) -> Result<(), OpenError> {
-    open(&url(path)?)
+    open(&*url(path)?)
 }
 
 pub(super) async fn folder(path: &Path, activation: Option<&str>) -> Result<(), OpenError> {
     // A folder that is an app, or the document of one, would be opened by it.
-    if is_package(path) { show(path, activation).await } else { open(&url(path)?) }
+    if is_package(path) { show(path, activation).await } else { open(&*url(path)?) }
 }
 
 pub(super) async fn show(path: &Path, _: Option<&str>) -> Result<(), OpenError> {

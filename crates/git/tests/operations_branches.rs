@@ -4,7 +4,9 @@
 
 mod common;
 
-use asya_for_git_git::{Carry, Control, Delete, Joined, Lease, Pull, PullBranch, Pulled, Push, Repository, ResetKind, Switch, UndoState};
+#[cfg(unix)]
+use asya_for_git_git::UndoState;
+use asya_for_git_git::{Carry, Control, Delete, Joined, Lease, Pull, PullBranch, Pulled, Push, Repository, ResetKind, Switch};
 use asya_for_git_model::{FailureKind, RefName, RemoteAddress, RemoteName, StashOrigin, TagName};
 use common::{Boat, Harbour, branch, commit, exists, kind, path, read, status};
 

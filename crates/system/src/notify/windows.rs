@@ -1,7 +1,8 @@
 //! Windows' toasts. Windows shows them only for an id that has its name and picture in the registry
 //! (`HKCU\Software\Classes\AppUserModelId\<id>`), which the installer enters. It tells the program that showed a toast of the click on it, for as
 //! long as that program runs and keeps the toast.
-#![allow(clippy::unused_async, reason = "the same interface waits on another system")]
+
+#![allow(clippy::unused_async, clippy::unused_async_trait_impl, reason = "the same interface waits on another system")]
 
 use std::{
     collections::VecDeque,

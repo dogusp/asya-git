@@ -35,7 +35,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Look,
+    Hooks, Look,
     process::{self, End, Launch, LaunchError},
 };
 use crate::bytes::{self, Malformed};
@@ -162,7 +162,7 @@ impl Host {
 
     /// The hooks in a folder as the host has them: a link can lead to a program that is not in the sandbox, or is another one there. Without a hash it leads to
     /// nothing, for now.
-    pub(crate) async fn hooks(&self, folder: &Path) -> io::Result<Vec<(PathBuf, Option<String>)>> {
+    pub(crate) async fn hooks(&self, folder: &Path) -> io::Result<Hooks> {
         let found = parse_hooks(&self.script(HOOKS, &[folder]).await?).map_err(io::Error::other)?;
         Ok(found.into_iter().map(|(name, hash)| (name.map_or_else(|| folder.to_path_buf(), |name| folder.join(name)), hash)).collect())
     }

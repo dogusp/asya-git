@@ -9,7 +9,9 @@ use std::fs;
 
 use asya_for_git_git::{Carry, Control, MergeKind, Repository, ResetKind, Side, Switch};
 use asya_for_git_model::{ChangeKind, FailureKind, ObjectId, RefName};
-use common::{Boat, Harbour, branch, changes, commit, exists, kind, object, path, read, status};
+#[cfg(unix)]
+use common::exists;
+use common::{Boat, Harbour, branch, changes, commit, kind, object, path, read, status};
 
 fn would_overwrite(names: &[&str]) -> FailureKind {
     FailureKind::WouldOverwrite(names.iter().map(|name| path(name)).collect())

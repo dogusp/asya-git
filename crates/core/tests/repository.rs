@@ -4,11 +4,15 @@
 
 mod common;
 
-use std::{fs, time::Duration};
+use std::fs;
+#[cfg(unix)]
+use std::time::Duration;
 
+#[cfg(unix)]
+use asya_for_git_core::Event;
 use asya_for_git_core::{
-    Ask, Carry, ChangeFilter, Command, CommitOptions, Compared, DiffLook, DiffRow, DiffView, DiffWish, Event, HistoryOf, MergeKind,
-    Outcome, Pushed, RemoteButton, Repo, Switch, Tick, View, Waiting, Wanted,
+    Ask, Carry, ChangeFilter, Command, CommitOptions, Compared, DiffLook, DiffRow, DiffView, DiffWish, HistoryOf, MergeKind, Outcome,
+    Pushed, RemoteButton, Repo, Switch, Tick, View, Waiting, Wanted,
 };
 use asya_for_git_model::{CommitText, FailureKind, LineKind, ObjectId, Operation, OperationKind, RemoteAddress, RemoteName};
 use asya_for_git_store::Draft;

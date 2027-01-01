@@ -10,7 +10,7 @@ use process_wrap::tokio::ChildWrapper;
 use tokio::process::Command;
 
 use super::{
-    Look,
+    Hooks, Look,
     process::{Launch, LaunchError},
 };
 
@@ -32,7 +32,7 @@ impl Host {
         match *self {}
     }
 
-    pub(crate) fn hooks(&self, _folder: &Path) -> Ready<io::Result<Vec<(PathBuf, Option<String>)>>> {
+    pub(crate) fn hooks(&self, _folder: &Path) -> Ready<io::Result<Hooks>> {
         match *self {}
     }
 

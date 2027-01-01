@@ -39,7 +39,7 @@ impl WindowsStore {
 
 impl SecretStore for WindowsStore {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<SecretString>, SecretStoreError>> {
-        self.ask(key, Left::Dropped, |entries, key| parts::read(entries, key))
+        self.ask(key, Left::Dropped, parts::read)
     }
 
     fn write<'a>(&'a self, key: &'a str, label: &'a str, value: &'a SecretString) -> BoxFuture<'a, Result<(), SecretStoreError>> {
@@ -49,7 +49,7 @@ impl SecretStore for WindowsStore {
     }
 
     fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), SecretStoreError>> {
-        self.ask(key, Left::Done, |entries, key| parts::delete(entries, key))
+        self.ask(key, Left::Done, parts::delete)
     }
 }
 

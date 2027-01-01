@@ -15,7 +15,7 @@ use super::{Appearance, ContrastTheme, Rgb, Scheme, tell};
 
 /// What the changes come from. They stop when it is dropped.
 #[derive(Debug)]
-pub(super) struct Source(Option<Listening>);
+pub(super) struct Source(#[expect(dead_code, reason = "it is held to be dropped")] Option<Listening>);
 
 #[derive(Debug)]
 struct Listening {

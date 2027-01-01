@@ -489,8 +489,10 @@ fn without(text: &[u8], secret: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::time::Duration;
 
+    #[cfg(unix)]
     use tokio::sync::mpsc;
 
     use super::*;

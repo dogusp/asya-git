@@ -363,6 +363,8 @@ class LayOut(unittest.TestCase):
 
     def test_no_foreign_style_goes_along(self):
         self.assertTrue(lay_out.is_wanted(Path("qml/QtQuick/Templates")))
+        # Its icon takes the colour for ours.
+        self.assertTrue(lay_out.is_wanted(Path("qml/QtQuick/Controls/impl")))
         self.assertFalse(lay_out.is_wanted(Path("qml/QtQuick/Controls/Material")))
         self.assertFalse(lay_out.is_wanted(Path("qml/QtTest")))
 
