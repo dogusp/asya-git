@@ -12,7 +12,8 @@ use std::{
 };
 
 use asya_for_git_git::{
-    Carry, CommitRequest, Control, Delete, Gone, Joined, MergeKind, Part, Picked, Repository, ResetKind, Side, Step, Switch, Wanted,
+    Carry, CommitRequest, Compared, Control, Delete, DiffOptions, Gone, Joined, MergeKind, Part, Picked, Repository, ResetKind, Side, Step,
+    Switch, Wanted,
 };
 use asya_for_git_model::{ChangeKind, Failure, ObjectId, RefName, Revision, Tracking};
 use common::{Boat, Harbour, branch, chosen, contents, look, status, text, trash};
@@ -94,6 +95,10 @@ async fn step(
         30 => {
             let Some(change) = now.changes.iter().find(|change| change.path == common::path(file)) else { return Ok(()) };
             if (change.kind, change.tracking) == (ChangeKind::Modified, Tracking::Tracked) {
+                // One that was only taken out of the index is changed too, and no line of it differs.
+                if repository.diff(&Compared::WorkingTree, &Wanted::from(change), &DiffOptions::default()).await?.is_empty() {
+                    return Ok(());
+                }
                 let last = format!("line {}", count.saturating_sub(1 + two));
                 let (diff, lines) = chosen(repository, change, &[&last]).await;
                 repository.discard_lines(&diff, &lines, trash, control).await?;
