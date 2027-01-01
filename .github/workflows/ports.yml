@@ -55,12 +55,17 @@ jobs:
         run: packaging/qt.sh "$RUNNER_TEMP/qt"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
 
       - name: cargo build
+        id: build
         run: cargo build --workspace --locked
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # Also when clippy has something to say: a run here is long, and should tell all it can.
       - name: cargo test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --workspace --locked --no-fail-fast

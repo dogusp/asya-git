@@ -120,6 +120,7 @@ mod other {
     use super::{Answer, Open};
 
     /// Asks the user. None if they chose none. It opens at once, so this is called on Qt's thread; what it gives is awaited elsewhere.
+    #[allow(clippy::needless_pass_by_value, reason = "as on Linux, where the portal keeps them")]
     pub(crate) fn folder(open: Open, title: String, start: PathBuf) -> impl Future<Output = Answer> + Send + 'static {
         let (number, answer) = super::begin();
         if !open(number, &title, &start.display().to_string()) {
