@@ -109,7 +109,11 @@ mkdir -p "$data"
 echo mine > "$data/mine.txt"
 put
 "$here/../tests/start-installed.sh" "$contents/MacOS/asya-for-git" "$kept"
-[[ $(window) == "$place" ]] || fail "its window was at $place and is now at $(window)"
+now=$(window) || fail "where the window was is not in state.json: $now"
+read -r _ height corner <<< "$place"
+read -r _ height_now corner_now <<< "$now"
+# On a small screen the Dock leaves less than the 660 the window needs, and how much changes when the Dock gets another icon.
+[[ $corner_now == "$corner" && ( $now == "$place" || $height -lt 660 && $height_now -le 660 ) ]] || fail "its window was at $place and is now at $now"
 rm -rf "$app"
 [[ $(cat "$data/mine.txt") == mine && -e $trial/.git/HEAD ]] || fail "it took something of the user's along"
 echo "done"
