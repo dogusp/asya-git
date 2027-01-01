@@ -7,7 +7,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use asya_for_git_core::{Action, Client, Command, Event, HistoryOf, Kept, Publish, RemoteButton, Server, SigningIn};
+use asya_for_git_core::{Action, Client, Command, Event, HistoryOf, Kept, Part, Publish, RemoteButton, Server, SigningIn};
 use asya_for_git_model::{
     Account, AccountId, CheckState, FailureKind, Host, NewRepository, PullRequestState, RemoteAddress, RemoteName, ServiceKind, Visibility,
 };
@@ -179,6 +179,54 @@ async fn the_pull_request_of_this_branch_is_not_that_of_a_fork() {
     assert_eq!((all.items.len(), all.left_out), (2, 0));
     let stranger = repo.branch_of(&all.items[0]).await.unwrap();
     assert_eq!((stranger.name, stranger.source.to_string().as_str()), (branch("pr/1"), "refs/pull/1/head"));
+}
+
+/// One of the checks failed and is run again; what the branch asks for comes from both kinds of rules.
+#[tokio::test(flavor = "multi_thread")]
+async fn checks_are_told_and_run_again_and_the_rules_of_the_branch_are_known() {
+    let (mock, yard, _) = stage().await;
+    let root = with_remote(&yard, LAMP);
+    let repo = yard.open(&root).await;
+    let run = json!({
+        "__typename": "CheckRun", "databaseId": 399, "name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "title": "1 error",
+        "startedAt": "2026-01-20T17:42:40Z", "completedAt": "2026-01-20T17:44:39Z", "detailsUrl": "https://github.com/harbour/lamp/x",
+        "url": "https://github.com/x", "steps": { "nodes": [] },
+        "checkSuite": { "app": { "slug": "github-actions", "name": "GitHub Actions" }, "workflowRun": { "workflow": { "name": "CI" } } }
+    });
+    let checks = json!({ "object": { "statusCheckRollup": { "contexts": {
+        "nodes": [run], "pageInfo": { "hasNextPage": false, "endCursor": null } } } } });
+    let protection = json!({ "ref": { "refUpdateRule": { "requiredApprovingReviewCount": null, "requiresSignatures": true,
+        "allowsForcePushes": false, "requiresLinearHistory": false, "viewerCanPush": true } } });
+    graph(&mock, move |query, _| match query {
+        query if query.contains("contexts") => checks.clone(),
+        query if query.contains("refUpdateRule") => protection.clone(),
+        _ => node("harbour/lamp", None),
+    })
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/api-host/repos/harbour/lamp/rules/branches/main"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([{ "type": "pull_request", "parameters": { "required_approving_review_count": 1 } }])),
+        )
+        .mount(&mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api-host/repos/harbour/lamp/actions/jobs/399/rerun"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({})))
+        .mount(&mock)
+        .await;
+
+    let head = repo.status().unwrap().head.commit().cloned().unwrap();
+    let told = repo.checks(&head).await.unwrap();
+    assert_eq!((told.all.len(), told.all[0].state, told.is_partial), (1, CheckState::Failed, false));
+    repo.run_again(&told.all[0]).await.unwrap();
+    assert_eq!(asked(&mock, "/jobs/399/rerun").await, 1);
+    let changed = |event: &Event| matches!(event, Event::Changed(_, Part::Service));
+    assert!(yard.events.lock().unwrap().iter().any(changed));
+
+    let rules = repo.rules().await.unwrap();
+    assert!(rules.needs_pull_request && rules.needs_signature && rules.no_force_push && !rules.is_partial);
 }
 
 /// A history has many commits of few people.

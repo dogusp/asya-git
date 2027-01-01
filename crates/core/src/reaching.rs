@@ -22,6 +22,8 @@ pub(crate) struct Line {
     pub(crate) loosens: bool,
     pub(crate) stop: CancellationToken,
     pub(crate) progress: UnboundedSender<Progress>,
+    /// Hears what hooks say.
+    pub(crate) lines: Option<UnboundedSender<String>>,
 }
 
 impl Line {
@@ -33,6 +35,7 @@ impl Line {
         let control = Control {
             cancel: self.stop.clone(),
             progress: Some(self.progress.clone()),
+            lines: self.lines.clone(),
             asking: attended.as_ref().map(|attended| attended.asking.clone()),
             folders: core.saved(repo.0.id).is_ok_and(|saved| saved.folder_remotes),
         };

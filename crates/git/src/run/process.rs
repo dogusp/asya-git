@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     host::{Far, Host},
+    live::Live,
     progress,
 };
 
@@ -57,6 +58,8 @@ pub(crate) struct Launch {
     pub(crate) input: Vec<u8>,
     pub(crate) limit: usize,
     pub(crate) progress: Option<UnboundedSender<Progress>>,
+    /// Hears the lines of the error output that are no progress.
+    pub(crate) live: Option<Live>,
     pub(crate) cancel: CancellationToken,
     /// None: it runs here.
     pub(crate) host: Option<Host>,
@@ -109,7 +112,8 @@ pub(crate) async fn launch(launch: Launch) -> Result<Output, LaunchError> {
     let stop = launch.cancel.child_token();
     let _dropped = stop.clone().drop_guard();
     // A task of its own, as it has to outlive this future.
-    let attending = tokio::spawn(attend(Leash { child, far, ended: false }, launch.input, launch.limit, launch.progress, stop));
+    let attending =
+        tokio::spawn(attend(Leash { child, far, ended: false }, launch.input, launch.limit, (launch.progress, launch.live), stop));
     attending.await.map_err(|error| LaunchError::Talk(io::Error::other(error)))?
 }
 
@@ -219,14 +223,14 @@ async fn attend(
     mut leash: Leash,
     input: Vec<u8>,
     limit: usize,
-    progress: Option<UnboundedSender<Progress>>,
+    (progress, live): (Option<UnboundedSender<Progress>>, Option<Live>),
     stop: CancellationToken,
 ) -> Result<Output, LaunchError> {
     let child = &mut leash.child;
     let (exited, full) = (CancellationToken::new(), CancellationToken::new());
     let feeding = child.stdin().take().map(|pipe| tokio::spawn(feed(pipe, input)));
     let stdout = tokio::spawn(answer(child.stdout().take(), limit, exited.clone(), full.clone()));
-    let stderr = tokio::spawn(errors(child.stderr().take(), progress, exited.clone()));
+    let stderr = tokio::spawn(errors(child.stderr().take(), progress, live, exited.clone()));
 
     let mut end = End::Own;
     let status = tokio::select! {
@@ -303,9 +307,10 @@ async fn answer(
 async fn errors(
     pipe: Option<impl AsyncRead + Unpin>,
     progress: Option<UnboundedSender<Progress>>,
+    live: Option<Live>,
     exited: CancellationToken,
 ) -> io::Result<Vec<u8>> {
-    let mut lines = Lines { line: Vec::new(), after_return: false, kept: Kept::default(), progress };
+    let mut lines = Lines { line: Vec::new(), is_cut: false, after_return: false, kept: Kept::default(), progress, live };
     listen(pipe, &exited, |bytes| {
         lines.take(bytes);
         true
@@ -338,9 +343,12 @@ async fn listen(pipe: Option<impl AsyncRead + Unpin>, exited: &CancellationToken
 /// The error output in lines. Git writes its progress over and over in one line that ends with `\r`.
 struct Lines {
     line: Vec<u8>,
+    /// Its start is gone already, as it is longer than is held together.
+    is_cut: bool,
     after_return: bool,
     kept: Kept,
     progress: Option<UnboundedSender<Progress>>,
+    live: Option<Live>,
 }
 
 impl Lines {
@@ -354,6 +362,7 @@ impl Lines {
                     if self.line.len() >= LINE_MAX {
                         self.kept.push(&self.line);
                         self.line.clear();
+                        self.is_cut = true;
                     }
                 }
             }
@@ -368,10 +377,14 @@ impl Lines {
                 let _ = progress.send(step);
             }
         } else {
+            if let Some(live) = self.live.as_ref().filter(|_| !self.is_cut) {
+                live.tell(&self.line);
+            }
             self.line.push(b'\n');
             self.kept.push(&self.line);
         }
         self.line.clear();
+        self.is_cut = false;
     }
 
     fn finish(mut self) -> Vec<u8> {
@@ -417,9 +430,11 @@ mod tests {
 
     use super::*;
 
-    fn lines(parts: &[&[u8]]) -> (Vec<u8>, Vec<Progress>) {
+    fn lines(parts: &[&[u8]]) -> (Vec<u8>, Vec<Progress>, Vec<String>) {
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let mut lines = Lines { line: Vec::new(), after_return: false, kept: Kept::default(), progress: Some(sender) };
+        let (live, mut heard) = mpsc::unbounded_channel();
+        let live = Some(Live::new(live, None));
+        let mut lines = Lines { line: Vec::new(), is_cut: false, after_return: false, kept: Kept::default(), progress: Some(sender), live };
         for part in parts {
             lines.take(part);
         }
@@ -428,15 +443,25 @@ mod tests {
         while let Ok(step) = receiver.try_recv() {
             steps.push(step);
         }
-        (kept, steps)
+        (kept, steps, std::iter::from_fn(|| heard.try_recv().ok()).collect())
     }
 
     #[test]
     fn progress_is_told_and_not_kept() {
-        let (kept, steps) =
+        let (kept, steps, heard) =
             lines(&[b"Cloning\nReceiving objects:  50% (1", b"/2)\rReceiving objects: 100% (2/2), done.\nwarning: odd\r", b"\n\nlast"]);
         assert_eq!(kept, b"Cloning\nwarning: odd\n\nlast\n");
         assert_eq!(steps.iter().map(|step| step.count).collect::<Vec<_>>(), [Some((1, 2)), Some((2, 2))]);
+        assert_eq!(heard, ["Cloning", "warning: odd", "", "last"]);
+    }
+
+    /// Of a line that is not held together a secret could be cut in two, and then nobody would know it.
+    #[test]
+    fn a_line_that_is_too_long_is_kept_and_not_handed_on() {
+        let long = vec![b'x'; LINE_MAX + 5];
+        let (kept, _, heard) = lines(&[b"before\n", &long, b"\nafter\n"]);
+        assert_eq!(kept.len(), b"before\n".len() + long.len() + b"\nafter\n".len());
+        assert_eq!(heard, ["before", "after"]);
     }
 
     #[test]
@@ -467,6 +492,7 @@ mod tests {
                 input: Vec::new(),
                 limit: 1 << 20,
                 progress: None,
+                live: None,
                 cancel: CancellationToken::new(),
                 host: None,
             }

@@ -33,7 +33,7 @@ The only way from the interface to a repository or a service. No Qt in here.
 | --- | --- | --- | --- |
 | Menus §9 | `possible` | | `Changed`, `Running`, `Accounts` |
 | Toolbar §3 | `remote_button`, `running`, `unanswered` (git at a Flatpak's host does not answer), `fetched`, `status`, `folder` | `Fetch`, `Pull`, `Push`, `ForcePush` after `force_push`, `Publish`; `Repo::publish` from its dialog | `Changed(Status)`, `Running` |
-| Changes §3 | `changes(filter)` and `Changes::window`, `draft`, `identity`, `rules`, `people`, `issues` | `choose`, `choose_all`, `keep_draft`; `Commit`, `UndoCommit`, `Discard`, `Ignore` | `Changed(Status)` |
+| Changes §3 | `changes(filter)` and `Changes::window`, `hook_lines` (what the hooks say while it commits, and after one refused), `draft`, `identity`, `rules`, `people`, `issues` | `choose`, `choose_all`, `keep_draft`; `Commit`, `UndoCommit`, `Discard`, `Ignore` | `Changed(Status)`, `Running` |
 | Diff §3 | `diff`, `DiffView::window`, `chosen_lines`, `pictures`; `DiffView::search` on a thread of its own | `choose_lines`, `DiffView::expand`, the command of `DiffView::discard` | `Changed(Status)` |
 | History §3 | `history`, `commits` by window, `files`, `diff`, `signature`, `look_ahead`, `tags`, `author_picture(commit)`, one question for each author | `CherryPick`, `Revert`, `Rewrite`, `Reset`, `CreateTag`, `DeleteTag`, `Switch` to a commit | `Changed(Refs)` |
 | Nothing to commit §3 | `remote_button`, `stashes`, `pull_request_here` | as the toolbar; `open_in_editor`, `show_in_folder`, `open_page` | `Changed(Status)` |
@@ -59,5 +59,5 @@ The only way from the interface to a repository or a service. No Qt in here.
 ## What is where
 
 `app.rs` the list, opening, trust, `git`, the end · `repo.rs` one repository, its worker · `watching.rs` its watch and the fetch now and then · `reaching.rs` which addresses a command goes to and whose sign-in goes along · `reading.rs` questions to it · `doing.rs` each command ·
-`services.rs` accounts and services · `polling.rs` news of pull requests · `possible.rs` what makes sense now · `own_settings.rs` the user's own configuration of Git · `faces.rs` pictures of authors · `questions.rs` what `git` and `ssh` ask · `outside.rs` other programs · `arrival.rs` what the app was started for · `version.rs` new versions · `selection.rs`, `changes.rs`, `diff_view.rs`, `branches.rs`,
+`services.rs` accounts and services · `polling.rs` news of pull requests · `possible.rs` what makes sense now · `own_settings.rs` the user's own configuration of Git · `faces.rs` pictures of authors · `questions.rs` what `git` and `ssh` ask · `said.rs` what hooks say · `outside.rs` other programs · `arrival.rs` what the app was started for · `version.rs` new versions · `selection.rs`, `changes.rs`, `diff_view.rs`, `branches.rs`,
 `list.rs`, `toolbar.rs` pure view data · `parts.rs` what a test puts something else in the place of.

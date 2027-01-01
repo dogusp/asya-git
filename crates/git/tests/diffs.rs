@@ -5,7 +5,7 @@
 mod common;
 
 use asya_for_git_git::{Compared, Content, DiffOptions, MergePreview, ReadDiff, Repository, STASH_MARK, Seen, Source, Wanted};
-use asya_for_git_model::{ChangeKind, DiffContent, LineKind, NotShown, Revision};
+use asya_for_git_model::{ChangeKind, DiffContent, LineKind, NotShown, ObjectId, Revision};
 use common::{Harbour, object, path};
 
 fn wanted(name: &str) -> Wanted {
@@ -155,6 +155,28 @@ async fn commits_merges_and_ranges() {
     let diff = one(&repository, &Compared::Commit(first), &wanted("a")).await;
     assert_eq!(lines(&diff), ["+1"]);
     assert!(!diff.lines_can_be_chosen());
+}
+
+/// Several commits are shown as one change from the parent of the oldest, and the very first commit has none.
+#[tokio::test]
+async fn a_range_can_begin_with_the_first_commit() {
+    for format in ["sha1", "sha256"] {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[&format!("--object-format={format}")]);
+        boat.write("a", "1\n");
+        let first = boat.commit("One");
+        boat.write("b", "2\n");
+        let second = boat.commit("Two");
+        boat.write("c", "3\n");
+        let third = boat.commit("Three");
+        let repository = harbour.open(&boat).await;
+        let since = |id: &ObjectId| Compared::Between(Revision::Parent(id.clone(), 1), Revision::Object(third.clone()));
+        for (oldest, expected) in [(&first, &["a", "b", "c"][..]), (&second, &["b", "c"])] {
+            let files = repository.files(&since(oldest)).await.unwrap();
+            assert_eq!(files.iter().map(|file| file.path.to_string()).collect::<Vec<_>>(), expected, "{format}");
+        }
+        assert_eq!(lines(&one(&repository, &since(&first), &wanted("a")).await), ["+1"], "{format}");
+    }
 }
 
 #[tokio::test]

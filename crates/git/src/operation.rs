@@ -85,6 +85,9 @@ pub struct Control {
     pub cancel: CancellationToken,
     /// Hears how far it is.
     pub progress: Option<UnboundedSender<Progress>>,
+    /// Hears what a command that may start hooks writes, line by line while it runs: what the hooks say, and git about them. Plain text without secrets; how
+    /// far it is stands in [`Self::progress`] alone. Whoever keeps the lines limits how many.
+    pub lines: Option<UnboundedSender<String>>,
     /// Lets git ask for a sign-in or a passphrase where it reaches a remote.
     pub asking: Option<Asking>,
     /// The user chose a folder of this computer as the remote. Without it none is opened, since the configuration of a stranger's repository can name one.
@@ -171,6 +174,10 @@ impl<'a> Course<'a> {
     pub(crate) async fn hooked(&self, command: Command) -> Result<Output, Failure> {
         let space = self.space()?;
         let events = space.path().join("events");
+        let command = match &self.control.lines {
+            Some(lines) => command.says(lines.clone()),
+            None => command,
+        };
         let output = command.variable("GIT_TRACE2_EVENT", &events).run().await?;
         if output.code == Some(0) {
             return Ok(output);

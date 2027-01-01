@@ -30,7 +30,7 @@ fn helper() -> PathBuf {
 
 /// A repository whose remote is reached with a key that has a passphrase. What the script is told goes into `told`.
 async fn stage() -> (Yard, Repo) {
-    let yard = yard_of(&Setting { service: "http://127.0.0.1:9", has_trash: true, helper: Some(helper()) });
+    let yard = yard_of(&Setting { service: "http://127.0.0.1:9", has_trash: true, helper: Some(helper()), of_the_user: Vec::new() });
     let (key, told) = (yard.path("key"), yard.path("told"));
     fs::write(&key, "an old key").unwrap();
     fs::write(yard.path("key.pub"), KEY).unwrap();

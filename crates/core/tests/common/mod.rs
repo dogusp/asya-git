@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a failing step of a test is a failing test")]
 
 use std::{
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     process::Command as Process,
@@ -35,6 +36,8 @@ pub struct Setting<'a> {
     pub has_trash: bool,
     /// The program that git and ssh ask with.
     pub helper: Option<PathBuf>,
+    /// Variables that git gets.
+    pub of_the_user: Vec<(String, Option<OsString>)>,
 }
 
 pub struct Yard {
@@ -51,7 +54,7 @@ pub fn yard() -> Yard {
 }
 
 pub fn yard_with(service: &str, has_trash: bool) -> Yard {
-    yard_of(&Setting { service, has_trash, helper: None })
+    yard_of(&Setting { service, has_trash, helper: None, of_the_user: Vec::new() })
 }
 
 pub fn yard_of(setting: &Setting<'_>) -> Yard {
@@ -74,7 +77,12 @@ fn begun(folder: TempDir, setting: &Setting<'_>, secrets: Arc<MemoryStore>) -> Y
     let store = Arc::new(Store::open(&at("settings"), &at("state")).unwrap().store);
     let events = Arc::<Mutex<Vec<Event>>>::default();
     let heard = Arc::clone(&events);
-    let install = Install { system_config: Some(at("system")), global_config: Some(at("config")), ..Install::default() };
+    let install = Install {
+        system_config: Some(at("system")),
+        global_config: Some(at("config")),
+        of_the_user: setting.of_the_user.clone(),
+        ..Install::default()
+    };
     let second = Duration::from_millis(5);
     let servers = [ServiceKind::GitHub, ServiceKind::GitLab].into_iter().filter_map(Server::public);
     let core = Core::new(Parts {
@@ -124,7 +132,7 @@ impl Yard {
             }
         };
         tokio::time::timeout(Duration::from_secs(20), ended).await.unwrap();
-        begun(folder, &Setting { service: NOWHERE, has_trash: true, helper: None }, secrets)
+        begun(folder, &Setting { service: NOWHERE, has_trash: true, helper: None, of_the_user: Vec::new() }, secrets)
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -220,4 +228,14 @@ pub fn path(name: &str) -> RepoPath {
 
 pub fn branch(name: &str) -> BranchName {
     BranchName::new(name).unwrap()
+}
+
+/// Puts a hook into a repository. It starts only after it was agreed to, which [`Yard::open`] does for what is there by then.
+#[cfg(unix)]
+pub fn hook(root: &Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let file = root.join(".git/hooks").join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
 }

@@ -19,7 +19,7 @@ pub enum Compared {
     WorkingTree,
     /// A commit with the one before it; a merge with its first parent; the first commit with nothing.
     Commit(ObjectId),
-    /// Two states as they are: from the first to the second.
+    /// Two states as they are: from the first to the second. What is before the first commit is nothing, so its parent can be named all the same.
     Between(Revision, Revision),
     /// What the second did since it and the first parted: what a pull request shows.
     SinceParted(Revision, Revision),
@@ -74,6 +74,7 @@ impl Repository {
                 let before = self.parents(id).await?.into_iter().next().map_or(empty, Revision::Object);
                 vec![vec![before, id.clone().into()]]
             }
+            Compared::Between(Revision::Parent(id, 1), second) if self.parents(id).await?.is_empty() => vec![vec![empty, second.clone()]],
             Compared::Between(first, second) => vec![vec![first.clone(), second.clone()]],
             Compared::SinceParted(first, second) => vec![vec![Revision::Since(Box::new(first.clone()), Box::new(second.clone()))]],
             Compared::Stash(id) => {

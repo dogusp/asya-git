@@ -129,6 +129,33 @@ async fn a_hook_that_says_no_leaves_everything_as_it_was() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn what_a_hook_says_is_heard_while_it_runs() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    // It goes on only after somebody has heard its first line. What it writes as its answer stands among the rest: git puts it there.
+    let script = "echo looking >&2; while [ ! -e heard ]; do sleep 0.05; done; echo at https://mara:hunter2hunter2@git.example; exit 1";
+    common::hook(&boat, "pre-commit", script);
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    let wanted = request(&repository, "Two", &["a"]).await;
+    let (sender, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    let control = Control { lines: Some(sender), ..Control::default() };
+    let hear = async {
+        let first = tokio::time::timeout(std::time::Duration::from_secs(20), lines.recv()).await.unwrap();
+        boat.write("heard", "");
+        first
+    };
+    let (ended, first) = tokio::join!(repository.commit(&wanted, &control), hear);
+    assert_eq!(kind(ended), FailureKind::Hook("pre-commit".into()));
+    assert_eq!(first.as_deref(), Some("looking"));
+    let rest: Vec<_> = std::iter::from_fn(|| lines.try_recv().ok()).collect();
+    assert!(rest.iter().any(|line| line.contains("git.example")) && !rest.concat().contains("hunter2"), "{rest:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_hook_may_change_files_and_one_that_waits_is_stopped() {
     let harbour = Harbour::new();
     let boat = harbour.init("a", &[]);

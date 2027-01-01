@@ -264,6 +264,7 @@ impl Core {
         let control = Control {
             cancel: stop,
             progress: Some(sender),
+            lines: None,
             asking: attended.as_ref().map(|attended| attended.asking.clone()),
             folders: false,
         };

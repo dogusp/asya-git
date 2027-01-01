@@ -65,6 +65,7 @@ impl Harbour {
             input: Vec::new(),
             limit: 1 << 20,
             progress: None,
+            live: None,
             cancel: CancellationToken::new(),
             host: Some(self.host.clone()),
         }

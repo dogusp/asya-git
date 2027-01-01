@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Asking, Git,
     environment::{self, Access, Named},
+    live::Live,
     not_run,
     process::{self, End, Launch, Output},
 };
@@ -119,6 +120,7 @@ pub(crate) struct Command {
     input: Vec<u8>,
     limit: usize,
     progress: Option<UnboundedSender<Progress>>,
+    lines: Option<UnboundedSender<String>>,
     cancel: CancellationToken,
     asking: Option<Asking>,
     variables: Vec<(&'static str, OsString)>,
@@ -144,6 +146,7 @@ impl Command {
             input: Vec::new(),
             limit: LIMIT,
             progress: None,
+            lines: None,
             cancel: CancellationToken::new(),
             asking: None,
             variables: Vec::new(),
@@ -296,6 +299,12 @@ impl Command {
         self
     }
 
+    /// Who hears the lines it writes beside its answer, without secrets.
+    pub(crate) fn says(mut self, lines: UnboundedSender<String>) -> Self {
+        self.lines = Some(lines);
+        self
+    }
+
     /// Lets git ask the app for a sign-in or a passphrase, and reach other computers.
     pub(crate) fn may_ask(mut self, asking: Asking) -> Self {
         self.asking = Some(asking);
@@ -384,6 +393,7 @@ impl Command {
             input: self.input,
             limit: self.limit,
             progress: self.progress,
+            live: self.lines.map(|lines| Live::new(lines, key.as_ref().map(|key| key.expose_secret()))),
             cancel: self.cancel,
             host: self.git.found.host.clone(),
         })
@@ -639,8 +649,10 @@ mod tests {
         let git = git(folder.path()).await;
         let (cancel, ready) = (CancellationToken::new(), folder.path().join("ready"));
         let asking = Asking { settings: Vec::new(), ..ours(Path::new("/helper")) };
+        let (lines, mut heard) = mpsc::unbounded_channel();
         let running = git
             .command("wait")
+            .says(lines)
             .setting("alias.wait=!echo \"key $ASYA_FOR_GIT_KEY\" >&2; touch ready; sleep 60")
             .at(folder.path(), None)
             .may_ask(asking)
@@ -652,6 +664,7 @@ mod tests {
         cancel.cancel();
         let failure = running.await.unwrap().unwrap_err();
         assert_eq!((failure.kind, failure.details.as_str()), (FailureKind::Cancelled, "key ***"));
+        assert_eq!(heard.try_recv().unwrap(), "key ***");
     }
 
     /// What git hands on to a hook of what we set: nothing that changes how it works.

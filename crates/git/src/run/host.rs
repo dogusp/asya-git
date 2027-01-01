@@ -151,6 +151,7 @@ impl Host {
             input: Vec::new(),
             limit: 1 << 20,
             progress: None,
+            live: None,
             cancel: CancellationToken::new(),
             host: Some(self.clone()),
         })
@@ -189,6 +190,7 @@ impl Host {
             input: Vec::new(),
             limit: 64 << 20,
             progress: None,
+            live: None,
             cancel: CancellationToken::new(),
             host: Some(self.clone()),
         });

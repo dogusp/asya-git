@@ -1,0 +1,148 @@
+//! What stands around the daily work: folders of somebody else, folders that go away, pull requests that are checked out, submodules, large files, other
+//! programs.
+
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a failing step of a test is a failing test")]
+
+mod common;
+
+use std::{fs, path::Path};
+
+use asya_for_git_core::{Carry, CloneRequest, Command, Event, Ignored, PullBranch, Repo};
+use asya_for_git_model::{FailureKind, RefName, RemoteAddress, RemoteName};
+use common::{Setting, Yard, branch, commit, done, path, run, yard, yard_of};
+use tokio_util::sync::CancellationToken;
+
+/// A clone of a folder that the user chose.
+async fn clone_of(yard: &Yard, far: &Path) -> Repo {
+    let folder = yard.path("here");
+    let address = RemoteAddress::parse(far.to_str().unwrap()).unwrap();
+    let request = CloneRequest { address, folder: folder.clone(), branch: None, submodules: false };
+    yard.core.clone_repository(1, request, None, CancellationToken::new()).await.unwrap();
+    yard.open(&folder).await
+}
+
+/// Git's own tests have this variable: every folder belongs to somebody else then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_somebody_else_opens_after_a_yes_and_no_other_does() {
+    let of_the_user = vec![("GIT_TEST_ASSUME_DIFFERENT_OWNER".into(), Some("1".into()))];
+    let yard = yard_of(&Setting { service: "http://127.0.0.1:9", has_trash: true, helper: None, of_the_user });
+    let (root, other) = (yard.boat("lamp", &[("a", "one\n")]), yard.boat("other", &[]));
+    let failure = yard.core.add(&root).await.unwrap_err();
+    let FailureKind::OwnedByOther(folder) = failure.kind else { panic!("{failure:?}") };
+    yard.core.trust_owner(&folder).await.unwrap();
+    // Asked twice, as by two windows: it stands there once.
+    yard.core.trust_owner(&folder).await.unwrap();
+    assert_eq!(yard.git(&root, &["config", "--global", "--get-all", "safe.directory"]).lines().count(), 1);
+    let repo = yard.open(&root).await;
+    fs::write(root.join("a"), "two\n").unwrap();
+    repo.refresh().await.unwrap();
+    done(&repo, commit("second")).await;
+    assert!(matches!(yard.core.add(&other).await.unwrap_err().kind, FailureKind::OwnedByOther(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_was_deleted_for_good_is_told() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let id = yard.core.add(&root).await.unwrap();
+    let repo = yard.open(&root).await;
+    fs::remove_dir_all(&root).unwrap();
+    yard.until(|| yard.heard(&Event::Gone(id))).await;
+    assert!(yard.store.state().repository(id).unwrap().missing);
+    assert!(matches!(run(&repo, commit("second")).await.unwrap_err().kind, FailureKind::RepositoryGone(_)));
+}
+
+/// The fork is gone, so the service's own copy is taken. What the user has open comes along.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_is_checked_out_with_open_changes() {
+    let yard = yard();
+    let far = yard.boat("far", &[("a", "one\n"), ("b", "one\n")]);
+    fs::write(far.join("a"), "theirs\n").unwrap();
+    yard.git(&far, &["commit", "-q", "-a", "-m", "proposed"]);
+    yard.git(&far, &["update-ref", "refs/pull/1/head", "HEAD"]);
+    yard.git(&far, &["reset", "-q", "--hard", "HEAD~1"]);
+    let repo = clone_of(&yard, &far).await;
+    let root = yard.path("here");
+    fs::write(root.join("b"), "open\n").unwrap();
+    repo.refresh().await.unwrap();
+    let source =
+        |name: &str| PullBranch { remote: RemoteName::origin(), address: None, source: RefName::new(name).unwrap(), name: branch("pr/1") };
+    done(&repo, Command::CheckOutPullRequest(source("refs/pull/1/head"), Carry::Bring)).await;
+    assert_eq!(repo.branch(), Some(branch("pr/1")));
+    assert_eq!(yard.git(&root, &["rev-parse", "HEAD"]), yard.git(&far, &["rev-parse", "refs/pull/1/head"]));
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "theirs\n");
+    assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "open\n");
+    // One that is not there changes nothing.
+    let missing = PullBranch { name: branch("pr/2"), ..source("refs/pull/2/head") };
+    assert!(run(&repo, Command::CheckOutPullRequest(missing, Carry::Bring)).await.is_err());
+    assert_eq!(repo.branch(), Some(branch("pr/1")));
+    assert_eq!(yard.git(&root, &["branch", "--list", "pr/2"]), "");
+}
+
+/// A submodule is fetched from a folder only where the user chose a folder as the remote: a stranger's `.gitmodules` can name any.
+#[tokio::test(flavor = "multi_thread")]
+async fn submodules_come_with_a_command_of_their_own() {
+    let yard = yard();
+    let part = yard.boat("part", &[("p", "1\n")]);
+    let far = yard.boat("far", &[]);
+    yard.git(&far, &["submodule", "--quiet", "add", part.to_str().unwrap(), "part"]);
+    yard.git(&far, &["commit", "-q", "-m", "with a part"]);
+    let repo = clone_of(&yard, &far).await;
+    let inside = yard.path("here").join("part/p");
+    assert!(!inside.exists());
+    done(&repo, Command::UpdateSubmodules).await;
+    assert_eq!(fs::read_to_string(inside).unwrap().trim_end(), "1");
+
+    let strange = yard.path("strange");
+    yard.git(&far, &["clone", "-q", ".", strange.to_str().unwrap()]);
+    let repo = yard.open(&strange).await;
+    assert!(run(&repo, Command::UpdateSubmodules).await.is_err());
+    assert!(!strange.join("part/p").exists());
+}
+
+/// Git LFS is a program of its own. Where it is missing, that is what is said.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_files_are_kept_by_git_lfs_from_then_on() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let repo = yard.open(&root).await;
+    let ended = run(&repo, Command::TrackLargeFiles(Ignored::Ending("psd".into()))).await;
+    if let Err(failure) = ended {
+        assert_eq!(failure.kind, FailureKind::LfsMissing);
+        return;
+    }
+    assert!(fs::read_to_string(root.join(".gitattributes")).unwrap().contains("*.psd filter=lfs"));
+    fs::write(root.join("sail.psd"), "a picture\n").unwrap();
+    repo.refresh().await.unwrap();
+    assert!(repo.status().unwrap().changes.iter().any(|change| change.path == path("sail.psd")));
+    done(&repo, commit("a sail")).await;
+    assert!(yard.git(&root, &["cat-file", "-p", "HEAD:sail.psd"]).starts_with("version https://git-lfs"));
+    assert_eq!(fs::read_to_string(root.join("sail.psd")).unwrap(), "a picture\n");
+}
+
+/// Names come from strangers: one is a single argument, whatever is in it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_of_the_users_own_gets_the_path_as_one_argument() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use asya_for_git_store::{OwnProgram, Program};
+
+    let yard = yard();
+    let root = yard.boat("lamp; touch x $(id)", &[("a b", "one\n")]);
+    let (program, got) = (yard.path("editor"), yard.path("got"));
+    let script = format!("#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" > '{0}.new'\nmv '{0}.new' '{0}'\n", got.display());
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let own = |program: &Path| Some(Program::Own(OwnProgram::new(program, "--new \"%TARGET_PATH%\"")));
+    yard.store.change_settings(|settings| {
+        settings.integrations.editor = own(&program);
+        settings.integrations.terminal = own(&yard.path("nothing"));
+    });
+    let file = root.join("a b");
+    yard.core.open_in_editor(&file, None).await.unwrap();
+    yard.until(|| got.exists()).await;
+    assert_eq!(fs::read_to_string(&got).unwrap(), format!("2\n--new\n{}\n", file.display()));
+    assert!(yard.core.open_in_editor(&root.join("gone"), None).await.is_err());
+    assert!(yard.core.open_in_terminal(&root).await.is_err(), "there is no such program");
+}

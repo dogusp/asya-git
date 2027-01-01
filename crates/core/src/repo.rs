@@ -20,7 +20,7 @@ use asya_for_git_watch::{Hold, Watch};
 use tokio::{
     sync::mpsc,
     task::JoinHandle,
-    time::{Instant, interval},
+    time::{Instant, interval, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -32,6 +32,7 @@ use crate::{
     lock,
     possible::{Possible, Seen},
     reaching::{Line, addresses_of},
+    said::Said,
     selection::Selection,
     services::{self, At},
 };
@@ -82,6 +83,8 @@ pub(crate) struct Now {
     pub(crate) remotes: Vec<Remote>,
     is_rewritten: bool,
     running: Option<Running>,
+    /// What the hooks of the last command said that the user gave.
+    said: Said,
     /// The look the branches come from, and they.
     branches_look: u64,
     pub(crate) branches: Option<Branches>,
@@ -429,6 +432,13 @@ impl Repo {
         lock(&self.0.now).running.clone()
     }
 
+    /// What the hooks of the command that runs have said so far, or else those of the last one that the user gave: the last 200 lines, as plain text without
+    /// secrets. They stay after it ended, since they say why a hook refused. New ones come as [`Event::Running`], a few times a second at most.
+    #[must_use]
+    pub fn hook_lines(&self) -> Vec<String> {
+        lock(&self.0.now).said.lines()
+    }
+
     /// How many runs of `git` at the host of a Flatpak do not answer while something waits for them. They may still write, so it goes on waiting; the user should
     /// hear of it. Always 0 elsewhere. Another number comes as [`Event::Running`].
     #[must_use]
@@ -481,7 +491,10 @@ impl Repo {
         let ssh =
             *self.0.ssh.get_or_init(|| async { engine.repository.ssh_version().await.map_or(Ssh::Missing, |text| Ssh::read(&text)) }).await;
         let (sender, mut progress) = mpsc::unbounded_channel();
-        let line = Line { git: self.0.core.git().await?, ssh, asks, loosens: engine.loosens, stop, progress: sender };
+        let (speaker, mut lines) = mpsc::unbounded_channel();
+        // What runs in the background takes nothing away that the user may be reading.
+        let speaker = asks.then_some(speaker);
+        let line = Line { git: self.0.core.git().await?, ssh, asks, loosens: engine.loosens, stop, progress: sender, lines: speaker };
         // Each remote that is fetched gets its own, as it may belong to another account.
         let (control, attended) = match command {
             Command::Fetch(_) => (Control::default(), None),
@@ -489,10 +502,14 @@ impl Repo {
         };
         let silent = line.git.clone();
         let held = lock(&self.0.watch).as_ref().map(Watch::hold);
+        if asks {
+            lock(&self.0.now).said = Said::default();
+        }
         let begun = Begun::new(self, command.words(), held);
         let answer = {
             let mut work = std::pin::pin!(self.perform(command, taken, &line, &engine.repository, &control));
-            let mut told: Option<Instant> = None;
+            // When there may be news again, and whether there is something to tell then.
+            let (mut next, mut is_behind) = (Instant::now(), false);
             let mut looks = interval(SILENCE);
             loop {
                 tokio::select! {
@@ -501,10 +518,15 @@ impl Repo {
                         if let Some(running) = &mut lock(&self.0.now).running {
                             running.progress = Some(progress);
                         }
-                        if told.is_none_or(|told| told.elapsed() >= PROGRESS) {
-                            told = Some(Instant::now());
-                            self.tell(Event::Running(self.0.id));
-                        }
+                        is_behind = true;
+                    }
+                    Some(line) = lines.recv() => {
+                        lock(&self.0.now).said.add(line);
+                        is_behind = true;
+                    }
+                    () = sleep_until(next), if is_behind => {
+                        (next, is_behind) = (Instant::now() + PROGRESS, false);
+                        self.tell(Event::Running(self.0.id));
                     }
                     _ = looks.tick() => {
                         let unanswered = silent.unanswered();
@@ -516,6 +538,10 @@ impl Repo {
                 }
             }
         };
+        // Its last words can come together with its end.
+        while let Ok(line) = lines.try_recv() {
+            lock(&self.0.now).said.add(line);
+        }
         if let Some(attended) = attended {
             attended.finish().await;
         }

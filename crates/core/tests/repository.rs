@@ -7,8 +7,8 @@ mod common;
 use std::{fs, time::Duration};
 
 use asya_for_git_core::{
-    Ask, Carry, ChangeFilter, Command, CommitOptions, Compared, DiffLook, DiffRow, DiffView, DiffWish, HistoryOf, MergeKind, Outcome,
-    RemoteButton, Repo, Switch, Tick, View, Waiting, Wanted,
+    Ask, Carry, ChangeFilter, Command, CommitOptions, Compared, DiffLook, DiffRow, DiffView, DiffWish, Event, HistoryOf, MergeKind,
+    Outcome, RemoteButton, Repo, Switch, Tick, View, Waiting, Wanted,
 };
 use asya_for_git_model::{CommitText, FailureKind, LineKind, ObjectId, Operation, OperationKind, RemoteAddress, RemoteName};
 use asya_for_git_store::Draft;
@@ -337,4 +337,35 @@ async fn the_end_in_the_middle_waits_for_what_writes() {
     assert_eq!(yard.git(&root, &["log", "-1", "--format=%s"]), "second");
     assert!(repo.running().is_none());
     assert_eq!(repo.branches("").await.unwrap_err().kind, FailureKind::Cancelled, "it was left");
+}
+
+/// What a hook says is there while it runs, and stays after it refused until the user does the next thing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_words_of_a_hook_are_there_while_it_runs_and_after_it_refused() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    fs::write(root.join("a"), "two\n").unwrap();
+    common::hook(
+        &root,
+        "pre-commit",
+        "[ ! -e calm ] || exit 0; echo looking; while [ ! -e heard ]; do sleep 0.05; done; echo 'a: not today' >&2; exit 1",
+    );
+    let repo = yard.open(&root).await;
+    let asked = tokio::spawn({
+        let repo = repo.clone();
+        async move { run(&repo, commit("second")).await }
+    });
+    yard.until(|| repo.hook_lines() == ["looking"]).await;
+    assert!(repo.running().is_some());
+    let told = yard.events.lock().unwrap().iter().filter(|event| matches!(event, Event::Running(_))).count();
+    fs::write(root.join("heard"), "").unwrap();
+    let failure = asked.await.unwrap().unwrap_err();
+    assert_eq!(failure.kind, FailureKind::Hook("pre-commit".into()));
+    assert_eq!(repo.hook_lines(), ["looking", "a: not today"]);
+    assert!(yard.events.lock().unwrap().iter().filter(|event| matches!(event, Event::Running(_))).count() > told);
+
+    fs::write(root.join("calm"), "").unwrap();
+    done(&repo, commit("second")).await;
+    assert_eq!(repo.hook_lines(), Vec::<String>::new());
 }

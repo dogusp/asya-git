@@ -7,6 +7,7 @@ mod host;
 #[cfg(not(target_os = "linux"))]
 #[path = "run/no_host.rs"]
 mod host;
+mod live;
 mod process;
 mod progress;
 

@@ -244,6 +244,31 @@ mod tests {
         looking.abort();
     }
 
+    /// Half a minute after the start what was never fetched is asked for, without a word of the user.
+    #[tokio::test]
+    async fn what_is_new_at_the_remote_comes_by_itself() {
+        let yard = crate::common::yard();
+        let (far, root) = (yard.boat("far", &[("a", "one\n")]), yard.boat("lamp", &[]));
+        let repo = yard.open(&root).await;
+        repo.stop_following().await;
+        let address = asya_for_git_model::RemoteAddress::parse(far.to_str().unwrap()).unwrap();
+        let add = Command::AddRemote(asya_for_git_model::RemoteName::origin(), address);
+        crate::common::done(&repo, add).await;
+        assert!(repo.fetched().is_none());
+        tokio::time::pause();
+        let fetching = tokio::spawn({
+            let repo = repo.clone();
+            async move { repo.fetch_now_and_then().await }
+        });
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(30_001)).await;
+        tokio::time::resume();
+        yard.until(|| repo.fetched().is_some()).await;
+        assert_eq!(yard.git(&root, &["rev-parse", "origin/main"]), yard.git(&far, &["rev-parse", "main"]));
+        fetching.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn each_step_says_when_the_next_one_comes() {
         let begun = Instant::now();
