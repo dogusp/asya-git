@@ -31,8 +31,8 @@ TestCase {
 
         function onWanted(dialog, text) { testCase.wanted.push(dialog + " " + text) }
     }
-    Item { id: button; width: 280; height: 52 }
-    Component { id: foldoutMaker; RepositoriesFoldout { button: button } }
+    Item { id: toolbarButton; width: 280; height: 52 }
+    Component { id: foldoutMaker; RepositoriesFoldout { button: toolbarButton } }
     Component { id: addMaker; AddDialog {} }
     Component { id: createMaker; CreateDialog {} }
     Component { id: cloneMaker; CloneDialog {} }

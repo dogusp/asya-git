@@ -18,8 +18,8 @@ Rectangle {
         if (words.length === 0)
             return "?"
         // By code points: a letter outside the first plane is two units.
-        const first = Array.from(words[0])[0]
-        const last = words.length > 1 ? Array.from(words[words.length - 1])[0] : ""
+        const first = String.fromCodePoint(words[0].codePointAt(0))
+        const last = words.length > 1 ? String.fromCodePoint(words[words.length - 1].codePointAt(0)) : ""
         return String(first + last).toLocaleUpperCase()
     }
 

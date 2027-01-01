@@ -98,6 +98,7 @@ Rectangle {
             onActiveChanged: if (active) bar.Window.window?.startSystemMove()
         }
         TapHandler {
+            objectName: "titleTaps"
             gesturePolicy: TapHandler.DragThreshold
             onDoubleTapped: (point) => bar.doubleClicked(point.position.x, point.position.y)
         }

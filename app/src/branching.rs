@@ -211,8 +211,8 @@ pub(crate) fn worktree_folder(main: &Path, branch: &str) -> PathBuf {
 
 /// What a new worktree checks out for this name: the branch if there is one, and a new one otherwise, which begins at a branch of this name at a
 /// remote or at what is checked out. With a sentence that says so.
-pub(crate) fn checkout(repo: &Repo, name: BranchName) -> Result<(Checkout, String), String> {
-    checkout_of(&rows(repo), &repo.remotes().into_iter().map(|remote| remote.name).collect::<Vec<_>>(), &name)
+pub(crate) fn checkout(repo: &Repo, name: &BranchName) -> Result<(Checkout, String), String> {
+    checkout_of(&rows(repo), &repo.remotes().into_iter().map(|remote| remote.name).collect::<Vec<_>>(), name)
 }
 
 fn checkout_of(rows: &[BranchRow], remotes: &[RemoteName], name: &BranchName) -> Result<(Checkout, String), String> {

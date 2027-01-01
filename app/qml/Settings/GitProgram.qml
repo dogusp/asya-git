@@ -5,9 +5,19 @@ import AsyaForGit
 FocusScope {
     id: setting
 
-    required property GitChoice git
+    // The bridge's object for it.
+    readonly property alias git: choice
     property alias text: line.text
     property alias input: line.input
+
+    // Git was found, or another one is used now.
+    signal taken()
+
+    GitChoice {
+        id: choice
+
+        onTaken: setting.taken()
+    }
 
     implicitWidth: Theme.fieldWidth
     implicitHeight: parts.implicitHeight

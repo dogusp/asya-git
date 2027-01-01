@@ -48,6 +48,8 @@ TestCase {
         const clicks = spyOn(button, "clicked")
         mouseClick(button)
         compare(clicks.count, 1)
+        // Only who gets the keyboard anew hears by what.
+        button.focus = false
         button.forceActiveFocus(Qt.TabFocusReason)
         verify(findChild(button, "focusRing").shown)
         keyClick(Qt.Key_Space)

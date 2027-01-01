@@ -14,13 +14,6 @@ Column {
 
         onSaved: page.isSaved = true
     }
-    GitChoice {
-        id: gitHere
-
-        onTaken: identity.look()
-        Component.onCompleted: look()
-    }
-
     Label {
         width: parent.width
         tone: Label.Soft
@@ -85,19 +78,20 @@ Column {
         width: parent.width
         label: "First branch of a new repository"
         placeholder: "main"
-        stored: gitHere.branch
-        problem: gitHere.branchProblem
+        stored: gitProgram.git.branch
+        problem: gitProgram.git.branchProblem
         enabled: !identity.noGit
     }
     Connections {
         target: firstBranch.input
 
-        function onEditingFinished() { gitHere.setBranch(firstBranch.text) }
+        function onEditingFinished() { gitProgram.git.setBranch(firstBranch.text) }
     }
     GitProgram {
         id: gitProgram
 
         width: parent.width
-        git: gitHere
+        onTaken: identity.look()
+        Component.onCompleted: git.look()
     }
 }

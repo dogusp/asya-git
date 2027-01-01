@@ -231,9 +231,12 @@ fn the_build_has_every_bridge_and_shim() {
 #[test]
 fn only_a_few_modules_are_imported() {
     let allowed = ["QtQuick", "QtQuick.Window", "QtQuick.Templates", "QtQuick.Effects", "QtQml.Models", QML_URI];
+    // What tints an icon stands in this one. It draws in no style.
+    let is_tinting = |file: &str, module: &str| file == "qml/Controls/Icon.qml" && module == "QtQuick.Controls.impl";
     for (file, _) in QML_FILES {
         for line in fs::read_to_string(app().join(file)).unwrap().lines().filter(|line| line.starts_with("import ")) {
-            assert!(allowed.contains(&line.split_whitespace().nth(1).unwrap()), "{file}: {line}");
+            let module = line.split_whitespace().nth(1).unwrap();
+            assert!(allowed.contains(&module) || is_tinting(file, module), "{file}: {line}");
         }
     }
 }
@@ -247,9 +250,26 @@ fn exported() -> PathBuf {
     folder
 }
 
+/// The exported module for `qmllint`. The build of cxx-qt tells the tool that describes our types nothing of Qt's own, so that one writes an empty stand-in for each that a
+/// property has, `QString` among them. Those would hide the real ones, which have members, so they are left out.
+fn exported_for_lint() -> PathBuf {
+    let (from, root) = (exported().join(QML_URI), Path::new(env!("CARGO_TARGET_TMPDIR")).join("qml-lint"));
+    let _ = fs::remove_dir_all(&root);
+    let to = root.join(QML_URI);
+    for file in QML_FILES.iter().map(|(file, _)| *file).chain(["qmldir"]) {
+        let place = to.join(file);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::copy(from.join(file), place).unwrap_or_else(|error| panic!("{file}: {error}"));
+    }
+    let types = fs::read_to_string(from.join("plugin.qmltypes")).unwrap();
+    let ours: String = types.split_inclusive('\n').filter(|line| !line.contains("Component { isTypeOpaque: true;")).collect();
+    fs::write(to.join("plugin.qmltypes"), ours).unwrap();
+    root
+}
+
 #[test]
 fn qmllint_finds_nothing() {
-    let modules = exported();
+    let modules = exported_for_lint();
     let output = Command::new(qt_programs().join("qmllint"))
         .current_dir(modules.join(QML_URI))
         .arg("-I")
@@ -364,8 +384,30 @@ fn the_stand_ins_are_what_the_bridge_is() {
             let of_properties = |(name, kind): &(String, String)| kind == "signal()" && name.ends_with("Changed");
             // What every list model has of Qt's.
             let of_models = |name: &str| ["data", "roleNames", "rowCount"].contains(&name);
-            let real: Members = real.into_iter().filter(|member| !of_properties(member) && !of_models(&member.0)).collect();
             let ours: Members = stand_in(name).into_iter().filter(|member| !of_properties(member)).collect();
+            // cxx-qt makes a function of each property that can be written. QML assigns.
+            let setters: BTreeSet<_> = real
+                .iter()
+                .filter_map(|(name, kind)| {
+                    Some((
+                        format!("set{}{}", name[..1].to_uppercase(), &name[1..]),
+                        format!("function({}): void", kind.strip_prefix("property ")?),
+                    ))
+                })
+                .collect();
+            // A stand-in that is a ListModel counts its rows by itself.
+            let counts = fs::read_to_string(app().join(format!("qml/tests/mock/{name}.qml")))
+                .unwrap()
+                .lines()
+                .any(|line| line.starts_with("ListModel {"));
+            let is_counted = |name: &str| counts && name == "count" && !ours.contains_key(name);
+            let is_bare = |member: &(String, String)| {
+                !of_properties(member)
+                    && !of_models(&member.0)
+                    && !is_counted(&member.0)
+                    && (!setters.contains(member) || ours.contains_key(&member.0))
+            };
+            let real: Members = real.into_iter().filter(is_bare).collect();
             assert_eq!(ours, real, "{name}");
         }
     }

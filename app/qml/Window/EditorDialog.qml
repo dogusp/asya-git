@@ -15,8 +15,8 @@ Dialog {
     initialFocusItem: pane.view
 
     readonly property OtherEditor editors: OtherEditor {
-        // Another than the usual one is wanted, if there is another.
-        onShownChanged: if (pane.currentIndex < 0) pane.currentIndex = names.length === 0 ? -1 : usual === 0 && names.length > 1 ? 1 : 0
+        // Another than the usual one is wanted, if there is another. They are found once, and a list that gets new names goes to its first row by itself.
+        onShownChanged: if (!loading) pane.currentIndex = names.length === 0 ? -1 : usual === 0 && names.length > 1 ? 1 : 0
     }
 
     Label {

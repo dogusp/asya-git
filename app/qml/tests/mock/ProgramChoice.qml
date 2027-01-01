@@ -2,6 +2,8 @@ import QtQuick
 
 // Stands in for the bridge's ProgramChoice.
 QtObject {
+    id: choice
+
     property list<string> names: []
     property int current: -1
     property bool own: false
@@ -19,7 +21,8 @@ QtObject {
     function choose(row: int) {
         current = row
         own = row === names.length - 1
-        arguments = own ? "%TARGET_PATH%" : ""
+        // Inside a function the bare name is JavaScript's own.
+        choice.arguments = own ? "%TARGET_PATH%" : ""
         shownChanged()
     }
     function setOwn(program: string, args: string) { kept = [program, args] }

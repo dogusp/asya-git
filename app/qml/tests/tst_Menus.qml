@@ -6,7 +6,8 @@ TestCase {
     id: testCase
 
     name: "Menus"
-    width: 700
+    // Wide enough for the longest entry with the largest text.
+    width: 1000
     height: 500
     visible: true
     when: windowShown
@@ -144,6 +145,7 @@ TestCase {
         const holder = make(menuMaker)
         mouseClick(holder.opener)
         tryVerify(() => holder.menu.opened)
+        waitForPolish(testCase.Window.window)
         mouseClick(entry(holder, "off"))
         verify(holder.menu.visible, "what is off does nothing")
         mouseClick(entry(holder, "delete"))
@@ -177,6 +179,7 @@ TestCase {
         const holder = make(menuMaker)
         mouseClick(holder.opener)
         tryVerify(() => holder.menu.opened)
+        waitForPolish(testCase.Window.window)
         const off = entry(holder, "off")
         verify(Qt.colorEqual(off.ink, Theme.faint))
         compare(off.Accessible.description, "There is only one branch")
@@ -267,6 +270,7 @@ TestCase {
         const holder = make(menuMaker)
         mouseClick(holder.opener)
         tryVerify(() => holder.menu.opened)
+        waitForPolish(testCase.Window.window)
         const line = holder.menu.itemAt(2)
         const before = holder.menu.implicitHeight
         compare(line.implicitHeight, 9)

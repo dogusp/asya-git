@@ -224,6 +224,7 @@ TestCase {
         const find = (name) => findChild(view, name) ?? findChild(testCase.Window.window.contentItem, name)
         tryVerify(() => find("sideBySide")?.visible)
         verify(find("wrapLines").marked && !find("sideBySide").marked)
+        waitForPolish(testCase.Window.window)
         mouseClick(find("sideBySide"))
         compare(asked(view), ["side true 0"])
     }
@@ -248,6 +249,7 @@ TestCase {
         compare(button.visible, data.button.length > 0)
         if (button.visible) {
             compare(button.text, data.button)
+            waitForPolish(testCase.Window.window)
             mouseClick(button)
             compare(asked(view), [data.asks])
         }

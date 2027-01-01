@@ -202,6 +202,7 @@ TestCase {
     function test_suggestions_are_not_in_the_way() {
         const pane = make(paneMaker)
         const area = findChild(pane, "commitDescription")
+        findChild(pane, "commitSummary").text = "Mast"
         area.input.forceActiveFocus(Qt.TabFocusReason)
         typed(pane, "@m")
         keyClick(Qt.Key_Return)
@@ -219,6 +220,7 @@ TestCase {
         const pane = make(paneMaker)
         findChild(pane, "coAuthorAdd").click()
         typed(pane, "@m")
+        waitForPolish(testCase.Window.window)
         mouseClick(findChild(findChild(pane, "suggestions").contentItem, "suggestion0"))
         compare(findChild(pane, "coAuthorField").text, "Mara Lind <mara@example.org>")
         keyClick(Qt.Key_Return)

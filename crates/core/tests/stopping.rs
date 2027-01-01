@@ -68,9 +68,7 @@ async fn stopped(yard: &Yard, repo: &Repo, command: Command, middle: &Path) -> R
         async move { repo.run(command, stop).await }
     });
     yard.until(|| middle.exists() || running.is_finished()).await;
-    if !middle.exists() {
-        panic!("it ended before its middle: {:?}", running.await);
-    }
+    assert!(middle.exists(), "it ended before its middle: {:?}", running.await);
     stop.cancel();
     timeout(Duration::from_secs(20), running).await.unwrap().unwrap()
 }

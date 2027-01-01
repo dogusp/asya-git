@@ -304,7 +304,7 @@ impl qobject::GitForm {
                 Kind::Worktree => branching::named(&typed, &[], None).map_err(ToOwned::to_owned).and_then(|name| {
                     let folder = branching::worktree_folder(&branching::main_folder(&repo), &name.to_string());
                     object.usual_folder = QString::from(&folder.display().to_string());
-                    branching::checkout(&repo, name).map(|(checkout, words)| (words, Wanted::Worktree(checkout)))
+                    branching::checkout(&repo, &name).map(|(checkout, words)| (words, Wanted::Worktree(checkout)))
                 }),
                 Kind::Move | Kind::Lock | Kind::Fork => return,
             };

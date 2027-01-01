@@ -71,6 +71,9 @@ T.Menu {
 
     delegate: MenuItem {}
 
+    // Not bound: the entry that gets the keyboard says so to the menu, in the middle of what gave it.
+    onCurrentIndexChanged: (contentItem as ListView).currentIndex = currentIndex
+
     // Qt chooses what lies under the pointer, even one that only rests there while the keys move. The pointer counts from when it moves.
     property bool pointerMoved: false
     property point restedAt: Qt.point(-1, -1)
@@ -80,6 +83,8 @@ T.Menu {
     }
 
     contentItem: ListView {
+        // A menu that was opened by pointer has no current entry, and its keys count all the same.
+        focus: true
         implicitWidth: {
             let widest = 0
             for (let index = 0; index < control.count; ++index)
@@ -88,7 +93,6 @@ T.Menu {
         }
         implicitHeight: contentHeight
         model: control.contentModel
-        currentIndex: control.currentIndex
         keyNavigationEnabled: false
         highlightMoveDuration: 0
         boundsBehavior: Flickable.StopAtBounds
@@ -107,6 +111,9 @@ T.Menu {
         }
 
         Keys.onPressed: (event) => {
+            // From here on the keys choose, until the pointer moves again.
+            control.pointerMoved = false
+            control.restedAt = Qt.point(-1, -1)
             const plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
             if (event.key === Qt.Key_Home)
                 control.goTo(-1, 1)

@@ -158,7 +158,7 @@ Dialog {
                 text: dialog.preview.words
                 elide: Text.ElideRight
                 // It comes after a moment, and nothing else says it.
-                onTextChanged: if (text.length > 0 && dialog.visible) words.Accessible.announce(text)
+                onTextChanged: () => { if (words.text.length > 0 && dialog.visible) words.Accessible.announce(words.text) }
             }
         },
         Button { id: leave; objectName: "previewCancel"; text: "Cancel"; onClicked: dialog.close() },

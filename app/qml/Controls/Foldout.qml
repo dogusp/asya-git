@@ -41,8 +41,11 @@ T.Popup {
     focus: true
     dim: true
     modal: false
-    closePolicy: T.Popup.CloseOnEscape
+    // While a popup that closes by Esc is open, Qt lets no shortcut of the window through. Here they all go on working, the one that opened it among them, so
+    // Esc is heard at the popup's own item, after what has the keyboard in it.
+    closePolicy: T.Popup.NoAutoClose
     onAboutToShow: scrimTop = button.mapToItem(null, 0, button.height).y
+    Component.onCompleted: keeper.item.Keys.escapePressed.connect(() => control.close())
     onOpened: if (initialFocusItem) keeper.give(initialFocusItem, keeper.reason)
 
     T.Overlay.modeless: Item {

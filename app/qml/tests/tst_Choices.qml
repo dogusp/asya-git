@@ -53,6 +53,7 @@ TestCase {
         const box = make(boxMaker, { checkState: data.from })
         const asked = spyOn(box, "asked")
         mouseClick(box)
+        box.focus = false
         box.forceActiveFocus(Qt.TabFocusReason)
         verify(findChild(box, "focusRing").shown)
         keyClick(Qt.Key_Space)
@@ -128,6 +129,7 @@ TestCase {
         tryVerify(() => knob.x > left)
         verify(item.Accessible.checked)
         compare([item.Accessible.role, item.Accessible.name], [Accessible.Switch, "Worktrees in the toolbar"])
+        item.focus = false
         item.forceActiveFocus(Qt.TabFocusReason)
         verify(findChild(item, "focusRing").shown)
         keyClick(Qt.Key_Space)

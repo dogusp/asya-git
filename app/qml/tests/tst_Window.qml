@@ -107,6 +107,17 @@ TestCase {
 
     // --- Title bar ---
 
+    // QtTest leaves half a second between two releases, so that no two taps become a double one. The second one is said here.
+    function doubleTap(item, left, top, handler) {
+        const taps = findChild(item, handler)
+        let point = null
+        const keep = (at) => point = at
+        taps.tapped.connect(keep)
+        mouseClick(item, left, top)
+        taps.tapped.disconnect(keep)
+        taps.doubleTapped(point, Qt.LeftButton)
+    }
+
     function test_the_buttons_stand_where_the_desktop_has_them() {
         WindowFrame.buttonsLeft = ["close"]
         WindowFrame.buttonsRight = ["maximise"]
@@ -128,10 +139,11 @@ TestCase {
     function test_a_double_click_does_what_the_desktop_says() {
         const bar = make(barMaker)
         WindowFrame.doubleClickDoes = "menu"
-        mouseDoubleClickSequence(bar, 600, 20)
+        waitForPolish(testCase.Window.window)
+        doubleTap(bar, 600, 20, "titleTaps")
         compare(WindowFrame.calls, ["menu 600 20"])
         WindowFrame.doubleClickDoes = "nothing"
-        mouseDoubleClickSequence(bar, 600, 20)
+        doubleTap(bar, 600, 20, "titleTaps")
         compare(WindowFrame.calls.length, 1)
     }
     function test_windows_has_the_pointer_over_the_maximise_button() {
@@ -349,6 +361,7 @@ TestCase {
 
     function test_a_button_of_the_toolbar_does_its_command() {
         const body = make(bodyMaker)
+        waitForPolish(testCase.Window.window)
         mouseClick(body.toolbar.branch)
         compare(Commands.ran, ["branches"])
         Commands.set("worktrees", { usable: false, reason: "Open a repository first" })
@@ -380,6 +393,7 @@ TestCase {
         WindowFrame.worktreesShown = false
         const body = make(bodyMaker)
         verify(!body.toolbar.worktree.visible)
+        waitForPolish(testCase.Window.window)
         compare(body.toolbar.branch.x, body.toolbar.repository.width)
         Commands.asked("worktrees")
         verify(body.toolbar.repository.open)

@@ -103,6 +103,7 @@ TestCase {
 
     function test_the_menu_is_about_its_row() {
         const pane = make(paneMaker)
+        waitForPolish(testCase.Window.window)
         mouseClick(pane.list.view.itemAtIndex(2), 20, 20, Qt.RightButton)
         asked(pane)
         keyClick(Qt.Key_R)
@@ -206,6 +207,7 @@ TestCase {
         summary.text = "  "
         verify(!dialog.defaultButton.enabled)
         summary.text = "Bow and mast"
+        waitForPolish(testCase.Window.window)
         mouseClick(dialog.defaultButton)
         verify(dialog.opened, "it stays until it is done")
         verify(!dialog.defaultButton.enabled && findChild(dialog.contentItem, "messageBusy").visible)

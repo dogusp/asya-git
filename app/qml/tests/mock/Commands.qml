@@ -20,7 +20,7 @@ QtObject {
         "changes", "history", "repositories", "worktrees", "branches", "go-to-summary", "stashed-changes", "filter-changes", "full-screen",
         "text-usual", "text-larger", "text-smaller", "pane-wider", "pane-narrower",
         "push", "pull", "fetch", "remove-repository", "view-at-service", "open-terminal", "show-in-folder", "open-editor", "open-other-editor",
-        "create-issue", "new-worktree", "repository-settings",
+        "create-issue", "new-worktree", "bring-back", "repository-settings",
         "new-branch", "rename-branch", "delete-branch", "discard-all", "stash-all", "update-from-default", "compare-to-branch", "merge",
         "squash-and-merge", "rebase", "compare-at-service", "branch-at-service", "preview-pull-request", "pull-request",
         "guide", "shortcuts", "report-problem", "show-logs", "about"

@@ -27,12 +27,14 @@ Dialog {
         Button { objectName: "aboutNewer"; text: "Open its page"; visible: about.newer; onClicked: about.openNewer() }
     }
     Label {
+        id: news
+
         objectName: "aboutNews"
         width: parent.width
         visible: text.length > 0
         wrapMode: Text.Wrap
         text: about.news
-        onTextChanged: if (text.length > 0) Accessible.announce(text)
+        onTextChanged: () => { if (news.text.length > 0) news.Accessible.announce(news.text) }
     }
     Label {
         width: parent.width

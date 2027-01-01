@@ -24,7 +24,7 @@ TestCase {
     }
 
     function test_higher_contrast_makes_lines_and_second_lines_strong() {
-        const before = Theme.borderStrong
+        const before = String(Theme.borderStrong)
         Session.highContrast = true
         verify(!Qt.colorEqual(Theme.borderStrong, before))
         verify(Qt.colorEqual(Theme.border, Theme.borderStrong))

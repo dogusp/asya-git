@@ -10,8 +10,8 @@ QtObject {
 
     function open(row: int) { CheckedOut.note("open " + row) }
 
-    // Of the stand-in only.
-    function find(found: list<string>, which: int) {
+    // Of the stand-in only. Not a list<string>: an empty one that goes through a function comes out with one empty text in it.
+    function find(found: var, which: int) {
         names = found
         usual = which
         loading = false

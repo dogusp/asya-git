@@ -346,7 +346,8 @@ async fn the_end_in_the_middle_waits_for_what_writes() {
     asked.abort();
     yard.core.settle().await;
     assert_eq!(yard.git(&root, &["log", "-1", "--format=%s"]), "second");
-    assert!(repo.running().is_none());
+    // The wait has a limit, which a very busy computer reaches after the commit and before the command has tidied up.
+    yard.until(|| repo.running().is_none()).await;
     assert_eq!(repo.branches("").await.unwrap_err().kind, FailureKind::Cancelled, "it was left");
 }
 

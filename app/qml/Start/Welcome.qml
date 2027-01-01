@@ -93,7 +93,7 @@ StartPage {
             objectName: "welcomeGit"
             width: parent.width
             visible: identity.noGit
-            git: GitChoice { onTaken: identity.look() }
+            onTaken: identity.look()
         }
         Flow {
             anchors.right: parent.right

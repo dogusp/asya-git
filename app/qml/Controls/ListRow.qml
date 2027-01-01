@@ -59,6 +59,7 @@ Item {
         // What was held as the button went down.
         property int held: Qt.NoModifier
 
+        objectName: "rowTaps"
         acceptedButtons: Qt.LeftButton
         onPressedChanged: if (pressed) held = point.modifiers
         onSingleTapped: {

@@ -62,6 +62,10 @@ unreachable_pub = "warn"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# For the reasons that stand in the workspace's own file.
+assert_is_empty = "allow"
+similar_names = "allow"
+format_push_string = "allow"
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"

@@ -29,9 +29,9 @@ TestCase {
 
         function onWanted(dialog, text) { testCase.wanted.push(dialog + " " + text) }
     }
-    Item { id: button; width: 280; height: 52 }
-    Component { id: branchesMaker; BranchesFoldout { button: button } }
-    Component { id: worktreesMaker; WorktreesFoldout { button: button } }
+    Item { id: toolbarButton; width: 280; height: 52 }
+    Component { id: branchesMaker; BranchesFoldout { button: toolbarButton } }
+    Component { id: worktreesMaker; WorktreesFoldout { button: toolbarButton } }
     Component { id: branchMaker; BranchDialog {} }
     Component { id: worktreeMaker; WorktreeDialog {} }
     Component { id: joinMaker; JoinDialog {} }
@@ -150,7 +150,7 @@ TestCase {
         const dialog = open(solveMaker, { start: "It stopped." })
         compare([dialog.title, part(dialog, "solveWhy").text], ["Rebasing bow", "It stopped."])
         part(dialog, "solveTheirs").click()
-        keyClick(Qt.Key_Down)
+        part(dialog, "solveList").goTo(1, ListPane.Only)
         part(dialog, "solveOurs").click()
         part(dialog, "solveGiveUp").click()
         verify(dialog.visible, "it asks first")
@@ -198,7 +198,7 @@ TestCase {
         keyClick(Qt.Key_Return)
         part(dialog, "checkAgain").click()
         part(dialog, "checkFailedAgain").click()
-        keyClick(Qt.Key_Down)
+        part(dialog, "checkList").goTo(1, ListPane.Only)
         verify(!part(dialog, "checkAgain").enabled)
         verify(!part(dialog, "checkPartial").visible)
         dialog.items.partial = true

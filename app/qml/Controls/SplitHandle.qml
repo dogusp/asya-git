@@ -58,6 +58,7 @@ T.Control {
         onWayChanged: if (active) handle.ask(start + way)
     }
     TapHandler {
+        objectName: "splitTaps"
         onDoubleTapped: handle.ask(handle.initial)
     }
 

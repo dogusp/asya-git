@@ -54,7 +54,8 @@ TestCase {
         const icon = make(iconMaker, { glyph: "check" })
         icon.glyph = data.glyph
         verify(!icon.visible)
-        compare(String(icon.source), "")
+        // An IconImage keeps what it has when it is given nothing.
+        verify(String(icon.source).endsWith("/resources/icons/check.svg"), icon.source)
     }
 
     function test_an_icon_is_silent_and_grows_with_text() {

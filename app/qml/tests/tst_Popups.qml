@@ -144,7 +144,7 @@ TestCase {
     function test_without_a_word_the_ring_decides() {
         const holder = make(dialogMaker)
         for (const reason of [Qt.TabFocusReason, Qt.MouseFocusReason]) {
-            holder.field.forceActiveFocus()
+            holder.opener.focus = false
             holder.opener.forceActiveFocus(reason)
             holder.dialog.open()
             tryVerify(() => holder.dialog.opened)
@@ -230,6 +230,7 @@ TestCase {
     function test_the_buttons_stand_at_the_right_in_order() {
         const holder = make(dialogMaker)
         openDialog(holder, false)
+        waitForPolish(testCase.Window.window)
         const right = holder.wanted.mapToItem(holder.dialog.footer, holder.wanted.width, 0).x
         fuzzyCompare(right, holder.dialog.width - Theme.space20, 1)
         verify(holder.cancel.x < holder.wanted.x)

@@ -66,6 +66,7 @@ TestCase {
         const all = part(dialog, "notifications")
         const checks = part(dialog, "notifyChecks")
         verify(all.on && checks.enabled)
+        waitForPolish(testCase.Window.window)
         mouseClick(all)
         compare(Preferences.values.notifications, 0)
         verify(!all.on && !checks.enabled)
