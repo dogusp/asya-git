@@ -7,6 +7,7 @@ mod diff;
 #[cfg(fuzzing)]
 pub(crate) mod fuzzing;
 mod log;
+mod looked;
 mod merge;
 mod refs;
 mod remotes;
@@ -19,6 +20,7 @@ pub use compare::{Compared, FileChange};
 pub use config::{ConfigKey, ConfigKeyError, Identity, Scope, Setting};
 pub use content::{Content, Source};
 pub use diff::{DiffOptions, ReadDiff, Seen, Wanted};
+pub use looked::Looked;
 pub use merge::MergePreview;
 pub use refs::Refs;
 pub use stashes::STASH_MARK;

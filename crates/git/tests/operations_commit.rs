@@ -138,6 +138,57 @@ async fn a_switch_while_the_hooks_run_puts_no_commit_on_the_other_branch() {
     assert_eq!((repository.undos().await.unwrap(), read(&boat, "a").as_str()), (vec![], "2\n"));
 }
 
+/// Without a branch `HEAD` is all there is, and it can become a branch meanwhile.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_commit_on_no_branch_lands_on_none() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.git(&["branch", "side"]);
+    boat.git(&["checkout", "-q", "--detach"]);
+    common::hook(&boat, "pre-commit", "git symbolic-ref HEAD refs/heads/side");
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    assert_eq!(kind(commit(&repository, "Two", &["a"]).await), FailureKind::ChangedMeanwhile);
+    assert_eq!((boat.id("main"), boat.id("side")), (first.clone(), first.clone()));
+    assert_eq!((repository.undos().await.unwrap(), read(&boat, "a").as_str()), (vec![], "2\n"));
+
+    // A branch that begins at the new commit is none it came to by mistake.
+    boat.git(&["checkout", "-q", "--detach"]);
+    fs::remove_file(boat.git_dir().join("hooks/pre-commit")).unwrap();
+    common::hook(&boat, "post-commit", "git branch later && git symbolic-ref HEAD refs/heads/later");
+    let repository = harbour.open(&boat).await;
+    let made = commit(&repository, "Two", &["a"]).await.unwrap();
+    assert_eq!((boat.id("later"), boat.id("later~1")), (made.id, first));
+}
+
+#[tokio::test]
+async fn files_that_were_looked_at_go_in_only_as_they_were() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.write("b", "1\n");
+    let first = boat.commit("One");
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    let looked = Some(repository.look_at(&[path("a")]).await.unwrap());
+    let wanted = CommitRequest { looked, ..request(&repository, "Two", &["a"]).await };
+    // It would be deleted, though nobody touched it on the disk.
+    boat.git(&["rm", "-q", "--cached", "a"]);
+    assert_eq!(kind(repository.commit(&wanted, &Control::default()).await), FailureKind::ChangedMeanwhile);
+    boat.git(&["reset", "-q", "--", "a"]);
+    boat.write("b", "another file\n");
+    let made = repository.commit(&wanted, &Control::default()).await.unwrap();
+    assert_eq!((boat.id("HEAD~1"), boat.git(&["show", "--format=", "--name-only"]).as_str()), (first, "a"));
+
+    repository.take_back(made.undo, &Control::default()).await.unwrap();
+    let again = CommitRequest { looked: Some(repository.look_at(&[path("a")]).await.unwrap()), ..wanted };
+    boat.write("a", "2 and more\n");
+    assert_eq!(kind(repository.commit(&again, &Control::default()).await), FailureKind::ChangedMeanwhile);
+}
+
 #[tokio::test]
 async fn a_commit_without_a_name_is_refused() {
     let harbour = Harbour::new();

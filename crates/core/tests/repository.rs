@@ -546,3 +546,51 @@ async fn the_message_of_a_merge_is_no_draft_afterwards() {
         assert_eq!(repo.draft().map(|draft| draft.summary), typed_since.then(|| next.summary));
     }
 }
+
+/// `a` has two new lines, and the second was taken out. What the list and the choice look like a moment later is no matter to the one who pressed the button.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_after_a_question_has_what_was_seen_or_is_not_made() {
+    for meanwhile in ["nothing", "a new file", "a new line", "a whole file", "another branch", "another commit"] {
+        let yard = yard();
+        let root = yard.boat("lamp", &[("a", "1\n2\n3\n"), ("b", "one\n")]);
+        yard.git(&root, &["branch", "bow"]);
+        fs::write(root.join("a"), "1\nkeep\n2\nleave\n3\n").unwrap();
+        fs::write(root.join("b"), "two\n").unwrap();
+        let repo = yard.open(&root).await;
+        let diff = view(&repo, "a").await;
+        let leave = diff.window(0, 20).into_iter().find_map(|row| match row {
+            DiffRow::Line(cell) if cell.text == "leave" => cell.place,
+            _ => None,
+        });
+        let (hunk, line) = leave.unwrap();
+        repo.choose_lines(&diff, hunk, &[line], false);
+        let seen = repo.seen().await.unwrap();
+        assert!(repo.seen().await.unwrap() == seen);
+        assert!(!format!("{seen:?}").contains("keep"));
+
+        match meanwhile {
+            "a new file" => fs::write(root.join("new"), "1\n").unwrap(),
+            "a new line" => fs::write(root.join("a"), "1\nkeep\n2\nleave\n3\nlate\n").unwrap(),
+            "a whole file" => fs::write(root.join("b"), "two and more\n").unwrap(),
+            "another branch" => drop(yard.git(&root, &["switch", "-q", "bow"])),
+            "another commit" => drop(yard.git(&root, &["commit", "-q", "--allow-empty", "-m", "second"])),
+            _ => {}
+        }
+        // The list and the choice follow, and a commit without what was seen would take the new line.
+        repo.refresh().await.unwrap();
+        let head = yard.git(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(repo.seen().await.unwrap() == seen, meanwhile == "nothing", "{meanwhile}");
+
+        let text = CommitText { summary: "Seen".into(), ..CommitText::default() };
+        let answer = run(&repo, Command::Commit(text, CommitOptions { seen: Some(seen), ..CommitOptions::default() })).await;
+        if ["nothing", "a new file"].contains(&meanwhile) {
+            assert!(matches!(answer, Ok(Outcome::Done(_))), "{meanwhile}: {answer:?}");
+            assert_eq!(yard.git(&root, &["show", "--format=%s", "--name-only"]), "Seen\n\na\nb");
+            assert_eq!(yard.git(&root, &["show", "HEAD:a"]), "1\nkeep\n2\n3");
+        } else {
+            assert_eq!(answer.unwrap_err().kind, FailureKind::ChangedMeanwhile, "{meanwhile}");
+            assert_eq!(yard.git(&root, &["rev-parse", "HEAD"]), head, "{meanwhile}");
+            assert_eq!(yard.git(&root, &["diff", "--cached", "--name-only"]), "", "{meanwhile}");
+        }
+    }
+}

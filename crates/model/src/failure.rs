@@ -69,6 +69,8 @@ pub enum FailureKind {
     BranchDamaged,
     /// Git LFS is needed and not there.
     LfsMissing,
+    /// The content of this large file (Git LFS) is not on this computer.
+    LargeFileMissing(RepoPath),
     /// The disk is full.
     DiskFull,
     /// The system did not allow it.
@@ -172,6 +174,7 @@ impl Failure {
             | K::Exists(_)
             | K::BranchDamaged
             | K::LfsMissing
+            | K::LargeFileMissing(_)
             | K::AccessDenied(_)
             | K::NoTrash
             | K::Unknown => &[],
@@ -218,6 +221,7 @@ impl fmt::Display for Failure {
             K::ContentMissing => write!(f, "Some contents were left out when this repository was cloned. Fetch them to go on."),
             K::BranchDamaged => write!(f, "The branch you are on is damaged and can't be read. Nothing was changed."),
             K::LfsMissing => write!(f, "This repository needs Git LFS, which is not installed."),
+            K::LargeFileMissing(file) => write!(f, "The content of the large file {file} is not on this computer."),
             K::DiskFull => write!(f, "The disk is full."),
             K::AccessDenied(path) => write!(f, "The system does not allow access to {}.", path.display()),
             K::NoTrash => write!(f, "There is no trash for this folder."),

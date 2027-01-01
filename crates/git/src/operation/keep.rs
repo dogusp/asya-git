@@ -104,6 +104,35 @@ const TAKES: &[(Takes, &str)] = &[
     (Takes::Solve, "solve"),
 ];
 
+/// What a file belongs to that is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeptFrom {
+    /// What was staged, before the index changed.
+    Staged,
+    /// The file as it stood on the disk before its conflict was solved.
+    Solving,
+    /// The file as it stood before a merge or the like was given up, or a commit of it was left out.
+    GivingUp,
+    /// The file as it stood in conflict before it was discarded.
+    Discarding,
+    /// A stash that was dropped, replaced or brought back.
+    Stashed,
+    /// Changes that a reset put away.
+    PutAway,
+    /// What was staged in a worktree that was removed.
+    Worktree,
+}
+
+const FROM: &[(KeptFrom, &str)] = &[
+    (KeptFrom::Staged, "staged"),
+    (KeptFrom::Solving, "solving"),
+    (KeptFrom::GivingUp, "giving-up"),
+    (KeptFrom::Discarding, "discarding"),
+    (KeptFrom::Stashed, "stashed"),
+    (KeptFrom::PutAway, "put-away"),
+    (KeptFrom::Worktree, "worktree"),
+];
+
 /// Whether it can be taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UndoState {
@@ -111,7 +140,7 @@ pub enum UndoState {
     Ready,
     /// The operation still waits for the user, or it was cut off.
     Unfinished,
-    /// Not by one step: the contents are kept, in [`Undo::kept`], and can be looked at.
+    /// Not by one step: the contents are kept and can be looked at with [`Repository::kept`].
     OnlyKept,
 }
 
@@ -132,7 +161,7 @@ pub struct Undo {
     pub before: Option<ObjectId>,
     /// And after it.
     pub after: Option<ObjectId>,
-    /// Commits that hold contents nothing else may hold.
+    /// Commits and trees that hold contents nothing else may hold. [`Repository::kept`] says what is in them.
     pub kept: Vec<ObjectId>,
 }
 
@@ -144,6 +173,16 @@ pub(super) struct Move {
     pub(super) after: Option<ObjectId>,
 }
 
+/// Files as they were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Stand {
+    pub(super) of: KeptFrom,
+    /// A tree, a commit of ours that holds one, or a stash.
+    pub(super) id: ObjectId,
+    /// Commits that have most of it as well: only what none of them has is told. With none of them all of it is.
+    pub(super) beside: Vec<ObjectId>,
+}
+
 /// Conflicts that were solved in one go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Solve {
@@ -151,7 +190,7 @@ pub(super) struct Solve {
     pub(super) at: String,
     /// A commit with the stages of the conflicts: `1/name`, `2/name` and `3/name`. Nothing else may have what git made for a conflict.
     pub(super) stages: ObjectId,
-    /// A commit with the files as they stood on the disk. It is among those that are kept.
+    /// A commit with the files as they stood on the disk. It is among the [`Record::files`].
     pub(super) held: ObjectId,
     /// What they were solved with.
     pub(super) files: Vec<(RepoPath, Entry)>,
@@ -169,6 +208,8 @@ pub(super) struct Record {
     pub(super) moves: Vec<Move>,
     /// The trees of the user's index before and after.
     pub(super) index: Option<(ObjectId, Option<ObjectId>)>,
+    /// The commit that was checked out, where nothing moves: what was staged is told beside it.
+    pub(super) head: Option<ObjectId>,
     /// Changes that were put away on the way and come back with it.
     pub(super) away: Option<ObjectId>,
     /// A stash and its message.
@@ -178,8 +219,10 @@ pub(super) struct Record {
     pub(super) message: Option<String>,
     /// What came in with a merge or was the new ground of a rebase: by this an operation that waits is known again.
     pub(super) other: Option<ObjectId>,
-    /// Commits or trees that are only kept.
+    /// Commits that are only kept.
     pub(super) kept: Vec<ObjectId>,
+    /// Files that are only kept, the newest last.
+    pub(super) files: Vec<Stand>,
     /// In the order they were solved.
     pub(super) solves: Vec<Solve>,
 }
@@ -202,12 +245,14 @@ impl Record {
             worktree: course.repository.layout().git_dir.clone(),
             moves: Vec::new(),
             index: None,
+            head: None,
             away: None,
             stash: None,
             settings: Vec::new(),
             message: None,
             other: None,
             kept: Vec::new(),
+            files: Vec::new(),
             solves: Vec::new(),
         }
     }
@@ -248,12 +293,17 @@ impl Record {
         if let Some((before, after)) = &self.index {
             lines.push(format!("index {before} {}", id(after)));
         }
+        lines.extend(self.head.iter().map(|head| format!("head {head}")));
         lines.extend(self.away.iter().map(|away| format!("away {away}")));
         lines.extend(self.stash.iter().map(|(stash, message)| format!("stash {stash} {}", hex(message))));
         lines.extend(self.settings.iter().map(|(key, value)| format!("setting {} {}", hex(key.as_bytes()), hex(value))));
         lines.extend(self.message.iter().map(|message| format!("message {}", hex(message.as_bytes()))));
         lines.extend(self.other.iter().map(|other| format!("other {other}")));
         lines.extend(self.kept.iter().map(|kept| format!("kept {kept}")));
+        for Stand { of, id, beside } in &self.files {
+            let of = FROM.iter().find(|(from, _)| from == of).map_or("", |(_, word)| word);
+            lines.push(beside.iter().fold(format!("files {of} {id}"), |line, id| format!("{line} {id}")));
+        }
         for Solve { at, stages, held, files } in &self.solves {
             lines.push(format!("solve {at} {stages} {held}"));
             lines.extend(files.iter().map(|(file, entry)| {
@@ -276,12 +326,14 @@ impl Record {
             worktree: PathBuf::new(),
             moves: Vec::new(),
             index: None,
+            head: None,
             away: None,
             stash: None,
             settings: Vec::new(),
             message: None,
             other: None,
             kept: Vec::new(),
+            files: Vec::new(),
             solves: Vec::new(),
         };
         let id = |word: &str| bytes::id(word.as_bytes());
@@ -297,12 +349,17 @@ impl Record {
                     record.moves.push(Move { name, before: maybe(before)?, after: maybe(after)? });
                 }
                 ["index", before, after] => record.index = Some((id(before)?, maybe(after)?)),
+                ["head", head] => record.head = Some(id(head)?),
                 ["away", away] => record.away = Some(id(away)?),
                 ["stash", stash, message] => record.stash = Some((id(stash)?, unhex(message)?)),
                 ["setting", key, value] => record.settings.push((String::from_utf8(unhex(key)?).ok()?, unhex(value)?)),
                 ["message", message] => record.message = Some(String::from_utf8(unhex(message)?).ok()?),
                 ["other", other] => record.other = Some(id(other)?),
                 ["kept", kept] => record.kept.push(id(kept)?),
+                ["files", of, files, ref beside @ ..] => {
+                    let of = FROM.iter().find(|(_, word)| *word == of)?.0;
+                    record.files.push(Stand { of, id: id(files)?, beside: beside.iter().map(|word| id(word)).collect::<Option<_>>()? });
+                }
                 ["solve", at, stages, held] => {
                     record.solves.push(Solve { at: at.to_owned(), stages: id(stages)?, held: id(held)?, files: Vec::new() });
                 }
@@ -339,19 +396,39 @@ impl Record {
     fn close(&mut self) {
         // The files as they were are kept anyway. The stages are of no use without the operation.
         self.solves.clear();
-        let held = self.holds().into_iter().cloned().collect();
-        self.kept = held;
-        (self.moves, self.index, self.away, self.stash, self.message) = (Vec::new(), None, None, None, None);
+        let mut files = self.stands();
+        // The newest stands last.
+        files.reverse();
+        let moved = std::mem::take(&mut self.moves).into_iter().filter_map(|moved| moved.before);
+        self.kept = moved.chain(std::mem::take(&mut self.kept)).collect();
+        self.files = files;
+        (self.index, self.head, self.away, self.stash, self.message) = (None, None, None, None, None);
         self.settings.clear();
         self.finished = true;
     }
 
+    /// All files as they were, the newest first.
+    pub(super) fn stands(&self) -> Vec<Stand> {
+        let before = self.head.as_ref().or_else(|| self.moves.first()?.before.as_ref());
+        let of = |of, id: &ObjectId, beside| Stand { of, id: id.clone(), beside };
+        let index = self.index.iter().map(|(index, _)| of(KeptFrom::Staged, index, before.cloned().into_iter().collect()));
+        let stash = self.stash.iter().map(|(stash, _)| of(KeptFrom::Stashed, stash, Vec::new()));
+        let away = self.away.iter().map(|away| of(KeptFrom::PutAway, away, Vec::new()));
+        index.chain(stash).chain(away).chain(self.files.iter().rev().cloned()).collect()
+    }
+
+    /// The commits that something moved away from, or that are only kept. A tag can be among them.
+    pub(super) fn commits(&self) -> impl Iterator<Item = &ObjectId> {
+        self.moves.iter().filter_map(|moved| moved.before.as_ref()).chain(&self.kept)
+    }
+
     /// All that must not get lost: commits, trees and tags.
     fn holds(&self) -> Vec<&ObjectId> {
-        let moves = self.moves.iter().filter_map(|moved| moved.before.as_ref());
+        let files = self.files.iter().map(|stand| &stand.id);
         let index = self.index.iter().map(|(before, _)| before);
         let stash = self.stash.iter().map(|(stash, _)| stash);
-        moves.chain(index).chain(&self.away).chain(stash).chain(&self.kept).chain(self.solves.iter().map(|solve| &solve.stages)).collect()
+        let stages = self.solves.iter().map(|solve| &solve.stages);
+        self.commits().chain(index).chain(&self.away).chain(stash).chain(files).chain(stages).collect()
     }
 }
 
@@ -428,6 +505,24 @@ impl Repository {
     }
 }
 
+impl Repository {
+    /// What kind each of these objects is. Those that are not there are left out: a ref can stand at nothing in a damaged repository.
+    pub(super) async fn kinds(&self, ids: &[&ObjectId]) -> Result<Vec<(ObjectId, String)>, Failure> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let question = ids.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
+        let answer = self.command("cat-file").option("--batch-check").input(question).done().await?;
+        let lines = answer.stdout.split(|&byte| byte == b'\n');
+        let kinds = lines.filter_map(|line| {
+            let mut words = line.split(|&byte| byte == b' ');
+            let (id, kind) = (bytes::id(words.next()?)?, bytes::text(words.next()?));
+            words.next().map(|_| (id, kind))
+        });
+        Ok(kinds.collect())
+    }
+}
+
 fn parse(record: &[&[u8]]) -> Option<Kept> {
     let [name, id, made, text] = record[..] else { return None };
     let number = bytes::number(name.strip_prefix(UNDO.as_bytes())?)?;
@@ -439,7 +534,8 @@ fn shown(kept: Kept) -> Undo {
     let state = record.state();
     let only = if let [only] = &record.moves[..] { Some(only.clone()) } else { None };
     let (reference, before, after) = only.map_or((None, None, None), |only| (only.name, only.before, only.after));
-    let kept = record.kept.into_iter().chain(record.stash.map(|(stash, _)| stash)).chain(record.away).collect();
+    let files = record.files.into_iter().map(|stand| stand.id);
+    let kept = record.kept.into_iter().chain(files).chain(record.stash.map(|(stash, _)| stash)).chain(record.away).collect();
     Undo { number, takes: record.takes, state, made, reference, before, after, kept }
 }
 
@@ -591,20 +687,9 @@ impl Course<'_> {
         Ok(bytes::id(bytes::one_answer(&answer.stdout)).ok_or(Malformed("the id of a commit"))?)
     }
 
-    /// What kind each of these objects is. Those that are not there are left out: a ref can stand at nothing in a damaged repository.
+    /// [`Repository::kinds`]
     pub(super) async fn kinds(&self, ids: &[&ObjectId]) -> Result<Vec<(ObjectId, String)>, Failure> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let question = ids.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
-        let answer = self.repository.command("cat-file").option("--batch-check").input(question).done().await?;
-        let lines = answer.stdout.split(|&byte| byte == b'\n');
-        let kinds = lines.filter_map(|line| {
-            let mut words = line.split(|&byte| byte == b' ');
-            let (id, kind) = (bytes::id(words.next()?)?, bytes::text(words.next()?));
-            words.next().map(|_| (id, kind))
-        });
-        Ok(kinds.collect())
+        self.repository.kinds(ids).await
     }
 
     async fn keep_tags(&self, kept: &Kept) -> Result<(), Failure> {
@@ -843,12 +928,14 @@ mod tests {
                 Move { name: None, before: None, after: Some(id("2")) },
             ],
             index: Some((id("3"), None)),
+            head: None,
             away: Some(id("4")),
             stash: Some((id("5"), b"On main: x\ny".to_vec())),
             settings: vec![("remote.a b.url".into(), Vec::new())],
             message: Some("One\n\n# two\n".into()),
             other: Some(id("7")),
-            kept: vec![id("6")],
+            kept: vec![id("a")],
+            files: vec![Stand { of: KeptFrom::Solving, id: id("6"), beside: vec![id("1"), id("b")] }],
             solves: vec![Solve {
                 at: "merge/-".into(),
                 stages: id("8"),
@@ -862,7 +949,7 @@ mod tests {
     fn what_is_written_is_read() {
         let full = record();
         assert_eq!(Record::read(&full.write()), Some(full.clone()));
-        assert_eq!(full.holds().len(), 6);
+        assert_eq!(full.holds().len(), 7);
         assert_eq!(full.state(), UndoState::Ready);
         let kept = Record { moves: Vec::new(), index: None, stash: None, settings: Vec::new(), ..full.clone() };
         assert_eq!(kept.state(), UndoState::Ready);
@@ -872,14 +959,30 @@ mod tests {
             let one = Record { takes: *takes, ..record() };
             assert_eq!(Record::read(&one.write()).unwrap().takes, *takes);
         }
+        for (of, _) in FROM {
+            let mut one = Record { head: record().away, ..record() };
+            one.files[0] = Stand { of: *of, beside: Vec::new(), ..one.files[0].clone() };
+            assert_eq!(Record::read(&one.write()), Some(one));
+        }
     }
 
     #[test]
     fn one_that_is_closed_keeps_everything() {
         let mut closed = record();
         let held: Vec<_> = Record { solves: Vec::new(), ..record() }.holds().into_iter().cloned().collect();
+        let stands = closed.stands();
+        assert_eq!(
+            stands.iter().map(|stand| stand.of).collect::<Vec<_>>(),
+            [KeptFrom::Staged, KeptFrom::Stashed, KeptFrom::PutAway, KeptFrom::Solving]
+        );
+        assert_eq!(stands[0].beside, [closed.moves[0].before.clone().unwrap()]);
         closed.close();
-        assert_eq!((closed.kept.clone(), closed.state()), (held, UndoState::OnlyKept));
+        let sorted = |mut ids: Vec<ObjectId>| {
+            ids.sort();
+            ids
+        };
+        assert_eq!(sorted(closed.holds().into_iter().cloned().collect()), sorted(held));
+        assert_eq!((closed.stands(), closed.state()), (stands, UndoState::OnlyKept), "and it is still known what each is");
         assert_eq!(Record::read(&closed.write()), Some(closed));
     }
 

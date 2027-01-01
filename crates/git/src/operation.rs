@@ -23,6 +23,7 @@ mod discard;
 mod index;
 mod join;
 mod keep;
+mod kept;
 mod missing;
 mod remote;
 mod reset;
@@ -65,7 +66,8 @@ pub use commit::{Commit as CommitRequest, Committed, Part, Picked};
 pub use conflict::{Side, Solved};
 pub use discard::{Discarded, Gone, SeenChanges, ToTrash, Trashed};
 pub use join::{Ahead, Joined, MergeKind};
-pub use keep::{Takes, Undo, UndoState};
+pub use keep::{KeptFrom, Takes, Undo, UndoState};
+pub use kept::{KeptFile, KeptKind, KeptWork};
 pub use remote::{Fetched, Lease, Pull, Pulled, Push};
 pub use reset::ResetKind;
 pub use rewrite::Step;
@@ -244,11 +246,15 @@ impl<'a> Course<'a> {
 
     /// Once more right before something is written, without reading all files again. Another program does not wait for its turn.
     pub(crate) async fn is_still_on(&self, on: Option<&BranchName>, seen: Option<&ObjectId>) -> Result<(), Failure> {
-        // 1: `HEAD` stands at a commit itself.
-        let named = self.repository.command("symbolic-ref").options(&["--quiet", "HEAD"]).done_with(&[0, 1]).await?;
-        let branch = RefName::new(bytes::one_answer(&named.stdout)).ok().and_then(|name| name.branch());
-        let is_same = branch.as_ref() == on && self.at(None).await?.as_ref() == seen;
+        let is_same = self.checked_out().await?.as_ref() == on && self.at(None).await?.as_ref() == seen;
         if is_same { Ok(()) } else { Err(Failure::new(FailureKind::ChangedMeanwhile)) }
+    }
+
+    /// The branch `HEAD` names.
+    pub(crate) async fn checked_out(&self) -> Result<Option<BranchName>, Failure> {
+        // 1: it stands at a commit itself.
+        let named = self.repository.command("symbolic-ref").options(&["--quiet", "HEAD"]).done_with(&[0, 1]).await?;
+        Ok(RefName::new(bytes::one_answer(&named.stdout)).ok().and_then(|name| name.branch()))
     }
 
     /// Files that would be written over or taken away although Git does not know them, if the working tree goes from one commit to another. Git itself

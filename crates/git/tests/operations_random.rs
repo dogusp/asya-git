@@ -120,8 +120,17 @@ async fn step(
         5 | 6 => {
             let files = now.changes.iter().skip(one % 2).map(|change| Picked { file: Wanted::from(change), part: Part::Whole }).collect();
             let on = now.head.branch().cloned();
-            let commit =
-                CommitRequest { text: text("More"), files, on, seen: head, amend: two == 0, sign_off: false, hooks: true, empty: false };
+            let commit = CommitRequest {
+                text: text("More"),
+                files,
+                looked: None,
+                on,
+                seen: head,
+                amend: two == 0,
+                sign_off: false,
+                hooks: true,
+                empty: false,
+            };
             repository.commit(&commit, control).await?;
         }
         7 => {

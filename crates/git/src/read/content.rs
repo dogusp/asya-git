@@ -102,7 +102,7 @@ impl Repository {
     }
 
     /// How many bytes each of these objects has; none for one that is not there.
-    pub(super) async fn sizes(&self, ids: &[&ObjectId]) -> Result<Vec<Option<u64>>, Failure> {
+    pub(crate) async fn sizes(&self, ids: &[&ObjectId]) -> Result<Vec<Option<u64>>, Failure> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }

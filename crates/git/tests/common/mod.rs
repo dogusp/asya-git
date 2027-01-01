@@ -212,7 +212,7 @@ pub(crate) async fn request(repository: &Repository, summary: &str, names: &[&st
     let files = changes(repository, names).await.iter().map(|change| Picked { file: Wanted::from(change), part: Part::Whole }).collect();
     let head = status(repository).await.head;
     let (on, seen) = (head.branch().cloned(), head.commit().cloned());
-    CommitRequest { text: text(summary), files, on, seen, amend: false, sign_off: false, hooks: true, empty: false }
+    CommitRequest { text: text(summary), files, looked: None, on, seen, amend: false, sign_off: false, hooks: true, empty: false }
 }
 
 pub(crate) async fn commit(repository: &Repository, summary: &str, names: &[&str]) -> Result<Committed, Failure> {

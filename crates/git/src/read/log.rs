@@ -60,6 +60,20 @@ impl Repository {
         Ok(parse(&answer.stdout)?)
     }
 
+    /// The commits these lead to, tags among them, that are on no branch, here or at a remote, at no tag, and not in what any worktree has checked out:
+    /// the newest first, at most `count`.
+    pub(crate) async fn on_no_branch(&self, ids: &[&ObjectId], count: usize) -> Result<Vec<Commit>, Failure> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let question = ids.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
+        // `--all` without any ref is `HEAD` of every worktree, and none where nothing was committed yet. Our own refs must not count. The second `--not` ends
+        // the first also for a git before 2.42, where it is not said whether it holds for the input.
+        let others = ["--not", "--exclude=refs/*", "--all", "--branches", "--remotes", "--tags", "--not", "--stdin"];
+        let answer = self.command("log").options(PLAIN).number("--max-count=", count).options(&others).input(question).done().await?;
+        Ok(parse(&answer.stdout)?)
+    }
+
     /// How many commits only the first has, and how many only the second.
     ///
     /// # Errors

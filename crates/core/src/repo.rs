@@ -258,6 +258,33 @@ impl Repo {
         }
     }
 
+    /// Like [`read`](Self::read), for what leaves something behind: it is not done again because a command ended meanwhile.
+    pub(crate) async fn once<T, F>(&self, ask: impl Fn(Repository) -> F) -> Result<T, Failure>
+    where
+        F: Future<Output = Result<T, Failure>>,
+    {
+        let asked = || async {
+            let engine = self.engine();
+            engine.is_there().await?;
+            ask(engine.repository.clone()).await
+        };
+        let done = async {
+            match asked().await {
+                // That is said before git starts, so nothing was done yet.
+                Err(failure) if failure.kind == FailureKind::NotTrusted => {
+                    self.open_again().await?;
+                    asked().await
+                }
+                answer => answer,
+            }
+        };
+        tokio::select! {
+            biased;
+            () = self.0.left.cancelled() => Err(Failure::new(FailureKind::Cancelled)),
+            answer = done => answer,
+        }
+    }
+
     /// Something of its configuration or its hooks is new. It goes on by itself if the user agreed to exactly that before.
     async fn open_again(&self) -> Result<(), Failure> {
         match self.0.core.way_into(self.0.id, &self.0.entry).await? {

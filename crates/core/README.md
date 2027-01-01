@@ -10,7 +10,7 @@ The only way from the interface to a repository or a service. No Qt in here.
   It can be dropped at any time. A method without `async` answers from memory and may be called on Qt's thread.
 - **Changing** is a `Command` for `Repo::run`, through `asking::work(command.words(), thread, move |stop| async move { repo.run(command, stop).await }, …)`. Commands of a
   repository wait for each other. `clone_repository`, `create`, `clone_again`, `publish`, `fork` and `trash_folder` also write: they go through `asking::work` as well.
-- **The answer** is `Outcome::Done` (banner `words`, the way back `undo` for `Command::TakeBack`, `kept` for what can only be looked at in `Repo::undos`, `notes`, which are **always shown**, and
+- **The answer** is `Outcome::Done` (banner `words`, the way back `undo` for `Command::TakeBack`, `kept` for what can only be looked at with `Repo::kept`, `notes`, which are **always shown**, and
   sometimes an `ask` for what is left: then the dialog opens as well), `Outcome::Ask` (open the dialog; `ReplaceStash` and `NoTrash` carry the command that is run
   after a yes, for the others the same command is run again with the answer in it), or a `Failure` with its ways out, for `notices::failed`. The status was looked at anew by then: after
   `ChangedMeanwhile` the list is right again, and the user is told to look at it.
@@ -20,6 +20,9 @@ The only way from the interface to a repository or a service. No Qt in here.
   taken out of the commit stays out as long as the app runs, also if another repository or worktree was open in between.
 - **A command counts for the branch the window showed** when `run` began. If another is checked out by its turn, the answer is `ChangedMeanwhile`. `Ask::Diverged` names its branch, and
   the answer is `PullInto(branch, way)`. The engine looks once more right before a commit is written or undone: two branches can stand at the same commit.
+- **A question before a commit:** take `repo.seen().await` at the press and give it along, `CommitOptions { seen: Some(seen), .. }`. Exactly those files and lines are committed, on that branch
+  and after that commit; if something of it changed while the question stood open, the answer is `ChangedMeanwhile`. Take it anew when the user presses again. If `seen()` is none, nothing is
+  committed. Without it a commit takes what is chosen when `run` begins.
 - **The draft** is forgotten by the core alone, and only once its message is in a commit: after `Commit`, and after `GoOn` with a message if the draft still says what was sent. An amend
   never touches it. What is typed meanwhile stays.
 - **The last commit** for the box is `Repo::last_commit() -> Option<LastCommit { commit, pushed }>`, at `Changed(Refs)` and `Changed(Settings)`. It can be undone at `Pushed::No` and
@@ -28,6 +31,11 @@ The only way from the interface to a repository or a service. No Qt in here.
   the diff is asked again.
 - **Copying from a diff:** `DiffView::text_of(cell.place, cell.numbers)` has the whole line, also of one that is cut or stands between the hunks.
 - **Where it was forked from:** `Repo::forked_from` from memory; `NotKnown` is no "no". It is known after the first `Changed(Service)`.
+- **What is kept:** `Repo::kept(number)` of any entry of `undos` has the `commits` that are on no branch or tag any more (at most 50, `more_commits`) and the `files` as they were
+  (at most 1000, `more_files`), each a `KeptFile { path, of, kind, size, object }`: `of` says what it belongs to (`KeptFrom`), and one that stood there in two ways is there twice.
+  `Repo::save_kept(number, &file, &to)` saves one under a whole name that is still free, else `Exists`: choose another and ask again. Any size, no command; show that it works, and drop the future
+  to stop it. A `Submodule` has nothing to save, so it gets no button. `LargeFileMissing` says that only Git LFS's note of a file is here.
+- **Conflicts taken back:** while older ones of the same number can follow, `Done.undo` is that number again and the words say it. Otherwise nothing is there to undo.
 - **Repositories among the files** are never deleted for good. Ask `Repo::repositories_among(files)` before "Discard" and "Discard all" and name them as repositories; those
   that could not go to a trash stay, and a note says so.
 - **A `Repo` is one folder** and never becomes another worktree. If that folder is gone, everything answers `RepositoryGone` and `Event::Gone` comes.
@@ -59,6 +67,7 @@ The only way from the interface to a repository or a service. No Qt in here.
 | A folder of somebody else §5 | an `OwnedByOther(folder)` failure. The question says that the answer counts for every program that uses Git | `Core::trust_owner(folder)`, then the same again | |
 | Conflicts §5 | `status().conflicts()`, `status().operation` | `SolveWith`, `MarkSolved` (may ask `Marks` or `ChooseSide`), `GoOn`, `Skip`, `GiveUp` | `Changed(Status)` |
 | SSH host, passphrase, other questions §5 | the `About` of the event | `Core::answer(number, reply)`; close at `AskedNoMore` | `Asked`, `AskedNoMore` |
+| Bring something back §9 | `undos`, `kept` | `TakeBack`; `Repo::save_kept` | `Changed(Refs)` |
 | Lock in the way §5 | `Repo::lock(path)` of a `Locked` failure, shows its age | `RemoveLock` | |
 | Sign-in §5, first start §7 | `Core::sign_in`: `address`, `code`, `stopper` | `SigningIn::finish`; say so if it is `Kept::UntilExit` | `Accounts`, `SignInAgain` |
 | Notifications §6 | | the app's own `Notifier` shows a `News` while the window is not looked at; a click opens its `page` | `News` |

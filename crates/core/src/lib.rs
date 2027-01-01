@@ -22,6 +22,7 @@ mod own_settings;
 mod parts;
 mod polling;
 mod possible;
+mod press;
 mod questions;
 mod reaching;
 mod reading;
@@ -45,9 +46,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use asya_for_git_auth::{Client, Kept, Revoked, Server, Stop, callback_address};
 pub use asya_for_git_diff::{Class, Expand, Mark as HiddenMark, MarkKind, Match, Matches, Place as DiffPlace, Side as DiffSide, View};
 pub use asya_for_git_git::{
-    Ahead, Carry, Checkout, CloneRequest, Compared, ConfigKey, Delete, FileChange, Git, Identity, Ignored, Install, Leaving, LockFile,
-    MergeKind, MergePreview, NewRepository as NewLocalRepository, Program, Pull, PullBranch, ReadDiff, ResetKind, Scope, SeenChanges,
-    Setting, Side, Starts, Step, Switch, Takes, Undo, UndoState, Wanted,
+    Ahead, Carry, Checkout, CloneRequest, Compared, ConfigKey, Delete, FileChange, Git, Identity, Ignored, Install, KeptFile, KeptFrom,
+    KeptKind, KeptWork, Leaving, LockFile, MergeKind, MergePreview, NewRepository as NewLocalRepository, Program, Pull, PullBranch,
+    ReadDiff, ResetKind, Scope, SeenChanges, Setting, Side, Starts, Step, Switch, Takes, Undo, UndoState, Wanted,
 };
 pub use asya_for_git_helper::{About, UnknownHost};
 pub use asya_for_git_services::{Checks, Mark as PageMark, Page, Picture, Place, Talk};
@@ -65,6 +66,7 @@ pub use self::{
     parts::{Parts, Shelf, Tell, Trash},
     polling::News,
     possible::{Action, Possible},
+    press::Seen,
     questions::Reply,
     reading::{CommitRow, DiffWish, History, HistoryOf, LastCommit, Pictures, Pushed, Replaced},
     repo::{Repo, Running},

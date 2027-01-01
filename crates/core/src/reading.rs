@@ -8,7 +8,8 @@ use std::{
 
 use asya_for_git_diff::{Limits, WholeFile};
 use asya_for_git_git::{
-    Ahead, Compared, ConfigKey, Content, DiffOptions, FileChange, Identity, Leaving, LockFile, Repository, Setting, Undo, Wanted,
+    Ahead, Compared, ConfigKey, Content, DiffOptions, FileChange, Identity, KeptFile, KeptWork, Leaving, LockFile, Repository, Setting,
+    Undo, Wanted,
 };
 use asya_for_git_model::{
     BranchName, Commit, DiffContent, Failure, FailureKind, ObjectId, RefName, Remote, RepoPath, Revision, SignatureState, Stash, Status,
@@ -432,6 +433,24 @@ impl Repo {
     /// What `git` says.
     pub async fn undos(&self) -> Result<Vec<Undo>, Failure> {
         self.read(|repository| async move { repository.undos().await }).await
+    }
+
+    /// What is kept under the number of an [`Undo`]: the commits that are nowhere else, and the files as they were.
+    ///
+    /// # Errors
+    /// What `git` says; `ChangedMeanwhile` if nothing is kept under it any more.
+    pub async fn kept(&self, number: u64) -> Result<KeptWork, Failure> {
+        self.read(|repository| async move { repository.kept(number).await }).await
+    }
+
+    /// Saves one of these files to a place where nothing is, whatever its size. It is no [`Command`](crate::Command): nothing of the repository changes, and no
+    /// command is waited for. Dropping the future stops it, and then nothing of the file is left.
+    ///
+    /// # Errors
+    /// `Exists` if anything is at `to`; `LargeFileMissing` if the content of a large file (Git LFS) is not here; `ContentMissing` in a partial clone;
+    /// `ChangedMeanwhile` if nothing is kept under this number any more; `Unknown` with the reason for a submodule, and for a link on Windows.
+    pub async fn save_kept(&self, number: u64, file: &KeptFile, to: &Path) -> Result<(), Failure> {
+        self.once(|repository| async move { repository.save_kept(number, file, to).await }).await
     }
 
     /// What a merge of this would do: for the dialogs, the comparison, and a preview of a pull request.

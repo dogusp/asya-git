@@ -7,8 +7,8 @@ use std::{
 };
 
 use asya_for_git_git::{
-    Carry, CommitRequest, Control, Discarded, Gone, Joined, Lease, Pulled, Push, Removed, Repository, Solved, Switch, Switched, ToTrash,
-    Trashed,
+    Carry, CommitRequest, Control, Discarded, Gone, Joined, Lease, Picked, Pulled, Push, Removed, Repository, Solved, Switch, Switched,
+    Takes, ToTrash, Trashed, Undo, UndoState,
 };
 use asya_for_git_model::{
     BranchName, Change, CommitText, Failure, FailureKind, Head, OperationKind, Person, RemoteAddress, RemoteName, RepoPath, Status,
@@ -17,7 +17,7 @@ use asya_for_git_model::{
 use asya_for_git_store::{Draft, Moment, OnSwitch};
 
 use crate::{
-    Ask, Command, CommitOptions, Done, Note, Outcome, Repo, Trash, Waiting,
+    Ask, Command, CommitOptions, Done, Note, Outcome, Repo, Seen, Trash, Waiting,
     command::{commits_of, files_of, short},
     lock,
     reaching::Line,
@@ -36,6 +36,17 @@ fn said(words: impl Into<String>, undo: Option<u64>) -> Result<Outcome, Failure>
 /// The engine keeps what was there, but can't put it back in one step.
 fn only_kept(words: impl Into<String>, kept: Option<u64>) -> Result<Outcome, Failure> {
     Ok(Outcome::Done(Done { words: words.into(), kept, ..Done::default() }))
+}
+
+/// Conflicts that were solved one after the other have one number. The one that was solved last is back, and the same number is good for those before it.
+async fn taken_back(git: &Repository, number: u64, control: &Control) -> Result<Outcome, Failure> {
+    let undo = git.take_back(number, control).await?;
+    let is_older = |undo: &Undo| undo.number == number && undo.takes == Takes::Solve && undo.state == UndoState::Ready;
+    // It was taken back, whatever this answers. The list of what can be taken back shows the others too.
+    if undo.is_none() && git.undos().await.is_ok_and(|undos| undos.iter().any(is_older)) {
+        return said("The conflict is back. What was solved before it can be taken back too.", Some(number));
+    }
+    said("It was taken back.", undo)
 }
 
 fn note(text: impl Into<String>, failure: Option<Failure>) -> Note {
@@ -176,17 +187,26 @@ impl Taken {
     fn branch(&self) -> Option<&BranchName> {
         self.status()?.head.branch()
     }
+
+    /// The files and lines that go into a commit.
+    pub(crate) fn picks(&self) -> Option<Vec<Picked>> {
+        Some(self.selection.picked(self.status()?))
+    }
 }
 
 /// The user looked at one branch, and the command would change another: somebody switched in between, or a command that was given before. Two branches can stand at the
 /// same commit, so a commit that was seen does not say which one was meant.
 async fn is_for_what_was_seen(git: &Repository, command: &Command, taken: &Taken) -> Result<(), Failure> {
+    let pressed = if let Command::Commit(_, options) = command { options.seen.as_ref() } else { None };
     let wanted = match command {
         Command::PullInto(branch, _) => Some(branch),
-        command if command.is_for_what_is_checked_out() => taken.branch(),
+        command if command.is_for_what_is_checked_out() => pressed.map_or_else(|| taken.branch(), Seen::branch),
         _ => return Ok(()),
     };
-    if git.status(1).await?.status.head.branch() == wanted { Ok(()) } else { Err(changed_meanwhile()) }
+    let now = git.status(1).await?.status;
+    // What waits was seen too.
+    let waits_the_same = pressed.is_none_or(|pressed| pressed.operation() == now.operation.as_ref());
+    if waits_the_same && now.head.branch() == wanted { Ok(()) } else { Err(changed_meanwhile()) }
 }
 
 /// Whether the draft is the message that was sent. The box can store it a moment after the button was pressed.
@@ -380,7 +400,7 @@ impl Repo {
             Command::DeleteTag(name, remote) => {
                 said(format!("Deleted the tag {name}."), Some(git.delete_tag(name, remote.as_ref(), control).await?))
             }
-            Command::TakeBack(number) => said("It was taken back.", git.take_back(*number, control).await?),
+            Command::TakeBack(number) => taken_back(git, *number, control).await,
             Command::Fetch(only) => self.fetch(only.as_ref(), git, line).await,
             Command::Pull(_) | Command::PullInto(..) => {
                 let how = match command {
@@ -479,15 +499,21 @@ impl Repo {
         git: &Repository,
         control: &Control,
     ) -> Result<Outcome, Failure> {
-        let status = taken.status.as_ref().ok_or_else(changed_meanwhile)?;
-        let seen = status.head.commit();
+        let (on, seen, files, looked) = match &options.seen {
+            Some(seen) => (seen.branch(), seen.head(), seen.picks().to_vec(), Some(seen.looked().clone())),
+            None => {
+                let head = &taken.status().ok_or_else(changed_meanwhile)?.head;
+                (head.branch(), head.commit(), taken.picks().ok_or_else(changed_meanwhile)?, None)
+            }
+        };
         if options.amend.is_some() && options.amend.as_ref() != seen {
             return Err(changed_meanwhile());
         }
         let request = CommitRequest {
             text: text.clone(),
-            files: taken.selection.picked(status),
-            on: status.head.branch().cloned(),
+            files,
+            looked,
+            on: on.cloned(),
             seen: seen.cloned(),
             amend: options.amend.is_some(),
             sign_off: options.sign_off,

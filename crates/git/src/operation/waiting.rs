@@ -6,8 +6,8 @@
 use asya_for_git_model::{Change, Failure, FailureKind, ObjectId, Operation, OperationKind, RepoPath, Status, Tracking};
 
 use super::{
-    Control, Course, Joined, NO_FOLDER_RENAMES, Takes,
-    keep::{Kept, Record},
+    Control, Course, Joined, KeptFrom, NO_FOLDER_RENAMES, Takes,
+    keep::{Kept, Record, Stand},
 };
 use crate::{Repository, run::Output};
 
@@ -34,7 +34,7 @@ impl Repository {
         let before = course.staged_tree().await?;
         course.take_changes(None, changes.map(|change| (&change.path, change.from.as_ref(), change.kind))).await?;
         if course.staged_tree().await? != before {
-            kept.record.kept.push(before);
+            kept.record.files.push(Stand { of: KeptFrom::Staged, id: before, beside: sides(&status, &operation) });
             course.rewrite_record(&mut kept).await?;
         }
         course.go_on()?;
@@ -163,24 +163,33 @@ impl Course<'_> {
     async fn keep_solutions(&self, status: &Status, operation: &Operation, own: Option<&Kept>) -> Result<Option<u64>, Failure> {
         let files = tracked(status, |_| true);
         let own_commits: Option<&ObjectId> = status.head.commit().filter(|now| operation.before.as_ref() != Some(now));
-        let before = own.map_or(&[][..], |own| &own.record.kept);
-        if files.is_empty() && own_commits.is_none() && before.is_empty() {
+        let (before, stands) = own.map_or((&[][..], &[][..]), |own| (&own.record.kept[..], &own.record.files[..]));
+        if files.is_empty() && own_commits.is_none() && before.is_empty() && stands.is_empty() {
             return Ok(None);
         }
         let mut record = Record::new(self, Takes::Abort);
         record.kept.extend_from_slice(before);
+        record.files.extend_from_slice(stands);
         if !files.is_empty() {
-            record.kept.push(self.tree_with_disk(&files).await?);
+            let disk = self.tree_with_disk(&files).await?;
             // What is staged can be another version than the one on the disk. Files in conflict have none.
             let staged = self.tree_with_disk(&conflicts(status)).await?;
-            if !record.kept.contains(&staged) {
-                record.kept.push(staged);
+            let beside = sides(status, operation);
+            if staged != disk && !record.files.iter().any(|stand| stand.id == staged) {
+                record.files.push(Stand { of: KeptFrom::Staged, id: staged, beside: beside.clone() });
             }
+            record.files.push(Stand { of: KeptFrom::GivingUp, id: disk, beside });
         }
         record.kept.extend(own_commits.cloned());
         record.finished = true;
         Ok(Some(self.keep(record).await?.number))
     }
+}
+
+/// What is as one of them has it is the work of nobody here: the commit that is checked out, and in a merge the one that comes in.
+fn sides(status: &Status, operation: &Operation) -> Vec<ObjectId> {
+    let comes_in = operation.other.as_ref().filter(|_| matches!(operation.kind, OperationKind::Merge | OperationKind::Squash));
+    status.head.commit().into_iter().chain(comes_in).cloned().collect()
 }
 
 /// What waits and can be driven from here.

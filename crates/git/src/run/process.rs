@@ -10,6 +10,7 @@ pub(crate) mod system;
 use std::{
     collections::VecDeque,
     ffi::OsString,
+    fs::File,
     io,
     path::PathBuf,
     pin::pin,
@@ -57,6 +58,8 @@ pub(crate) struct Launch {
     pub(crate) folder: Option<PathBuf>,
     pub(crate) input: Vec<u8>,
     pub(crate) limit: usize,
+    /// Where its answer goes instead of to us. The limit does not count then.
+    pub(crate) into: Option<File>,
     pub(crate) progress: Option<UnboundedSender<Progress>>,
     /// Hears the lines of the error output that are no progress.
     pub(crate) live: Option<Live>,
@@ -98,7 +101,7 @@ pub(crate) enum LaunchError {
 }
 
 /// Runs a program to its end. If this future is dropped, the program is stopped as if it was cancelled, and its end is awaited in the background.
-pub(crate) async fn launch(launch: Launch) -> Result<Output, LaunchError> {
+pub(crate) async fn launch(mut launch: Launch) -> Result<Output, LaunchError> {
     if launch.cancel.is_cancelled() {
         return Ok(Output { code: None, end: End::Cancelled, stdout: Vec::new(), stderr: Vec::new() });
     }
@@ -106,7 +109,7 @@ pub(crate) async fn launch(launch: Launch) -> Result<Output, LaunchError> {
         None => (here(&launch), None),
         Some(host) => host.command(&launch).map(|(command, far)| (command, Some(far))).map_err(LaunchError::Start)?,
     };
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdout(launch.into.take().map_or_else(Stdio::piped, Stdio::from)).stderr(Stdio::piped());
     command.stdin(if launch.input.is_empty() { Stdio::null() } else { Stdio::piped() });
     let child = system::prepare(command).spawn().map_err(LaunchError::Start)?;
     let stop = launch.cancel.child_token();
@@ -493,6 +496,7 @@ mod tests {
                 folder: None,
                 input: Vec::new(),
                 limit: 1 << 20,
+                into: None,
                 progress: None,
                 live: None,
                 cancel: CancellationToken::new(),
@@ -518,6 +522,19 @@ mod tests {
         async fn input_that_nobody_reads_is_no_error() {
             let output = launch(Launch { input: vec![b'a'; 700_000], ..shell("exit 0") }).await.unwrap();
             assert_eq!(output.code, Some(0));
+        }
+
+        #[tokio::test]
+        async fn an_answer_for_a_file_has_no_limit() {
+            let mut file = tempfile::tempfile().unwrap();
+            let into = Some(file.try_clone().unwrap());
+            let input = vec![b'a'; 700_000];
+            let output = launch(Launch { input: input.clone(), limit: 10, into, ..shell("cat; echo err >&2") }).await.unwrap();
+            assert_eq!((output.code, output.end, output.stdout, output.stderr), (Some(0), End::Own, Vec::new(), b"err\n".to_vec()));
+            let mut written = Vec::new();
+            std::io::Seek::rewind(&mut file).unwrap();
+            std::io::Read::read_to_end(&mut file, &mut written).unwrap();
+            assert_eq!(written, input);
         }
 
         #[tokio::test]

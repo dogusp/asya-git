@@ -64,6 +64,7 @@ impl Harbour {
             folder: Some(self.folder.path().to_path_buf()),
             input: Vec::new(),
             limit: 1 << 20,
+            into: None,
             progress: None,
             live: None,
             cancel: CancellationToken::new(),

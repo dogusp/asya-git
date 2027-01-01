@@ -2,6 +2,7 @@
 
 use std::{
     ffi::OsString,
+    fs::File,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -119,6 +120,7 @@ pub(crate) struct Command {
     access: Access,
     input: Vec<u8>,
     limit: usize,
+    into: Option<File>,
     progress: Option<UnboundedSender<Progress>>,
     lines: Option<Sender<String>>,
     cancel: CancellationToken,
@@ -145,6 +147,7 @@ impl Command {
             access: Access::default(),
             input: Vec::new(),
             limit: LIMIT,
+            into: None,
             progress: None,
             lines: None,
             cancel: CancellationToken::new(),
@@ -287,6 +290,12 @@ impl Command {
         self
     }
 
+    /// Its answer goes into this file, however long it is, and not to us.
+    pub(crate) fn answers_into(mut self, file: File) -> Self {
+        self.into = Some(file);
+        self
+    }
+
     /// Stops git when the token is cancelled. The caller stays until git has ended. Dropping the future stops it too, but then nobody waits.
     pub(crate) fn cancelled_by(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
@@ -392,6 +401,7 @@ impl Command {
             folder: self.folder,
             input: self.input,
             limit: self.limit,
+            into: self.into,
             progress: self.progress,
             live: self.lines.map(|lines| Live::new(lines, key.as_ref().map(|key| key.expose_secret()))),
             cancel: self.cancel,

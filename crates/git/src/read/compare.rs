@@ -87,6 +87,13 @@ impl Repository {
         })
     }
 
+    /// The files that the second has and the first has not, or not so. Trees will do for both. No content is read.
+    pub(crate) async fn only_in(&self, first: &Revision, second: &Revision) -> Result<Vec<FileChange>, Failure> {
+        let options = ["-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--diff-filter=d"];
+        let answer = self.command("diff-tree").options(&options).value(first).value(second).no_paths().done().await?;
+        Ok(parse(&answer.stdout)?)
+    }
+
     /// The files that differ, or only one of them.
     pub(crate) async fn changed(&self, revisions: &[Revision], only: Option<&Wanted>) -> Result<Vec<FileChange>, Failure> {
         let command = || self.command("diff").options(&["--raw", "--no-abbrev", "-z"]).options(PLAIN);

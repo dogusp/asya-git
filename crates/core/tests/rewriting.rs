@@ -7,9 +7,10 @@ mod common;
 use std::{fs, path::Path};
 
 use asya_for_git_core::{
-    Action, Ask, Checkout, Command, Done, Event, HistoryOf, Opening, Outcome, Part, Repo, Side, Step, Switch, UndoState,
+    Action, Ask, Checkout, Command, Done, Event, HistoryOf, KeptFrom, MergeKind, Opening, Outcome, Part, Repo, Side, Step, Switch,
+    UndoState,
 };
-use asya_for_git_model::{CommitText, ObjectId, OperationKind, Revision, TagName};
+use asya_for_git_model::{CommitText, FailureKind, ObjectId, OperationKind, Revision, TagName};
 use common::{Yard, branch, commit, done, path, run, yard};
 
 fn id(yard: &Yard, root: &Path, name: &str) -> ObjectId {
@@ -86,6 +87,40 @@ async fn a_rebase_with_a_conflict_waits_and_is_given_up() {
     assert_eq!(id(&yard, &root, "HEAD"), before);
     assert!(repo.status().unwrap().operation.is_none() && repo.possible().can(Action::NewBranch));
     assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "2\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn solved_conflicts_are_looked_at_saved_and_taken_back_one_by_one() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "1\n"), ("b", "1\n")]);
+    let repo = yard.open(&root).await;
+    done(&repo, Command::CreateBranch { name: branch("bow"), from: None, follow: false, switch: None }).await;
+    fs::write(root.join("a"), "main\n").unwrap();
+    step(&repo, &root, "b", "main\n", "main").await;
+    done(&repo, Command::Switch { to: Switch::Branch(branch("bow")), carry: None }).await;
+    fs::write(root.join("a"), "bow\n").unwrap();
+    step(&repo, &root, "b", "bow\n", "bow").await;
+    let merge = Command::Merge { other: branch("main").to_ref(), seen: id(&yard, &root, "main"), kind: MergeKind::Merge };
+    assert!(matches!(run(&repo, merge).await, Ok(Outcome::Ask(Ask::Solve { conflicts, .. })) if conflicts.len() == 2));
+    fs::write(root.join("a"), "half\n").unwrap();
+    done(&repo, Command::SolveWith(path("a"), Side::Ours)).await;
+    let number = done(&repo, Command::SolveWith(path("b"), Side::Ours)).await.undo.unwrap();
+
+    let kept = repo.kept(number).await.unwrap();
+    let files: Vec<_> = kept.files.iter().map(|file| (file.path.to_string(), file.of)).collect();
+    assert_eq!(files, [("b".into(), KeptFrom::Solving), ("a".into(), KeptFrom::Solving)], "the newest first");
+    let copy = yard.path("copy");
+    repo.save_kept(number, &kept.files[1], &copy).await.unwrap();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "half\n");
+    assert_eq!(repo.save_kept(number, &kept.files[1], &copy).await.unwrap_err().kind, FailureKind::Exists("copy".into()));
+
+    let first = done(&repo, Command::TakeBack(number)).await;
+    assert_eq!((first.undo, repo.status().unwrap().conflicts().count()), (Some(number), 1));
+    assert!(first.words.contains("before it") && first.notes.is_empty(), "{first:?}");
+    let second = done(&repo, Command::TakeBack(number)).await;
+    assert_eq!((second.undo, repo.status().unwrap().conflicts().count()), (None, 2));
+    assert_eq!(second.words, "It was taken back.");
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "half\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]

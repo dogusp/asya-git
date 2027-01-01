@@ -12,10 +12,10 @@ use std::{collections::HashMap, fs, path::Path};
 use asya_for_git_model::{Failure, FailureKind, ObjectId, OperationKind, RepoPath, Status};
 
 use super::{
-    Control, Course, Takes,
+    Control, Course, KeptFrom, Takes,
     discard::{bring, without_empty_folders},
     index::{Entry, SUBMODULE},
-    keep::{Kept, Record, Solve},
+    keep::{Kept, Record, Solve, Stand},
     met, portions,
 };
 use crate::{
@@ -173,15 +173,15 @@ impl Course<'_> {
         // back any more, and they would hide these.
         let is_same = |kept: &Kept| kept.record.solves.last().is_some_and(|last| last.at == solve.at);
         if let Some(mut kept) = self.newest(Takes::Solve).await?.filter(is_same) {
-            if !kept.record.kept.contains(&held) {
-                kept.record.kept.push(held);
+            if !kept.record.files.iter().any(|stand| stand.id == held) {
+                kept.record.files.push(Stand { of: KeptFrom::Solving, id: held, beside: Vec::new() });
             }
             kept.record.solves.push(solve);
             self.rewrite_record(&mut kept).await?;
             return Ok(kept);
         }
         let mut record = Record::new(self, Takes::Solve);
-        record.kept.push(held);
+        record.files.push(Stand { of: KeptFrom::Solving, id: held, beside: Vec::new() });
         record.solves.push(solve);
         record.finished = true;
         self.keep(record).await
@@ -191,9 +191,9 @@ impl Course<'_> {
     async fn drop_last(&self, mut kept: Kept) -> Result<(), Failure> {
         let Some(last) = kept.record.solves.pop() else { return Ok(()) };
         if !kept.record.solves.iter().any(|other| other.held == last.held) {
-            kept.record.kept.retain(|held| *held != last.held);
+            kept.record.files.retain(|stand| stand.id != last.held);
         }
-        if kept.record.solves.is_empty() && kept.record.kept.is_empty() {
+        if kept.record.solves.is_empty() && kept.record.kept.is_empty() && kept.record.files.is_empty() {
             self.forget(&kept).await
         } else {
             self.rewrite_record(&mut kept).await

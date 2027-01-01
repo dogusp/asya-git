@@ -17,7 +17,13 @@ use std::{
 use asya_for_git_diff::discard_patch;
 use asya_for_git_model::{Change, ChangeKind, Chosen, Failure, FailureKind, RepoPath, Tracking};
 
-use super::{Control, Course, Takes, commit::no_patch, index::SUBMODULE, keep::Record, met, nothing_waits};
+use super::{
+    Control, Course, KeptFrom, Takes,
+    commit::no_patch,
+    index::SUBMODULE,
+    keep::{Record, Stand},
+    met, nothing_waits,
+};
 use crate::{ReadDiff, Repository, Seen, bytes, failure::of_system, run::Named};
 
 /// What became of files that were to go to the trash.
@@ -191,7 +197,8 @@ impl Course<'_> {
         } else {
             // An index with conflicts has no tree, and none could bring them back. So what is staged is only kept.
             let mut record = Record::new(self, Takes::Discard);
-            record.kept.push(self.tree_with_disk(&conflicts).await?);
+            let id = self.tree_with_disk(&conflicts).await?;
+            record.files.push(Stand { of: KeptFrom::Discarding, id, beside: status.head.commit().cloned().into_iter().collect() });
             record.finished = true;
             Some(self.keep(record).await?)
         };

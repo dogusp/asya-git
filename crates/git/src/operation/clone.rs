@@ -201,6 +201,7 @@ impl Git {
             on: repository.status(1).await?.status.head.branch().cloned(),
             empty: files.is_empty(),
             files: files.into_iter().map(whole).collect(),
+            looked: None,
             seen: None,
             amend: false,
             sign_off: false,

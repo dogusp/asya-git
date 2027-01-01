@@ -1,0 +1,396 @@
+//! What an [`Undo`](super::Undo) keeps, to be looked at and to be brought back file by file.
+//!
+//! *Can lose*: nothing. A file is written beside what is there, and never over anything.
+//! *Cut off*: it is written under a name of ours and gets its own only when it is whole. Stopping, a failure or a full disk takes that one away; if the app is killed, it
+//! stays behind as `.asya-for-git-…` beside the place.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File, OpenOptions, Permissions},
+    io::{self, Read as _, Seek as _},
+    path::Path,
+};
+
+use asya_for_git_model::{Commit, Failure, FailureKind, ObjectId, RepoPath, Revision};
+use tempfile::NamedTempFile;
+
+use super::{
+    index::SUBMODULE,
+    keep::{KeptFrom, Record, Stand},
+};
+use crate::{
+    Content, FileChange, Repository,
+    bytes::{self, Malformed},
+    failure::of_system,
+    run::Raw,
+};
+
+/// So many commits are told.
+const COMMITS: usize = 50;
+/// So many files are told.
+const FILES: usize = 1000;
+/// No system follows a link with a longer name.
+const LINK: usize = 64 * 1024;
+/// What Git LFS writes into the repository in the place of a file is shorter than this (its `docs/spec.md`).
+const POINTER: usize = 1024;
+
+/// What is kept under one number.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeptWork {
+    /// The commits that are on no branch and at no tag any more, here or at a remote, and that no worktree has checked out: the newest first.
+    pub commits: Vec<Commit>,
+    /// There are more of them.
+    pub more_commits: bool,
+    /// The files as they were, the newest first. One that stood there in several ways is there as often.
+    pub files: Vec<KeptFile>,
+    /// There are more of them.
+    pub more_files: bool,
+}
+
+/// A file as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeptFile {
+    /// Its name then.
+    pub path: RepoPath,
+    /// What it belongs to.
+    pub of: KeptFrom,
+    /// What it is.
+    pub kind: KeptKind,
+    /// How many bytes the repository has of it; with other line ends, or with Git LFS, it has others on the disk. None for a submodule, and where the
+    /// content is not here.
+    pub size: Option<u64>,
+    /// Its content; of a submodule, the commit.
+    pub object: ObjectId,
+}
+
+/// What a kept file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeptKind {
+    /// A file.
+    File,
+    /// A file that can be run.
+    Executable,
+    /// A link.
+    Link,
+    /// A commit of a submodule. There is no file to save.
+    Submodule,
+}
+
+impl KeptKind {
+    fn of(mode: u32) -> Self {
+        match mode {
+            SUBMODULE => Self::Submodule,
+            0o120_000 => Self::Link,
+            mode if mode & 0o100 != 0 => Self::Executable,
+            _ => Self::File,
+        }
+    }
+}
+
+impl Repository {
+    /// What is kept under the number of an [`Undo`](super::Undo), also of one that can be taken back.
+    ///
+    /// # Errors
+    /// `ChangedMeanwhile` if nothing is kept under it any more.
+    pub async fn kept(&self, number: u64) -> Result<KeptWork, Failure> {
+        let record = self.record(number).await?;
+        let stands = record.stands();
+        let named = record.commits().chain(stands.iter().flat_map(|stand| std::iter::once(&stand.id).chain(&stand.beside)));
+        let kinds: HashMap<_, _> = self.kinds(&named.collect::<Vec<_>>()).await?.into_iter().collect();
+        let mut tips: Vec<_> =
+            record.commits().filter(|id| kinds.get(*id).is_some_and(|kind| matches!(kind.as_str(), "commit" | "tag"))).cloned().collect();
+
+        let mut files = Vec::new();
+        for stand in stands.iter().filter(|stand| kinds.contains_key(&stand.id)) {
+            if matches!(stand.of, KeptFrom::Stashed | KeptFrom::PutAway) {
+                let parents = self.parents(&stand.id).await?;
+                files.extend(self.in_stash(stand, &parents).await?);
+                tips.extend(parents.into_iter().next());
+            } else {
+                // One that is gone since can't be compared with.
+                let beside: Vec<_> = stand.beside.iter().filter(|id| kinds.contains_key(*id)).collect();
+                files.extend(self.only_there(&stand.id, &beside).await?.into_iter().map(|file| (stand.of, file)));
+            }
+        }
+        let (files, more_files) = told(files)?;
+        let mut commits = self.on_no_branch(&tips.iter().collect::<Vec<_>>(), COMMITS + 1).await?;
+        let more_commits = commits.len() > COMMITS;
+        commits.truncate(COMMITS);
+        Ok(KeptWork { commits, more_commits, files: self.with_sizes(files).await?, more_files })
+    }
+
+    /// Writes a kept file to a place where nothing is, as a checkout would: with the line ends and filters of this repository, a program as one that can be run, a link
+    /// as a link that leads where it led. Its content can have any size. If this future is dropped, nothing of it stays.
+    ///
+    /// # Errors
+    /// `Exists` if anything is at `to`, also a link that leads nowhere. `LargeFileMissing` if only what Git LFS keeps in its place is here. `ContentMissing` if a partial
+    /// clone left it out. `ChangedMeanwhile` if nothing is kept under this number any more. A submodule, and on Windows a link, is refused with the reason in
+    /// the details.
+    pub async fn save_kept(&self, number: u64, file: &KeptFile, to: &Path) -> Result<(), Failure> {
+        let refused = |why: String| Failure::with_details(FailureKind::Unknown, why);
+        self.record(number).await?;
+        let Some(folder) = to.parent().filter(|_| to.is_absolute()) else {
+            return Err(refused(format!("{} is no whole name of a file.", to.display())));
+        };
+        // Later is later: it is looked at once more when the file gets its name.
+        if to.symlink_metadata().is_ok() {
+            return Err(exists(to));
+        }
+        match file.kind {
+            KeptKind::Submodule => Err(refused(format!(
+                "{} is a submodule at the commit {}. It is a repository of its own, and no file.",
+                file.path, file.object
+            ))),
+            KeptKind::Link => match self.blob(&file.object, LINK).await? {
+                Some(Content::Bytes(leads)) => link(&leads, to).map_err(|error| not_placed(to, &error)),
+                Some(Content::TooLarge(_)) => Err(refused(format!("{} is a link with a name that is too long for any system.", file.path))),
+                None => Err(Failure::new(FailureKind::ChangedMeanwhile)),
+            },
+            KeptKind::File | KeptKind::Executable => self.save_content(file, folder, to).await,
+        }
+    }
+
+    async fn save_content(&self, file: &KeptFile, folder: &Path, to: &Path) -> Result<(), Failure> {
+        let mut made = tempfile::Builder::new();
+        made.prefix(".asya-for-git-");
+        if let Some(rights) = rights(file.kind == KeptKind::Executable) {
+            made.permissions(rights);
+        }
+        let made = made.tempfile_in(folder).map_err(|error| of_system(folder, &error))?;
+        let into = made.as_file().try_clone().map_err(|error| of_system(to, &error))?;
+        let command = self.command("cat-file").option("--filters").glued("--path=", &Raw(file.path.as_bytes())).value(&file.object);
+        // Git LFS would fetch a content that is not here, without the sign-in and for as long as it takes. So it gives what it keeps in its place.
+        command.variable("GIT_LFS_SKIP_SMUDGE", "1").answers_into(into).done().await?;
+        let (name, to) = (file.path.clone(), to.to_path_buf());
+        let placed = tokio::task::spawn_blocking(move || place(made, name, &to));
+        placed.await.unwrap_or_else(|error| Err(Failure::with_details(FailureKind::Unknown, error.to_string())))
+    }
+
+    async fn record(&self, number: u64) -> Result<Record, Failure> {
+        let kept = self.records().await?.into_iter().find(|kept| kept.number == number);
+        kept.map(|kept| kept.record).ok_or_else(|| Failure::new(FailureKind::ChangedMeanwhile))
+    }
+
+    /// The files of a tree that none of these has in the same way.
+    async fn only_there(&self, tree: &ObjectId, beside: &[&ObjectId]) -> Result<Vec<FileChange>, Failure> {
+        let tree = Revision::Object(tree.clone());
+        let Some((first, others)) = beside.split_first() else { return self.only_in(&self.layout().objects.empty_tree(), &tree).await };
+        let mut files = self.only_in(&Revision::Object((*first).clone()), &tree).await?;
+        for other in others {
+            let differ: HashSet<_> =
+                self.only_in(&Revision::Object((*other).clone()), &tree).await?.into_iter().map(|file| file.path).collect();
+            files.retain(|file| differ.contains(&file.path));
+        }
+        Ok(files)
+    }
+
+    /// A stash has the files of the disk, its second parent what was staged, and its third, if there is one, the new files (git-stash(1)).
+    async fn in_stash(&self, stand: &Stand, parents: &[ObjectId]) -> Result<Vec<(KeptFrom, FileChange)>, Failure> {
+        let [before, staged, new @ ..] = parents else { return Err(Malformed("a stash").into()) };
+        let mut files = self.only_there(&stand.id, &[before]).await?;
+        for new in new {
+            files.extend(self.only_there(new, &[]).await?);
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let staged = self.only_there(staged, &[before]).await?;
+        Ok(files.into_iter().map(|file| (stand.of, file)).chain(staged.into_iter().map(|file| (KeptFrom::Staged, file))).collect())
+    }
+
+    async fn with_sizes(&self, mut files: Vec<KeptFile>) -> Result<Vec<KeptFile>, Failure> {
+        let contents = files.iter().filter(|file| file.kind != KeptKind::Submodule).map(|file| &file.object).collect::<Vec<_>>();
+        let answer = self.sizes(&contents).await;
+        let sizes = match answer {
+            // A git that does not know `GIT_NO_LAZY_FETCH` ends at the first one that a partial clone left out.
+            Err(failure) if failure.kind == FailureKind::ContentMissing => return Ok(files),
+            sizes => sizes?,
+        };
+        for (file, size) in files.iter_mut().filter(|file| file.kind != KeptKind::Submodule).zip(sizes) {
+            file.size = size;
+        }
+        Ok(files)
+    }
+}
+
+/// Each content of a file once, where it came first, and whether there are more than are told.
+fn told(files: Vec<(KeptFrom, FileChange)>) -> Result<(Vec<KeptFile>, bool), Malformed> {
+    let (mut told, mut seen) = (Vec::new(), HashSet::new());
+    for (of, file) in files {
+        let (Some(object), Some(mode)) = (file.new, file.modes.1) else { return Err(Malformed("a kept file")) };
+        if !seen.insert((file.path.clone(), mode, object.clone())) {
+            continue;
+        }
+        if told.len() == FILES {
+            return Ok((told, true));
+        }
+        told.push(KeptFile { path: file.path, of, kind: KeptKind::of(mode), size: None, object });
+    }
+    Ok((told, false))
+}
+
+/// The whole file gets its name, where nothing is.
+fn place(mut made: NamedTempFile, name: RepoPath, to: &Path) -> Result<(), Failure> {
+    let looked = is_pointer(made.as_file_mut()).map_err(|error| of_system(to, &error))?;
+    if looked {
+        return Err(Failure::new(FailureKind::LargeFileMissing(name)));
+    }
+    made.as_file().sync_all().map_err(|error| of_system(to, &error))?;
+    let placed = match made.persist_noclobber(to) {
+        Ok(_) => Ok(()),
+        Err(taken) if taken.error.kind() == io::ErrorKind::AlreadyExists => Err(taken.error),
+        // Not every disk can give a file another name without writing over one that is there.
+        Err(other) => copied(&mut other.file.into_file(), to),
+    };
+    placed.map_err(|error| not_placed(to, &error))
+}
+
+/// Writes it once more, into a file that is made here. That one goes again if it does not become whole.
+fn copied(from: &mut File, to: &Path) -> io::Result<()> {
+    let mut made = OpenOptions::new().write(true).create_new(true).open(to)?;
+    let copied = from.rewind().and_then(|()| io::copy(from, &mut made)).and_then(|_| {
+        made.set_permissions(from.metadata()?.permissions())?;
+        made.sync_all()
+    });
+    if copied.is_err() {
+        drop(made);
+        // What failed is told. Nothing more can be done about what is left of it.
+        let _ = fs::remove_file(to);
+    }
+    copied
+}
+
+/// Whether this is what Git LFS keeps in the repository in the place of a file.
+fn is_pointer(file: &mut File) -> io::Result<bool> {
+    file.rewind()?;
+    let mut start = Vec::new();
+    file.take(POINTER as u64).read_to_end(&mut start)?;
+    Ok(start.len() < POINTER && is_pointer_text(&start))
+}
+
+/// The address of the specification comes first, and the hash of the content has a line of its own. The second address is that of its first versions.
+fn is_pointer_text(text: &[u8]) -> bool {
+    let addresses = [&b"version https://git-lfs.github.com/spec/v1"[..], b"version https://hawser.github.com/spec/v1"];
+    let mut lines = text.split(|&byte| byte == b'\n').map(<[u8]>::trim_ascii_end);
+    lines.next().is_some_and(|first| addresses.contains(&first)) && lines.any(|line| line.starts_with(b"oid sha256:"))
+}
+
+fn exists(to: &Path) -> Failure {
+    Failure::new(FailureKind::Exists(to.file_name().unwrap_or(to.as_os_str()).to_string_lossy().into_owned()))
+}
+
+fn not_placed(to: &Path, error: &io::Error) -> Failure {
+    if error.kind() == io::ErrorKind::AlreadyExists { exists(to) } else { of_system(to, error) }
+}
+
+/// What a new file has. The user's own mask takes away from it.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps, reason = "Windows has none")]
+fn rights(is_program: bool) -> Option<Permissions> {
+    use std::os::unix::fs::PermissionsExt as _;
+    Some(Permissions::from_mode(if is_program { 0o777 } else { 0o666 }))
+}
+
+/// Windows has no mark for programs.
+#[cfg(not(unix))]
+fn rights(_is_program: bool) -> Option<Permissions> {
+    None
+}
+
+/// A link never takes the place of anything, and where it leads is not looked at.
+#[cfg(unix)]
+fn link(leads: &[u8], to: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(bytes::path(leads).ok_or(io::ErrorKind::InvalidData)?, to)
+}
+
+/// Most users of Windows may not make links, there are two kinds of them, and one can lead to a server that is greeted with the user's name.
+#[cfg(not(unix))]
+fn link(leads: &[u8], _to: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, format!("links are not made on Windows; this one leads to {}", bytes::text(leads))))
+}
+
+#[cfg(test)]
+mod tests {
+    use asya_for_git_model::ChangeKind;
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const HASH: &str = "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
+
+    fn change(name: &str, mode: u32, digit: char) -> (KeptFrom, FileChange) {
+        let new = ObjectId::parse(&digit.to_string().repeat(40)).ok();
+        let path = RepoPath::new(name).unwrap();
+        let file = FileChange { path, from: None, kind: ChangeKind::Added, modes: (None, Some(mode)), old: None, new, lines: None };
+        (KeptFrom::Staged, file)
+    }
+
+    #[test]
+    fn each_content_is_told_once() {
+        let first = (KeptFrom::GivingUp, change("a", 0o100_644, '1').1);
+        let all =
+            vec![first, change("a", 0o100_644, '1'), change("a", 0o100_755, '1'), change("a", 0o100_644, '2'), change("b", 0o120_000, '1')];
+        let (files, more) = told(all).unwrap();
+        let kinds: Vec<_> = files.iter().map(|file| (file.of, file.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (KeptFrom::GivingUp, KeptKind::File),
+                (KeptFrom::Staged, KeptKind::Executable),
+                (KeptFrom::Staged, KeptKind::File),
+                (KeptFrom::Staged, KeptKind::Link)
+            ]
+        );
+        assert!(!more);
+        assert_eq!(KeptKind::of(SUBMODULE), KeptKind::Submodule);
+    }
+
+    #[test]
+    fn no_more_than_the_limit_is_told() {
+        let many = |count: usize| (0..count).map(|number| change(&number.to_string(), 0o100_644, '1')).collect();
+        let (files, more) = told(many(FILES)).unwrap();
+        assert_eq!((files.len(), more), (FILES, false));
+        let (files, more) = told(many(FILES + 1)).unwrap();
+        assert_eq!((files.len(), more), (FILES, true));
+    }
+
+    #[test]
+    fn what_stands_for_a_large_file_is_known() {
+        for address in ["https://git-lfs.github.com/spec/v1", "https://hawser.github.com/spec/v1"] {
+            assert!(is_pointer_text(format!("version {address}\n{HASH}").as_bytes()));
+            assert!(is_pointer_text(format!("version {address}\next-0-a sha256:12\n{HASH}").replace('\n', "\r\n").as_bytes()));
+        }
+        for text in [
+            "",
+            "version https://git-lfs.github.com/spec/v1\n",
+            HASH,
+            "version 1\n",
+            &format!("# version https://git-lfs.github.com/spec/v1\n{HASH}"),
+        ] {
+            assert!(!is_pointer_text(text.as_bytes()), "{text:?}");
+        }
+        let mut file = tempfile::tempfile().unwrap();
+        io::Write::write_all(&mut file, format!("version https://git-lfs.github.com/spec/v1\n{HASH}").as_bytes()).unwrap();
+        assert!(is_pointer(&mut file).unwrap());
+        io::Write::write_all(&mut file, &[b'\n'; POINTER]).unwrap();
+        assert!(!is_pointer(&mut file).unwrap(), "a text about it is none");
+    }
+
+    /// A disk that can't rename without writing over.
+    #[test]
+    fn the_second_way_writes_over_nothing_either() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut from, to) = (tempfile::tempfile().unwrap(), folder.path().join("a"));
+        io::Write::write_all(&mut from, b"whole").unwrap();
+        copied(&mut from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"whole");
+        fs::write(&to, "other").unwrap();
+        assert_eq!(copied(&mut from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"other");
+    }
+
+    proptest! {
+        #[test]
+        fn nothing_breaks_it(bytes in proptest::collection::vec(any::<u8>(), 0..80)) {
+            let _ = is_pointer_text(&bytes);
+        }
+    }
+}

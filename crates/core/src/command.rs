@@ -19,9 +19,14 @@ use asya_for_git_model::{
     BranchName, CommitText, Failure, ObjectId, Operation, RefName, RemoteAddress, RemoteName, RepoPath, Revision, TagName,
 };
 
-/// How the commit is made. Files and lines are those that are chosen in the repository when [`Repo::run`](crate::Repo::run) is called.
+use crate::Seen;
+
+/// How the commit is made. Files and lines are those of [`CommitOptions::seen`], or else those that are chosen in the repository when [`Repo::run`](crate::Repo::run) is called.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CommitOptions {
+    /// What the user saw at the press of the button, from [`Repo::seen`](crate::Repo::seen). Exactly that is committed, on that branch and after that commit, and nothing if something
+    /// of it is another by now (`ChangedMeanwhile`). It is needed wherever a question stands between the button and the commit.
+    pub seen: Option<Seen>,
     /// It takes the place of this one, from which the box was filled. If that is not the newest any more, nothing is done.
     pub amend: Option<ObjectId>,
     /// Without the hooks that could refuse it.
@@ -260,9 +265,10 @@ pub enum Outcome {
 pub struct Done {
     /// A sentence for the banner: "Merged longer-bow into main." Empty for what is seen anyway. It has names of the repository in it, so it is plain text.
     pub words: String,
-    /// What [`Command::TakeBack`] takes to undo it: the banner's way back.
+    /// What [`Command::TakeBack`] takes to undo it: the banner's way back. After a solved conflict was taken back it is the one that was solved before that, and the words
+    /// say so.
     pub undo: Option<u64>,
-    /// What was there before is kept under this number, but no single step brings it back: [`Repo::undos`](crate::Repo::undos) has the contents to look at, in `Undo::kept`.
+    /// What was there before is kept under this number, but no single step brings it back: [`Repo::kept`](crate::Repo::kept) has the contents to look at.
     /// [`Command::TakeBack`] refuses it, so there is no "Undo" for it.
     pub kept: Option<u64>,
     /// What the user has to know beside it, each a sentence: a stash that is still there, a file that stayed, a remote that did not answer.

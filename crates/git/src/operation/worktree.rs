@@ -12,10 +12,10 @@ use std::{
 use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, Revision, WorktreeState};
 
 use super::{
-    Control, Course, Gone, Takes,
+    Control, Course, Gone, KeptFrom, Takes,
     clone::free,
     discard::{repositories_in, throw},
-    keep::Record,
+    keep::{Record, Stand},
 };
 use crate::{
     Repository, bytes,
@@ -201,7 +201,8 @@ impl Repository {
             record.kept.extend(status.operation.and_then(|operation| operation.before));
             // Files in conflict have no tree; as they are on the disk they go to the trash.
             if status.changes.iter().all(|change| change.conflict.is_none()) {
-                record.kept.push(there.staged_tree().await?);
+                let beside = status.head.commit().cloned().into_iter().collect();
+                record.files.push(Stand { of: KeptFrom::Worktree, id: there.staged_tree().await?, beside });
             }
         }
         if matches!(gone, Gone::ForGood) {

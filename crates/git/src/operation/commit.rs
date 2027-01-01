@@ -11,7 +11,10 @@ use asya_for_git_model::{
 };
 
 use super::{Control, Course, Takes, branch_of, keep::Record, nothing_waits};
-use crate::{ReadDiff, Repository, Wanted, bytes, run::Words};
+use crate::{
+    Looked, ReadDiff, Repository, Wanted, bytes,
+    run::{Raw, Words},
+};
 
 /// What of a file goes in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +42,9 @@ pub struct Commit {
     pub text: CommitText,
     /// What goes in. Everything else stays as it is, staged or not.
     pub files: Vec<Picked>,
+    /// How the files that go in whole stood on the disk when the user saw them. If one of them is another by now, or something else became of it, nothing is done. Without it they go in
+    /// as they stand when the commit is made.
+    pub looked: Option<Looked>,
     /// The branch the user saw it go to. None if no branch was checked out.
     pub on: Option<BranchName>,
     /// The newest commit as the user saw it. None in a repository without one.
@@ -69,7 +75,7 @@ impl Repository {
     /// Makes a commit of the files and lines that were chosen, whatever is staged.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if another branch is checked out or the branch is not where the user saw it, a file with chosen lines is not the one shown or a deleted one is back as it was, `Conflicts` while a merge waits
+    /// `ChangedMeanwhile` if another branch is checked out or the branch is not where the user saw it, a file with chosen lines is not the one shown or a deleted one is back as it was, or a file is not as [`Commit::looked`] has it, `Conflicts` while a merge waits
     /// ([`go_on`](Self::go_on) finishes it), `NothingToCommit`, `NoIdentity`, `Hook`, `Signing`. Nothing was changed then.
     pub async fn commit(&self, wanted: &Commit, control: &Control) -> Result<Committed, Failure> {
         Course::begin(self, control).await?.commit(wanted).await
@@ -135,6 +141,7 @@ impl Course<'_> {
     pub(super) async fn keep_index(&self, takes: Takes) -> Result<super::keep::Kept, Failure> {
         let mut record = Record::new(self, takes);
         record.index = Some((self.staged_tree().await?, None));
+        record.head = self.at(None).await?;
         self.keep(record).await
     }
 
@@ -156,6 +163,9 @@ impl Course<'_> {
         let mut whole = Vec::new();
         for Picked { file, .. } in wanted.files.iter().filter(|picked| picked.part == Part::Whole) {
             let now = fresh.get(&(&file.path, file.untracked)).or_else(|| fresh.get(&(&file.path, !file.untracked)));
+            if wanted.looked.is_some() && now != Some(&file.kind) {
+                return Err(Failure::new(FailureKind::ChangedMeanwhile));
+            }
             let kind = match now {
                 Some(kind) => *kind,
                 // It is back as it was, and the user wanted it gone.
@@ -175,6 +185,12 @@ impl Course<'_> {
             for (diff, lines) in parts {
                 self.stage_lines(&own, picked, diff, lines).await?;
             }
+        }
+        // After they were read: what stands in the index is what was seen then.
+        if let Some(looked) = &wanted.looked
+            && self.repository.look_at(&looked.files()).await? != *looked
+        {
+            return Err(Failure::new(FailureKind::ChangedMeanwhile));
         }
         self.go_on()?;
 
@@ -205,6 +221,20 @@ impl Course<'_> {
             return Err(ended.err().unwrap_or_else(|| Failure::new(FailureKind::NothingToCommit)));
         };
         let parents = self.repository.parents(&id).await?;
+        if wanted.on.is_none()
+            && let Some(branch) = self.checked_out().await?
+        {
+            // Somebody checked out a branch while the hooks ran, and `HEAD` is that one now. Ours landed on it, or it was made before and is where that branch began.
+            let is_ours = parents == old_parents && self.commit_tree(&id).await? == self.tree_of(&own).await?;
+            let came_there = is_ours && self.place_before(&[branch.to_ref().as_bytes(), b"@{1}"].concat()).await? == wanted.seen;
+            if came_there {
+                self.head_to(Some(&id), wanted.seen.as_ref(), false).await?;
+            }
+            if came_there || !is_ours {
+                self.forget(&kept).await?;
+                return Err(ended.err().unwrap_or_else(|| Failure::new(FailureKind::ChangedMeanwhile)));
+            }
+        }
         if let Err(failure) = &ended {
             // Git was stopped after the commit was there, or it failed and somebody else committed: then the content is not ours.
             let ours = self.commit_tree(&id).await? == self.tree_of(&own).await?;
@@ -214,7 +244,7 @@ impl Course<'_> {
             }
         } else if parents != old_parents {
             // Somebody committed between the look and git's own. Ours was made without knowing theirs and would take it back.
-            let theirs = if wanted.amend { self.place_before().await? } else { parents.into_iter().next() };
+            let theirs = if wanted.amend { self.place_before(b"HEAD@{1}").await? } else { parents.into_iter().next() };
             if let Some(theirs) = theirs {
                 self.head_to(Some(&id), Some(&theirs), false).await?;
             }
@@ -236,9 +266,9 @@ impl Course<'_> {
         Ok(true)
     }
 
-    /// Where `HEAD` stood before its last move, if git keeps a log of that.
-    async fn place_before(&self) -> Result<Option<ObjectId>, Failure> {
-        let command = self.repository.command("rev-parse").options(&["--verify", "--quiet"]).value(&Words("HEAD@{1}"));
+    /// Where `HEAD` or a branch stood before its last move, if git keeps a log of that. `place` is `<ref>@{1}`.
+    async fn place_before(&self, place: &[u8]) -> Result<Option<ObjectId>, Failure> {
+        let command = self.repository.command("rev-parse").options(&["--verify", "--quiet"]).value(&Raw(place));
         let answer = command.run().await?;
         Ok(if answer.code == Some(0) { bytes::id(bytes::one_answer(&answer.stdout)) } else { None })
     }

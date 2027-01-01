@@ -121,6 +121,10 @@ them.
 **Undo records** are commits below `refs/asya-for-git/undo/`; tag objects are held below `refs/asya-for-git/kept/`. Taking back is refused if the branch or the index has moved
 since. A solved conflict can be taken back, the last one first, as long as the same merge, rebase or pick waits at the same step. After that, and after a forced
 push, an operation given up and a removed worktree, the old contents are only kept: there is no way back in one step.
+`Repository::kept` tells what a record has: commits nothing else leads to, and files with what they belong to; `save_kept` writes one beside what is there, never over it.
+
+**A commit takes what was seen at the press** (`Repo::seen`): branch, commit, chosen lines with their diff, and how the files chosen whole stood on the disk. If one of these is
+another when it is made, for instance after a question, nothing is committed.
 
 **One writing operation at a time** for each repository, across all its worktrees.
 
