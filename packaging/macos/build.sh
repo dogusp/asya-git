@@ -122,7 +122,7 @@ sign_app() {
   find "$contents/Frameworks" "$contents/PlugIns" "$contents/Resources" -type f \( -name '*.dylib' -o -perm +111 \) -print0 > "$work/files"
   while IFS= read -r -d '' file; do
     case $file in *.framework/*) continue ;; esac
-    if file -b "$file" | grep -q '^Mach-O'; then
+    if [[ $(file -b "$file") == Mach-O* ]]; then
       sign "$file"
       count=$((count + 1))
     fi

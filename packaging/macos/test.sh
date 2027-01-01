@@ -46,7 +46,7 @@ plist() { plutil -extract "$1" raw -o - "$contents/Info.plist"; }
 spctl --assess --type execute --verbose "$app" 2>&1 | tee "$kept/gatekeeper.txt" || true
 # Each program is in the hardened runtime, as Apple asks.
 for program in MacOS/asya-for-git MacOS/asya-for-git-helper Resources/git/bin/git Resources/git/libexec/git-core/git-lfs; do
-  codesign --display --verbose=2 "$contents/$program" 2>&1 | grep -q 'flags=.*runtime' || fail "$program is not in the hardened runtime"
+  grep -q 'flags=.*runtime' <<<"$(codesign --display --verbose=2 "$contents/$program" 2>&1)" || fail "$program is not in the hardened runtime"
 done
 
 # Nothing of the machine that built it.

@@ -45,7 +45,7 @@ macos() {
   # One program for both kinds of Mac; everything else has to be the same in both.
   while IFS= read -r name; do
     if cmp -s "$work/arm64/$name" "$work/x86_64/$name"; then continue; fi
-    file "$work/arm64/$name" | grep -q 'Mach-O 64-bit' || { echo "error: $name differs between the two kinds of Mac" >&2; exit 1; }
+    grep -q 'Mach-O 64-bit' <<<"$(file "$work/arm64/$name")" || { echo "error: $name differs between the two kinds of Mac" >&2; exit 1; }
     lipo -create "$work/arm64/$name" "$work/x86_64/$name" -output "$out/$name"
   done < <(cd "$work/arm64" && find . -type f)
   diff <(cd "$work/arm64" && find . | sort) <(cd "$work/x86_64" && find . | sort)

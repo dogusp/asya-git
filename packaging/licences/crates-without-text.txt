@@ -6,4 +6,6 @@
 # https://github.com/KDAB/cxx-qt and https://github.com/KDAB/clang-format-rs: MIT or Apache-2.0; the names are from the heads of their files.
 kdab.txt cxx-qt cxx-qt-* qt-build-utils clang-format
 # https://github.com/madsmtm/objc2: MIT, some of them also Zlib or Apache-2.0.
-objc2.txt objc2 objc2-* block2
+objc2.txt objc2 objc2-* block2 dispatch2
+# https://github.com/brendanzab/codespan, at v0.11.1: Apache-2.0.
+codespan.txt codespan-reporting
