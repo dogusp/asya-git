@@ -13,6 +13,24 @@ The tests of the last three use the folders of whoever runs them, so they only r
 workflow `packages.yml`, by hand. What all packages for Linux have is in `share/`. Tests that need no build:
 `python3 -I -m unittest discover -s packaging/tests`.
 
+## A Mac of our own
+
+The package for macOS can be built on the owner's Mac in place of GitHub's (2027-01-01), where a job may wait for long or end before a machine is free.
+The variable `OWN_MACHINES` of the repository says so:
+
+```bash
+gh variable set OWN_MACHINES --body '{"macos-26": "asya-git-mac"}'
+gh variable delete OWN_MACHINES   # everything at GitHub again
+```
+
+- Only the job that builds goes there. The tests, the trials on clean machines, the signature of a release and the draft stay at GitHub.
+- The Mac runs [GitHub's agent](https://github.com/actions/runner) with that one label and none of the default ones. A job for an agent that is off waits for a
+  day, so the variable goes when the agent is stopped.
+- The agent has a home folder of its own, and its own Rust in it. It needs Xcode's command line tools, rustup, and Python 3.11 or newer first in the `PATH`
+  (that of macOS is older).
+- **Nobody else's code runs there.** No workflow starts for a pull request, and GitHub asks the owner before it runs anything of somebody from outside
+  (Settings, Actions, "Require approval for all external contributors").
+
 ## The icon
 
 A branch leaving the main line (the owner, 2027-01-01). The drawing is `share/io.github.dogusp.asya-for-git.svg`, square, drawn for 128 × 128, with only plain SVG.
