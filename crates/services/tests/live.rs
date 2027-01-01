@@ -19,7 +19,9 @@ use std::{
 };
 
 use asya_for_git_auth::{Accounts, Client, Server, SignIn, Web};
-use asya_for_git_model::{BranchName, Capability, FailureKind, Host, NewPullRequest, NewRepository, ObjectId, ServiceKind, Visibility};
+use asya_for_git_model::{
+    BranchName, Capability, FailureKind, Host, NewPullRequest, NewRepository, ObjectId, OwnerKind, ServiceKind, Visibility,
+};
 use asya_for_git_services::{Network, Place, Service, connect};
 use asya_for_git_system::secrets::MemoryStore;
 
@@ -70,7 +72,7 @@ async fn all_of_it(server: Server, client: Client) {
     accounts.add(signed_in).await.unwrap();
     let service = connect(&Network::new().unwrap(), &accounts, &account).unwrap();
 
-    let name = format!("asya-live-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs());
+    let name = format!("asya-test-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs());
     let result = with_repository(&*service, &accounts, &name).await;
     accounts.sign_out(&account.id).await.unwrap();
     eprintln!("Delete the repository in its settings: {result}");
@@ -80,8 +82,11 @@ async fn all_of_it(server: Server, client: Client) {
 async fn with_repository(service: &dyn Service, accounts: &Accounts, name: &str) -> String {
     let can = |capability| service.capabilities().has(capability);
     let owners = service.owners().await.unwrap();
+    // Never an organisation as long as the account itself can have repositories.
+    let own = owners.iter().find(|owner| owner.kind == OwnerKind::User);
+    let owner = own.or(owners.first()).expect("the test account needs a place for repositories");
     let new = NewRepository {
-        owner: owners.first().expect("the test account needs a place for repositories").key.clone(),
+        owner: owner.key.clone(),
         name: name.to_owned(),
         description: "Made by a test of Asya for Git".to_owned(),
         visibility: Visibility::Private,
@@ -100,7 +105,9 @@ async fn with_repository(service: &dyn Service, accounts: &Accounts, name: &str)
     let authorization = format!("Authorization: Basic {}", base64(format!("{}:{}", pass.user(), pass.token().expose()).as_bytes()));
     git(&folder, None, &["init", "--quiet", "--initial-branch=main"]);
     git(&folder, None, &["commit", "--quiet", "--allow-empty", "--message=Light the lamp"]);
-    git(&folder, None, &["branch", "feat/faster#1"]);
+    // One commit more: no service opens a pull request without one.
+    git(&folder, None, &["switch", "--quiet", "--create", "feat/faster#1"]);
+    git(&folder, None, &["commit", "--quiet", "--allow-empty", "--message=Light it faster"]);
     let head = ObjectId::parse(&git(&folder, None, &["rev-parse", "HEAD"])).unwrap();
     git(&folder, Some(&authorization), &["push", "--quiet", &made.https.to_git(), "main", "feat/faster#1"]);
     std::fs::remove_dir_all(&folder).unwrap();
