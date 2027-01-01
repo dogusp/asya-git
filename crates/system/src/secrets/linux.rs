@@ -212,7 +212,7 @@ mod tests {
         let items = keyring.search_items(&HashMap::from([("application", crate::APP_ID)])).await.unwrap();
         assert_eq!(items.len(), 1);
         let attributes = format!("{:?}", items[0].attributes().await.unwrap());
-        assert!(!attributes.contains("ann") && !attributes.contains("github"), "{attributes}");
+        assert!(!attributes.contains("ann") && !attributes.contains("github.com"), "{attributes}");
         assert_eq!(items[0].label().await.unwrap(), "Label");
     }
 

@@ -315,16 +315,16 @@ fn a_diff_without_context_is_refused() {
 #[test]
 fn a_conflict_and_its_merge_are_read() {
     let repository = Repository::new();
-    repository.write("n", "a\nb\nc");
+    repository.write("n", "a\nb\nc\n");
     repository.write("bin", b"a\0");
     repository.commit_all();
     let first = String::from_utf8(repository.git(&["rev-parse", "HEAD"])).unwrap();
-    repository.write("n", "a\nb\nours");
+    repository.write("n", "a\nb\nours\n");
     repository.write("bin", b"b\0");
     repository.commit_all();
     let ours = String::from_utf8(repository.git(&["rev-parse", "HEAD"])).unwrap();
     repository.git(&["checkout", "--quiet", first.trim()]);
-    repository.write("n", "a\nb\ntheirs");
+    repository.write("n", "a\nb\ntheirs\n");
     repository.write("bin", b"c\0");
     repository.commit_all();
     assert!(!repository.command(&["merge", ours.trim()]).output().unwrap().status.success());

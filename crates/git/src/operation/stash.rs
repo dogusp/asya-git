@@ -10,6 +10,7 @@ use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, RepoPath, R
 use super::{Control, Course, NO_FOLDER_RENAMES, Takes, dirty, keep::Record, nothing_waits, portions};
 use crate::{
     Repository, STASH_MARK, bytes,
+    failure::of_system,
     read::parse_paths,
     run::{Argument, Raw, Words},
 };
@@ -179,15 +180,43 @@ impl Course<'_> {
             let command = self.repository.command("ls-tree").options(&["-r", "-z", "--name-only", "--full-tree"]);
             let mut missing = parse_paths(&command.value(&Revision::Object(new.clone())).done().await?.stdout)?;
             missing.retain(is_missing);
+            self.make_way(stash, &missing).await?;
             self.put_entries(&self.entries(Some(new), &missing).await?).await?;
             self.write_files(&missing).await?;
         }
-        self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(staged.clone()))).await?;
+        self.unlocked(|| self.tidy("read-tree").options(&["--reset", "-i"]).value(&Revision::Object(staged.clone()))).await?;
         self.refresh().await;
         // A file that git wrote only half is neither as it was nor as it is in the stash.
         let (changed, differ) = (self.repository.stashed_files(stash, false).await?, self.differ_from(stash).await?);
         let differ: Vec<_> = changed.into_iter().filter(|file| differ.binary_search(file).is_ok()).collect();
         if differ.is_empty() { Ok(()) } else { Err(Failure::new(FailureKind::WouldOverwrite(differ))) }
+    }
+
+    /// Where a folder took the place of a file, git puts the file back when it puts the folder aside, and notes nowhere that it was gone. So it has to go again,
+    /// and it does only if it is what the stash has of it.
+    async fn make_way(&self, stash: &ObjectId, files: &[RepoPath]) -> Result<(), Failure> {
+        let Some(root) = &self.repository.layout().root else { return Ok(()) };
+        let folders = files.iter().flat_map(|file| {
+            let name = file.as_bytes();
+            name.iter().enumerate().filter(|(_, byte)| **byte == b'/').filter_map(|(end, _)| RepoPath::new(&name[..end]).ok())
+        });
+        let is_file = |folder: &RepoPath| {
+            bytes::in_folder(root, folder).and_then(|place| place.symlink_metadata().ok()).is_some_and(|found| !found.is_dir())
+        };
+        let mut in_the_way: Vec<_> = folders.filter(is_file).collect();
+        in_the_way.sort();
+        in_the_way.dedup();
+        if in_the_way.is_empty() {
+            return Ok(());
+        }
+        let (known, differ) = (self.entries(Some(stash), &in_the_way).await?, self.differ_from(stash).await?);
+        for file in in_the_way {
+            let is_kept = known.get(&file).is_some_and(Option::is_some) && differ.binary_search(&file).is_err();
+            if let Some(place) = bytes::in_folder(root, &file).filter(|_| is_kept) {
+                std::fs::remove_file(&place).map_err(|error| of_system(&place, &error))?;
+            }
+        }
+        Ok(())
     }
 
     /// Brings one back that was only made on the way. It stays in the list, if it is in it.

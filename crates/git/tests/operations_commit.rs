@@ -310,13 +310,12 @@ async fn files_that_were_looked_at_go_in_only_as_they_were() {
     let repository = harbour.open(&boat).await;
     let looked = Some(repository.look_at(&[path("a")]).await.unwrap());
     let wanted = CommitRequest { looked, ..request(&repository, "Two", &["a"]).await };
-    // It would be deleted, though nobody touched it on the disk.
+    // Somebody took it out of the index. What was seen stands on the disk as before, and that goes in.
     boat.git(&["rm", "-q", "--cached", "a"]);
-    assert_eq!(kind(repository.commit(&wanted, &Control::default()).await), FailureKind::ChangedMeanwhile);
-    boat.git(&["reset", "-q", "--", "a"]);
     boat.write("b", "another file\n");
     let made = repository.commit(&wanted, &Control::default()).await.unwrap();
     assert_eq!((boat.id("HEAD~1"), boat.git(&["show", "--format=", "--name-only"]).as_str()), (first, "a"));
+    assert_eq!(boat.git(&["show", "HEAD:a"]), "2");
 
     repository.take_back(made.undo, &Control::default()).await.unwrap();
     let again = CommitRequest { looked: Some(repository.look_at(&[path("a")]).await.unwrap()), ..wanted };

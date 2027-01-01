@@ -160,7 +160,7 @@ impl Course<'_> {
     pub(super) async fn reset_index(&self, index: &OwnIndex, to: Option<&ObjectId>) -> Result<(), Failure> {
         let command = index.with(self.tidy("read-tree"));
         match to {
-            Some(commit) => command.option("--reset").value(&Revision::Object(commit.clone())).done().await?,
+            Some(commit) => command.options(&["--reset", "-i"]).value(&Revision::Object(commit.clone())).done().await?,
             None => command.option("--empty").done().await?,
         };
         Ok(())

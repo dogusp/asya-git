@@ -113,13 +113,13 @@ async fn a_conflict_is_solved_or_given_up() {
         assert_eq!((boat.id("HEAD"), read(&boat, "a").as_str(), read(&boat, "other").as_str()), (main.clone(), "1\nmain\n3\n", "work\n"));
         let undos = repository.undos().await.unwrap();
         assert_eq!((undos.len(), undos[0].number, undos[0].state), (1, kept, UndoState::OnlyKept));
-        assert_eq!(boat.git(&["show", &format!("{}:a", kept_files(&boat, kept))]), "half solved");
+        assert_eq!(kept_of_a(&boat, &repository, kept).await, "half solved");
 
         stopped_at(&merge(&repository, &tip, MergeKind::Merge).await, &["a"]);
         boat.write("a", "typed\n");
         let kept = repository.solve_with(&path("a"), Side::Theirs, &Control::default()).await.unwrap();
         assert_eq!(read(&boat, "a"), "1\nside\n3\n");
-        assert_eq!(boat.git(&["show", &format!("{}:a", kept_files(&boat, kept))]), "typed");
+        assert_eq!(kept_of_a(&boat, &repository, kept).await, "typed");
         // Work on it went on after it was solved.
         boat.write("a", "1\nboth\n3\n");
         let undo = done(repository.go_on(None, true, &Control::default()).await.unwrap());
@@ -131,9 +131,12 @@ async fn a_conflict_is_solved_or_given_up() {
     }
 }
 
-/// The commit below a record that holds files.
-fn kept_files(boat: &Boat, number: u64) -> ObjectId {
-    boat.id(&format!("refs/asya-for-git/undo/{number}^1"))
+/// What an operation kept of the file `a`.
+async fn kept_of_a(boat: &Boat, repository: &Repository, number: u64) -> String {
+    let kept = repository.kept(number).await.unwrap();
+    let [file] = &kept.files[..] else { panic!("{kept:?}") };
+    assert_eq!(file.path, path("a"));
+    boat.git(&["cat-file", "blob", file.object.as_str()])
 }
 
 #[tokio::test]

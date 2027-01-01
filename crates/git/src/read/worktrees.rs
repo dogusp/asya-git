@@ -29,6 +29,11 @@ impl Repository {
 pub(super) fn parse(answer: &[u8]) -> Result<Vec<Worktree>, Malformed> {
     let mut worktrees = Vec::new();
     let mut lines = Vec::new();
+    if answer.is_empty() {
+        return Ok(worktrees);
+    }
+    // What follows the last NUL is no line.
+    let answer = answer.strip_suffix(b"\0").ok_or(Malformed("a worktree was cut off"))?;
     for line in answer.split(|&byte| byte == 0) {
         if !line.is_empty() {
             lines.push(line);

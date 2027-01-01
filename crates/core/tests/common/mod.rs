@@ -154,7 +154,8 @@ impl Yard {
             .env("LC_ALL", "C")
             .output()
             .unwrap();
-        assert!(output.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let said = [&output.stdout[..], &output.stderr[..]].concat();
+        assert!(output.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&said));
         String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
     }
 

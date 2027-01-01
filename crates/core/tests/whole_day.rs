@@ -27,8 +27,11 @@ struct Seen(BTreeSet<String>);
 
 impl Seen {
     fn look(&mut self, yard: &Yard, root: &Path) {
-        let now: BTreeSet<_> = yard.git(root, &["rev-list", "--all", "HEAD"]).lines().map(str::to_owned).collect();
-        let lost: Vec<_> = self.0.difference(&now).collect();
+        // The notes the app keeps about its operations are commits as well. They come and go, and what they hold is looked at here.
+        let all = yard.git(root, &["log", "--all", "HEAD", "--format=%H %s"]);
+        let of_others = all.lines().filter_map(|line| line.split_once(' ')).filter(|(_, title)| !title.starts_with("asya-for-git: "));
+        let now: BTreeSet<_> = of_others.map(|(id, _)| id.to_owned()).collect();
+        let lost: Vec<_> = self.0.difference(&now).map(|id| yard.git(root, &["log", "-1", "--format=%H %an: %s", id])).collect();
         assert!(lost.is_empty(), "nothing holds these any more: {lost:?}");
         self.0 = now;
     }

@@ -20,12 +20,11 @@ const SOON: Duration = Duration::from_secs(20);
 /// A key of ed25519 that is all zeros.
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA mara";
 
-/// `target/debug/asya-for-git-helper`; the tests themselves lie in `target/debug/deps`.
+/// `target/debug/asya-for-git-helper`; the tests themselves lie somewhere below that folder, where exactly is a matter of the version of cargo.
 fn helper() -> PathBuf {
     let this = env::current_exe().unwrap();
-    let helper = this.parent().and_then(|deps| deps.parent()).unwrap().join("asya-for-git-helper");
-    assert!(helper.is_file(), "{} is not built: run `cargo test --workspace`", helper.display());
-    helper
+    let found = this.ancestors().skip(1).map(|folder| folder.join("asya-for-git-helper")).find(|helper| helper.is_file());
+    found.unwrap_or_else(|| panic!("the helper is not built near {}: run `cargo test --workspace`", this.display()))
 }
 
 /// A repository whose remote is reached with a key that has a passphrase. What the script is told goes into `told`.

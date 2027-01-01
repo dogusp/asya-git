@@ -82,7 +82,7 @@ impl Course<'_> {
     async fn move_to(&self, from: &ObjectId, to: &ObjectId, kind: ResetKind) -> Result<(), Failure> {
         self.head_to(Some(from), Some(to), kind == ResetKind::Hard).await?;
         if kind == ResetKind::Mixed {
-            let index = self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(to.clone()))).await;
+            let index = self.unlocked(|| self.tidy("read-tree").options(&["--reset", "-i"]).value(&Revision::Object(to.clone()))).await;
             if let Err(failure) = index {
                 // The index is as it was, so with the branch back nothing has happened.
                 self.head_to(Some(to), Some(from), false).await?;

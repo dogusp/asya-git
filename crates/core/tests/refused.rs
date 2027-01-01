@@ -32,9 +32,8 @@ const TOKEN: &str = "made-up-access";
 /// `target/debug/asya-for-git-helper`; the tests themselves lie in `target/debug/deps`.
 fn helper() -> PathBuf {
     let this = env::current_exe().unwrap();
-    let helper = this.parent().and_then(|deps| deps.parent()).unwrap().join("asya-for-git-helper");
-    assert!(helper.is_file(), "{} is not built: run `cargo test --workspace`", helper.display());
-    helper
+    let found = this.ancestors().skip(1).map(|folder| folder.join("asya-for-git-helper")).find(|helper| helper.is_file());
+    found.unwrap_or_else(|| panic!("the helper is not built near {}: run `cargo test --workspace`", this.display()))
 }
 
 /// A server that refuses everybody. It notes the sign-ins it was shown.

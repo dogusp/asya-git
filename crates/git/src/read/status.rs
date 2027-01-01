@@ -124,7 +124,9 @@ fn count(mut reader: impl io::BufRead, size: usize) -> io::Result<u32> {
     let mut at_start = true;
     loop {
         let buffer = reader.fill_buf()?;
-        if buffer.is_empty() {
+        // The last line may have no end of its own.
+        let is_over = buffer.is_empty();
+        if is_over && at_start {
             return Ok(found);
         }
         // A line can be longer than any memory; only its first bytes are kept.
@@ -135,7 +137,7 @@ fn count(mut reader: impl io::BufRead, size: usize) -> io::Result<u32> {
         }
         let room = (size + 1).saturating_sub(start.len()).min(piece.len());
         start.extend_from_slice(&piece[..room]);
-        at_start = end.is_some();
+        at_start = end.is_some() || is_over;
         let used = end.map_or(buffer.len(), |end| end + 1);
         reader.consume(used);
         let is = |mark: u8| {

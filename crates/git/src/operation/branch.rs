@@ -293,7 +293,7 @@ impl Course<'_> {
             Head::Detached(id) => self.tidy("update-ref").option("--no-deref").value(&Words("HEAD")).value(id),
         };
         command.done().await?;
-        self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(staged.clone()))).await?;
+        self.unlocked(|| self.tidy("read-tree").options(&["--reset", "-i"]).value(&Revision::Object(staged.clone()))).await?;
         self.refresh().await;
         Ok(())
     }

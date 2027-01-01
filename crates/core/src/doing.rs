@@ -489,7 +489,13 @@ impl Repo {
             Command::UpdateSubmodules => git.update_submodules(control).await.and_then(|()| done()),
             Command::PullLargeFiles => git.pull_large_files(control).await.and_then(|()| done()),
             Command::BringContents(compared, file) => git.bring_contents(compared, file, control).await.and_then(|()| done()),
-            Command::TrackLargeFiles(what) => git.track_large_files(what, control).await.and_then(|()| done()),
+            Command::TrackLargeFiles(what) => {
+                git.track_large_files(what, control).await?;
+                if let Some(programs) = git.programs_with_lfs().await? {
+                    self.0.core.change_saved(self.0.id, |saved| saved.give_trust(programs.hash().to_owned(), Moment::now()));
+                }
+                done()
+            }
             Command::RemoveLock(lock) => git.remove_lock(lock, control).await.and_then(|()| done()),
         }
     }

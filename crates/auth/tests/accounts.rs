@@ -288,6 +288,8 @@ async fn what_could_not_be_stored_is_stored_later() {
     let (_, store, id) = service.accounts(Some(0)).await;
     let accounts = Accounts::new(quick(&service, Duration::from_micros(100)), store.clone());
     service.once("POST", service.token_path(), ok(&tokens("second", Some(7200)))).await;
+    // Read while the store still answers.
+    assert_eq!(accounts.kept(&id).await, Ok(Kept::InStore));
     store.fail(Some(SecretStoreError::Unavailable));
     git(&accounts, &id).await.unwrap();
     assert_eq!(accounts.kept(&id).await, Ok(Kept::UntilExit));

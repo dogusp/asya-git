@@ -1,6 +1,7 @@
 //! Small things around a repository: `.gitignore`, settings, submodules, Git LFS, and locks that were left.
 
 use std::{
+    ffi::OsStr,
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -11,7 +12,7 @@ use asya_for_git_model::{Failure, FailureKind, RepoPath};
 
 use super::{Control, Course};
 use crate::{
-    ConfigKey, Git, Repository,
+    ConfigKey, Git, Programs, Repository, Starts,
     failure::of_system,
     run::{Command, Raw, Words},
 };
@@ -99,7 +100,8 @@ impl Repository {
     /// `LfsMissing` if Git LFS is not installed.
     pub async fn track_large_files(&self, what: &Ignored, control: &Control) -> Result<(), Failure> {
         let course = Course::begin(self, control).await?;
-        course.changing("lfs").options(&["install", "--local"]).done().await?;
+        // Without the hooks: the next command would refuse to start beside hooks that nobody agreed to. `track` makes them, as the last thing.
+        course.changing("lfs").options(&["install", "--local", "--skip-repo"]).done().await?;
         let command = course.changing("lfs").option("track");
         let command = match what {
             Ignored::Ending(ending) => command.value(&Words("--")).value(&Raw(format!("*.{ending}").as_bytes())),
@@ -109,6 +111,18 @@ impl Repository {
         };
         command.done().await?;
         Ok(())
+    }
+
+    /// All that the repository starts after [`track_large_files`](Self::track_large_files), if nothing is new beside the hooks of Git LFS. Whoever wanted Git LFS has agreed to these.
+    /// None if there is more, which is a question of its own.
+    ///
+    /// # Errors
+    /// If git or the system refuses to read them.
+    pub async fn programs_with_lfs(&self) -> Result<Option<Programs>, Failure> {
+        const HOOKS: [&str; 4] = ["post-checkout", "post-commit", "post-merge", "pre-push"];
+        let is_hook = |starts: &Starts| matches!(starts, Starts::Hook { file, .. } if file.file_name().and_then(OsStr::to_str).is_some_and(|name| HOOKS.contains(&name)));
+        let programs = self.programs().await?;
+        Ok(if self.has_agreed_but_for(&programs, is_hook) { Some(programs) } else { None })
     }
 
     /// Looks at a lock that a failure named. None if it is gone or not one of this repository.

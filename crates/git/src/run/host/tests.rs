@@ -303,8 +303,9 @@ async fn hooks_are_those_of_the_host() {
     let root = harbour.path("a");
     fs::create_dir(&root).unwrap();
     git.command("init").at(&root, None).writes().done().await.unwrap();
-    let set = git.command("config").option("core.hooksPath").option("/outside/hooks").at(&root, None).writes();
-    set.done().await.unwrap();
+    // By hand: the stand-in would write its own name of the folder.
+    let config = root.join(".git/config");
+    fs::write(&config, fs::read_to_string(&config).unwrap() + "[core]\n\thooksPath = /outside/hooks\n").unwrap();
 
     let found = Found::look(&git, &root).await.unwrap();
     let hooks_of = |programs: &Programs| {

@@ -241,6 +241,10 @@ impl Repository {
         self.guard.scene.git.ssh_version_of(self.command(SSH_VERSION)).await
     }
 
+    pub(crate) fn has_agreed_but_for(&self, programs: &Programs, expected: impl Fn(&trust::Starts) -> bool) -> bool {
+        programs.is_within_but_for(&self.guard.agreed, expected)
+    }
+
     pub(crate) fn command(&self, name: &'static str) -> Command {
         self.guard.scene.command(name).guarded_by(&self.guard)
     }

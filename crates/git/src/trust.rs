@@ -130,6 +130,13 @@ impl Programs {
         self.pieces.iter().all(|piece| agreed.pieces.binary_search(piece).is_ok())
     }
 
+    /// The same, where what is `expected` may be new.
+    pub(crate) fn is_within_but_for(&self, agreed: &Self, expected: impl Fn(&Starts) -> bool) -> bool {
+        self.pieces.iter().all(|piece| {
+            agreed.pieces.binary_search(piece).is_ok() || (piece.program.submodule.is_none() && expected(&piece.program.starts))
+        })
+    }
+
     /// A setting in it that decides whose certificates are believed. With one, and a proxy or an address for a name beside it, a repository can put any
     /// server in the place of the real one, so no sign-in is sent then, whatever the user agreed to.
     pub(crate) fn own_certificates(&self) -> Option<&str> {

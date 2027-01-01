@@ -668,6 +668,8 @@ impl Course<'_> {
         parents.sort();
         parents.dedup();
         let empty = self.repository.layout().objects.empty_tree();
+        // Git knows it without having it, but `git fsck` names it as missing.
+        self.tidy("mktree").input(Vec::new()).done().await?;
         while parents.len() > PARENTS {
             let mut joined = Vec::new();
             for some in parents.chunks(PARENTS) {
@@ -763,7 +765,7 @@ impl Course<'_> {
         }
         // From here on nothing that fails may leave the record behind as if it had not been used, or take it away before all came back.
         if let Some((before, _)) = &record.index {
-            self.unlocked(|| self.tidy("read-tree").option("--reset").value(&Revision::Object(before.clone()))).await?;
+            self.unlocked(|| self.tidy("read-tree").options(&["--reset", "-i"]).value(&Revision::Object(before.clone()))).await?;
             self.refresh().await;
         }
         for (key, value) in &record.settings {

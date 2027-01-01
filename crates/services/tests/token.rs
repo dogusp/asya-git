@@ -41,7 +41,7 @@ async fn a_next_page_elsewhere_is_not_opened() {
         let port = own.mock.address().port();
         for next in [
             // Another server, one that looks like it, one with a name in front, and the same one outside of its API.
-            format!("{}{}/x", stranger.uri(), own.api()),
+            format!("http://localhost:{}{}/x", stranger.address().port(), own.api()),
             format!("http://127.0.0.1.evil.example:{port}{}/x", own.api()),
             format!("http://127.0.0.1:{port}@{}{}/x", stranger.address(), own.api()),
             format!("http://127.0.0.1:{port}/elsewhere"),

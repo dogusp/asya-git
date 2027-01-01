@@ -86,7 +86,7 @@ impl Ask<'_> {
         }
     }
 
-    /// Addresses are a help for commits, no part of the sign-in: whatever keeps them away, there are none then.
+    /// Addresses are a help for commits, no part of the sign-in: whatever keeps them away, the sign-in goes on without them.
     async fn emails(&self, path: &str) -> Result<Option<Answer>, AuthError> {
         match self.get(path).await {
             Ok(answer) => Ok(Some(answer)),
@@ -112,8 +112,12 @@ impl Ask<'_> {
         let user: User = self.get("/user").await?.json().ok_or(NO_USER)?;
         let list = self.emails("/user/emails?per_page=100").await?.and_then(|answer| answer.json::<Vec<GitHubEmail>>());
         let hidden = self.server.is_public().then(|| format!("{}+{}@users.noreply.github.com", user.id, user.login));
-        let mut emails = github_emails(list.unwrap_or_default(), hidden);
+        let mut emails = github_emails(list.unwrap_or_default(), hidden.clone());
         emails.extend(user.email);
+        if emails.is_empty() {
+            // The list was kept from us, and the user shows none: a commit with GitHub's own is still theirs.
+            emails.extend(hidden);
+        }
         Ok(Known { id: user.id.to_string(), login: user.login, name: user.name, emails, avatar: user.avatar_url })
     }
 

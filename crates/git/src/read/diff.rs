@@ -440,6 +440,7 @@ fn pair(text: &[u8]) -> Option<Ids> {
 
 #[cfg(test)]
 mod tests {
+    use asya_for_git_model::Hunk;
     use proptest::prelude::*;
 
     use super::*;
@@ -453,7 +454,8 @@ mod tests {
     #[test]
     fn lines_are_chosen_only_where_a_patch_is_right() {
         let make = |kind, mode, whole, seen| {
-            let content = DiffContent::Text { hunks: Vec::new(), long_lines: false };
+            let hunks = vec![Hunk { old: (1, 1), new: (1, 1), heading: Vec::new(), lines: Vec::new() }];
+            let content = DiffContent::Text { hunks, long_lines: false };
             let file = FileDiff { path: RepoPath::new("a").unwrap(), from: None, kind, modes: (Some(mode), Some(mode)), content };
             ReadDiff { file, whole, seen }.lines_can_be_chosen()
         };

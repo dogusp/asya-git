@@ -67,7 +67,10 @@ async fn stopped(yard: &Yard, repo: &Repo, command: Command, middle: &Path) -> R
         let (repo, stop) = (repo.clone(), stop.clone());
         async move { repo.run(command, stop).await }
     });
-    yard.until(|| middle.exists()).await;
+    yard.until(|| middle.exists() || running.is_finished()).await;
+    if !middle.exists() {
+        panic!("it ended before its middle: {:?}", running.await);
+    }
     stop.cancel();
     timeout(Duration::from_secs(20), running).await.unwrap().unwrap()
 }
@@ -174,6 +177,6 @@ async fn a_rebase_that_is_stopped_in_the_middle_goes_back_to_its_beginning() {
     fs::remove_file(yard.path("hold")).unwrap();
     assert!(matches!(run(&repo, onto).await, Ok(Outcome::Done(_))));
     assert_eq!(yard.git(&root, &["log", "--format=%s"]), "d\nc\nb\nmain\nfirst");
-    done(&repo, Command::Switch { to: Switch::Branch(branch("main")), carry: None }).await;
+    done(&repo, Command::Switch { to: Switch::Branch(branch("main")), carry: Some(asya_for_git_core::Carry::Bring) }).await;
     assert_eq!(fs::read_to_string(root.join("open")).unwrap(), "not committed\n");
 }
