@@ -14,7 +14,7 @@ use asya_for_git_model::{
 
 use crate::{
     branching, desk, doing,
-    kept::{self, KeptFile},
+    kept::{self, OfOperation},
     notices,
     open::{self, Spot},
     questions::{self, Question},
@@ -90,7 +90,7 @@ pub(crate) enum Thing {
     Check(Box<Check>),
     Operation(Box<Undo>),
     KeptCommit(ObjectId),
-    KeptFile(Box<KeptFile>),
+    KeptFile(Box<OfOperation>),
 }
 
 /// What no two rows have in common.
@@ -113,7 +113,7 @@ pub(crate) struct Item {
     pub(crate) is_current: bool,
     pub(crate) ahead: u32,
     pub(crate) behind: u32,
-    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "missing", "locked", "main", "here", "lines", "staged", "page", "again", "failed", "back", "kept", "commit", "save".
+    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "missing", "locked", "main", "here", "lines", "staged", "page", "again", "failed", "back", "commit", "save".
     pub(crate) traits: Vec<&'static str>,
     pub(crate) thing: Thing,
 }

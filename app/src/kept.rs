@@ -3,42 +3,32 @@
 //! name that is free. Nothing here takes the place of anything.
 
 use std::{
-    collections::HashSet,
-    fs::{self, OpenOptions},
-    io::{self, ErrorKind, Write as _},
+    future::Future,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
-use asya_for_git_core::{Command, Compared, FileChange, HistoryOf, Repo, Takes, Undo, UndoState, Wanted};
-use asya_for_git_model::{ChangeKind, Commit, Failure, FailureKind, ObjectId, RefName, Revision};
+use asya_for_git_core::{Command, KeptFile, KeptFrom, KeptKind, KeptWork, Repo, Takes, Undo, UndoState};
+use asya_for_git_model::{Commit, Failure, FailureKind, RefName};
 
 use crate::{
+    diff::size,
     doing,
     items::{Item, Thing},
-    shown,
+    shown, signing,
 };
 
-/// So many commits are shown of each place. A branch brings back all of them.
-const COMMITS: usize = 50;
-/// What the commits of the engine say that only hold files (`crates/git/src/operation/keep.rs`).
-const FILES: &str = "asya-for-git: files that are kept";
-/// How the content of a file begins that lies in Git LFS.
-const POINTER: &[u8] = b"version https://git-lfs.github.com/spec/";
-const LINK: u32 = 0o120_000;
-const SUBMODULE: u32 = 0o160_000;
-
-/// A file as it was, and the comparison that has it on its new side.
+/// A file as it was, and the number of the operation it was kept for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeptFile {
-    at: Compared,
-    change: FileChange,
+pub(crate) struct OfOperation {
+    number: u64,
+    file: KeptFile,
 }
 
-impl KeptFile {
-    /// What no other one has: the same file can be kept in several versions.
+impl OfOperation {
+    /// What no other one has: the same file can be kept in several versions, and the same content as a file and as a program.
     pub(crate) fn key(&self) -> String {
-        format!("{}:{}", self.change.new.as_ref().map(ToString::to_string).unwrap_or_default(), self.change.path)
+        format!("{}:{:?}:{}", self.file.object, self.file.kind, self.file.path)
     }
 }
 
@@ -55,8 +45,6 @@ fn of_undo(undo: Undo) -> Item {
         (UndoState::Unfinished, _) => "not finished",
         (UndoState::OnlyKept, _) => "what was there before is kept",
     };
-    let has_kept = undo.before.is_some() || !undo.kept.is_empty();
-    let traits = [(undo.state == UndoState::Ready, "back"), (has_kept, "kept")];
     Item {
         group: "",
         name: title(undo.takes, undo.reference.as_ref()),
@@ -65,7 +53,7 @@ fn of_undo(undo: Undo) -> Item {
         is_current: false,
         ahead: 0,
         behind: 0,
-        traits: traits.into_iter().filter(|(has, _)| *has).map(|(_, word)| word).collect(),
+        traits: if undo.state == UndoState::Ready { vec!["back"] } else { Vec::new() },
         thing: Thing::Operation(Box::new(undo)),
     }
 }
@@ -101,69 +89,15 @@ fn title(takes: Takes, reference: Option<&RefName>) -> String {
     name.map_or_else(|| what.to_owned(), |name| format!("{what} on {name}"))
 }
 
-/// What was kept of the operation with this number: its commits that are not in what is checked out, then its files. And whether there is more than that.
+/// What was kept of the operation with this number: its commits that are on no branch any more, then its files. And whether there is more than that.
 pub(crate) async fn contents(repo: &Repo, number: &str) -> Result<(Vec<Item>, bool), Failure> {
-    let missing = || Failure::new(FailureKind::NotFound);
-    let number: u64 = number.parse().map_err(|_| missing())?;
-    let undo = repo.undos().await?.into_iter().find(|undo| undo.number == number).ok_or_else(missing)?;
-    let head = repo.status().and_then(|status| status.head.commit().cloned());
-    let (mut commits, mut files, mut is_partial) = (Vec::new(), Vec::new(), false);
-    let mut seen = HashSet::new();
-    for id in undo.before.iter().chain(&undo.kept).filter(|id| seen.insert(*id)) {
-        is_partial |= look_at(repo, id, head.as_ref(), &mut commits, &mut files).await?;
-    }
-    Ok((rows(commits, files), is_partial))
+    let number: u64 = number.parse().map_err(|_| Failure::new(FailureKind::NotFound))?;
+    Ok(rows(number, repo.kept(number).await?))
 }
 
-/// Each commit and each version of a file once.
-fn rows(commits: Vec<Commit>, files: Vec<KeptFile>) -> Vec<Item> {
-    let mut seen = HashSet::new();
-    let commits = commits.into_iter().map(of_commit);
-    commits.chain(files.into_iter().filter_map(of_file)).filter(|item| seen.insert(item.id())).collect()
-}
-
-/// Takes what one of the kept objects has. It is a commit, or a tree with files. The answer says whether some of it is left out.
-async fn look_at(
-    repo: &Repo,
-    id: &ObjectId,
-    head: Option<&ObjectId>,
-    commits: &mut Vec<Commit>,
-    files: &mut Vec<KeptFile>,
-) -> Result<bool, Failure> {
-    let it = Revision::Object(id.clone());
-    let lost = match head {
-        Some(head) => Revision::Range(Box::new(Revision::Object(head.clone())), Box::new(it.clone())),
-        None => it.clone(),
-    };
-    // Git passes over a tree here.
-    let history = repo.history(&HistoryOf::Of(lost)).await?;
-    for row in repo.commits(&history, 0, COMMITS).await? {
-        if holds_files(&row.commit) {
-            take_files(repo, Compared::Commit(row.commit.id), files).await?;
-        } else {
-            commits.push(row.commit);
-        }
-    }
-    if history.count() > 0 {
-        return Ok(history.count() > COMMITS);
-    }
-    // Without a commit there is nothing to compare a tree with.
-    let Some(head) = head else { return Ok(true) };
-    // A commit that is in the branch already is not lost, and everything else is a tree.
-    if repo.history(&HistoryOf::Of(it.clone())).await?.count() == 0 {
-        take_files(repo, Compared::Between(Revision::Object(head.clone()), it), files).await?;
-    }
-    Ok(false)
-}
-
-async fn take_files(repo: &Repo, at: Compared, files: &mut Vec<KeptFile>) -> Result<(), Failure> {
-    let found = repo.files(&at).await?;
-    files.extend(found.into_iter().map(|change| KeptFile { at: at.clone(), change }));
-    Ok(())
-}
-
-fn holds_files(commit: &Commit) -> bool {
-    commit.parents.is_empty() && commit.summary == FILES
+fn rows(number: u64, KeptWork { commits, more_commits, files, more_files }: KeptWork) -> (Vec<Item>, bool) {
+    let files = files.into_iter().map(|file| of_file(OfOperation { number, file }));
+    (commits.into_iter().map(of_commit).chain(files).collect(), more_commits || more_files)
 }
 
 fn of_commit(commit: Commit) -> Item {
@@ -181,34 +115,40 @@ fn of_commit(commit: Commit) -> Item {
     }
 }
 
-/// None for what is no content: a file that was not there, and a submodule, which is a commit of another repository.
-fn of_file(file: KeptFile) -> Option<Item> {
-    let mode = file.change.modes.1.filter(|mode| *mode != SUBMODULE)?;
-    if file.change.kind == ChangeKind::Deleted || file.change.new.is_none() {
-        return None;
-    }
-    let is_link = mode == LINK;
-    let lines = match (&file.at, file.change.lines) {
-        _ if is_link => "a link".to_owned(),
-        (_, None) => "not text".to_owned(),
-        (Compared::Commit(_), Some((all, _))) => lines_of(all),
-        (_, Some((more, less))) => format!("{} more and {less} less than in the last commit", lines_of(more)),
+fn of_file(kept: OfOperation) -> Item {
+    let file = &kept.file;
+    let what = match file.kind {
+        KeptKind::File => None,
+        KeptKind::Executable => Some("a program".to_owned()),
+        KeptKind::Link => Some("a link".to_owned()),
+        KeptKind::Submodule => Some(format!("a submodule at the commit {}", file.object.short())),
     };
-    Some(Item {
+    let size = file.size.filter(|_| file.kind != KeptKind::Link).map(size);
+    Item {
         group: "Files as they were",
-        name: file.change.path.to_string(),
-        note: lines,
+        name: file.path.to_string(),
+        note: [Some(belongs(file.of).to_owned()), what, size].into_iter().flatten().collect::<Vec<_>>().join(" · "),
         glyph: "state-modified",
         is_current: false,
         ahead: 0,
         behind: 0,
-        traits: if is_link { Vec::new() } else { vec!["save"] },
-        thing: Thing::KeptFile(Box::new(file)),
-    })
+        // A submodule is a repository of its own, and no file.
+        traits: if file.kind == KeptKind::Submodule { Vec::new() } else { vec!["save"] },
+        thing: Thing::KeptFile(Box::new(kept)),
+    }
 }
 
-fn lines_of(number: u32) -> String {
-    format!("{number} {}", if number == 1 { "line" } else { "lines" })
+/// What a file belongs to.
+const fn belongs(of: KeptFrom) -> &'static str {
+    match of {
+        KeptFrom::Staged => "as it was staged",
+        KeptFrom::Solving => "before its conflict was solved",
+        KeptFrom::GivingUp => "before it was given up",
+        KeptFrom::Discarding => "before it was discarded",
+        KeptFrom::Stashed => "from stashed changes",
+        KeptFrom::PutAway => "put away by a reset",
+        KeptFrom::Worktree => "staged in the deleted worktree",
+    }
 }
 
 /// Takes an operation back, if that is possible at all. What came of it is told in the window.
@@ -218,22 +158,39 @@ pub(crate) fn take_back(repo: Repo, undo: &Undo) {
     }
 }
 
-/// Writes the file as it was into this folder, under its own name or the next one that is free. Gives where, or a sentence on why not.
-pub(crate) async fn save(repo: Repo, file: KeptFile, folder: PathBuf) -> Result<PathBuf, String> {
-    // It is read for pictures in the core, and is good for every file up to its limit.
-    let sides = repo.pictures(&file.at, &Wanted::from(&file.change)).await.map_err(|failure| failure.to_string())?;
-    let bytes = sides.new.ok_or("It is too large to be saved from here.")?;
-    if bytes.starts_with(POINTER) {
-        return Err("Its content lies in Git LFS, and can't be saved from here.".to_owned());
+/// Writes the file as it was into this folder, under its own name or the next one that is free. Gives where, or a sentence on why not. If this is dropped,
+/// nothing of the file stays.
+pub(crate) async fn save(repo: Repo, kept: OfOperation, folder: PathBuf) -> Result<PathBuf, String> {
+    let looked = folder.clone();
+    if !tokio::task::spawn_blocking(move || looked.is_dir()).await.unwrap_or_default() {
+        return Err("There is no such folder.".to_owned());
     }
-    let name = name_of_copy(&file.change.path.file_name());
-    let written = tokio::task::spawn_blocking(move || write(&folder, &name, &bytes)).await;
-    written.map_err(|error| error.to_string())?.map_err(|error| match error.kind() {
-        ErrorKind::NotFound | ErrorKind::NotADirectory => "There is no such folder.".to_owned(),
-        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "Nothing can be written into this folder.".to_owned(),
-        ErrorKind::StorageFull => "The disk is full.".to_owned(),
-        _ => format!("It was not saved: {error}."),
-    })
+    let (repo, kept) = (&repo, &kept);
+    let put = |place: PathBuf| async move { repo.save_kept(kept.number, &kept.file, &place).await };
+    under_free_name(&folder, &name_of_copy(&kept.file.path.file_name()), put).await.map_err(|failure| not_saved(&failure))
+}
+
+fn not_saved(failure: &Failure) -> String {
+    match failure.kind {
+        FailureKind::LargeFileMissing(_) => format!("{failure} Only the note that Git LFS keeps in its place is here."),
+        FailureKind::Unknown => signing::sentence(failure),
+        _ => failure.to_string(),
+    }
+}
+
+/// `put` writes to a place only if nothing is there; then the next name is tried.
+async fn under_free_name<F>(folder: &Path, name: &str, put: impl Fn(PathBuf) -> F) -> Result<PathBuf, Failure>
+where
+    F: Future<Output = Result<(), Failure>>,
+{
+    for name in names(name) {
+        let place = folder.join(name);
+        match put(place.clone()).await {
+            Err(Failure { kind: FailureKind::Exists(_), .. }) => {}
+            answer => return answer.map(|()| place),
+        }
+    }
+    Err(Failure::new(FailureKind::Exists(name.to_owned())))
 }
 
 /// The name as every system takes it. Somebody else chose it: on Windows one with a colon or the name of a device is no file.
@@ -260,28 +217,11 @@ fn names(name: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-/// Only into a file that was not there, which the system decides in one step.
-fn write(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    for name in names(name) {
-        let place = folder.join(name);
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&place) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            opened => opened?,
-        };
-        if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-            drop(file);
-            // Half a file would look like a whole one. It is ours: it was not there before.
-            let _ = fs::remove_file(&place);
-            return Err(error);
-        }
-        return Ok(place);
-    }
-    Err(ErrorKind::AlreadyExists.into())
-}
-
 #[cfg(test)]
 mod tests {
-    use asya_for_git_model::{Person, RepoPath, Signature};
+    use std::{cell::RefCell, collections::HashSet};
+
+    use asya_for_git_model::{ObjectId, Person, RepoPath, Signature};
 
     use super::*;
 
@@ -294,24 +234,24 @@ mod tests {
         Undo { number: 7, takes, state, made: SystemTime::now(), reference, before: None, after: None, kept: Vec::new() }
     }
 
-    fn commit(summary: &str, letter: char, parents: Vec<ObjectId>) -> Commit {
+    fn commit(summary: &str, letter: char) -> Commit {
         let person = Person { name: "Mara".into(), email: "mara@boats.example".into() };
         let author = Signature { person, time: SystemTime::now(), offset: 0 };
         let (committer, co_authors) = (author.clone(), Vec::new());
-        Commit { id: id(letter), parents, summary: summary.into(), body: String::new(), author, committer, co_authors, tags: Vec::new() }
+        Commit {
+            id: id(letter),
+            parents: Vec::new(),
+            summary: summary.into(),
+            body: String::new(),
+            author,
+            committer,
+            co_authors,
+            tags: Vec::new(),
+        }
     }
 
-    fn file(path: &str, mode: u32, letter: char) -> KeptFile {
-        let change = FileChange {
-            path: RepoPath::new(path).unwrap(),
-            from: None,
-            kind: ChangeKind::Added,
-            modes: (None, Some(mode)),
-            old: None,
-            new: Some(id(letter)),
-            lines: Some((1, 0)),
-        };
-        KeptFile { at: Compared::Commit(id('e')), change }
+    fn file(of: KeptFrom, kind: KeptKind, size: Option<u64>) -> KeptFile {
+        KeptFile { path: RepoPath::new("hull/bow.txt").unwrap(), of, kind, size, object: id('c') }
     }
 
     #[test]
@@ -319,62 +259,77 @@ mod tests {
         let merge = of_undo(undo(Takes::Merge, UndoState::Ready));
         assert_eq!((merge.name.as_str(), merge.note.as_str()), ("Merged on bow", "just now · can be taken back"));
         assert_eq!(merge.traits, ["back"]);
-        let push = of_undo(Undo { kept: vec![id('a')], reference: None, ..undo(Takes::ForcePush, UndoState::OnlyKept) });
-        assert_eq!((push.name.as_str(), push.traits), ("Force pushed", vec!["kept"]));
+        let push = of_undo(Undo { reference: None, ..undo(Takes::ForcePush, UndoState::OnlyKept) });
+        assert_eq!((push.name.as_str(), push.traits), ("Force pushed", Vec::new()));
         assert_eq!(of_undo(undo(Takes::DeleteBranch, UndoState::Ready)).name, "Deleted bow");
         assert!(of_undo(undo(Takes::Solve, UndoState::Ready)).note.ends_with("what was solved last first"));
         assert!(of_undo(undo(Takes::Rebase, UndoState::Unfinished)).traits.is_empty(), "what still waits is not taken back here");
     }
 
     #[test]
-    fn commits_come_first_and_nothing_comes_twice() {
-        let all = rows(
-            vec![commit("A longer bow", 'a', vec![id('b')]), commit("A longer bow", 'a', vec![id('b')])],
-            vec![file("bow.txt", 0o100_644, 'c'), file("bow.txt", 0o100_644, 'd'), file("bow.txt", 0o100_644, 'c')],
-        );
+    fn commits_come_first_and_each_file_says_what_it_belongs_to() {
+        let files = vec![
+            file(KeptFrom::Solving, KeptKind::File, Some(1536)),
+            file(KeptFrom::Staged, KeptKind::Executable, None),
+            file(KeptFrom::Staged, KeptKind::Link, Some(4)),
+            file(KeptFrom::Worktree, KeptKind::Submodule, None),
+        ];
+        let work = KeptWork { commits: vec![commit("A longer bow", 'a')], more_commits: false, files, more_files: false };
+        let (all, is_partial) = rows(7, work);
+        assert!(!is_partial);
         assert_eq!(
-            all.iter().map(|item| (item.group, item.traits.as_slice())).collect::<Vec<_>>(),
-            [("Commits", ["commit"].as_slice()), ("Files as they were", ["save"].as_slice()), ("Files as they were", ["save"].as_slice()),]
+            all.iter().map(|item| (item.note.as_str(), item.traits.as_slice())).collect::<Vec<_>>(),
+            [
+                ("aaaaaaa · Mara · just now", ["commit"].as_slice()),
+                ("before its conflict was solved · 1.5 KB", ["save"].as_slice()),
+                ("as it was staged · a program", ["save"].as_slice()),
+                ("as it was staged · a link", ["save"].as_slice()),
+                ("staged in the deleted worktree · a submodule at the commit ccccccc", [].as_slice()),
+            ]
         );
-        assert_eq!((all[0].note.as_str(), all[1].note.as_str()), ("aaaaaaa · Mara · just now", "1 line"));
+        assert_eq!(all.iter().map(Item::id).collect::<HashSet<_>>().len(), all.len(), "one content, in several ways");
     }
 
     #[test]
-    fn only_contents_are_saved() {
-        assert!(of_file(file("bow", LINK, 'c')).unwrap().traits.is_empty(), "where a link leads is no content");
-        assert_eq!(of_file(file("bow", SUBMODULE, 'c')), None);
-        let gone = file("bow", 0o100_644, 'c');
-        let change = FileChange { kind: ChangeKind::Deleted, new: None, modes: (Some(0o100_644), None), ..gone.change.clone() };
-        assert_eq!(of_file(KeptFile { change, ..gone }), None);
+    fn it_says_when_there_is_more() {
+        for (more_commits, more_files) in [(true, false), (false, true)] {
+            assert!(rows(7, KeptWork { more_commits, more_files, ..KeptWork::default() }).1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_gets_the_next_name_that_is_free() {
+        let (folder, tried) = (Path::new("/boats"), RefCell::new(Vec::new()));
+        let put = |place: PathBuf| {
+            let is_free = tried.borrow().len() == 2;
+            tried.borrow_mut().push(place);
+            async move { if is_free { Ok(()) } else { Err(Failure::new(FailureKind::Exists("bow.txt".into()))) } }
+        };
+        assert_eq!(under_free_name(folder, "bow.txt", put).await, Ok(folder.join("bow (kept 2).txt")));
+        assert_eq!(tried.into_inner(), ["bow.txt", "bow (kept).txt", "bow (kept 2).txt"].map(|name| folder.join(name)));
+    }
+
+    #[tokio::test]
+    async fn another_failure_tries_no_other_name() {
+        let tried = RefCell::new(0);
+        let put = |_| {
+            *tried.borrow_mut() += 1;
+            async { Err(Failure::new(FailureKind::DiskFull)) }
+        };
+        assert_eq!(under_free_name(Path::new("/boats"), "bow.txt", put).await, Err(Failure::new(FailureKind::DiskFull)));
+        assert_eq!(tried.into_inner(), 1);
     }
 
     #[test]
-    fn a_commit_of_the_engine_is_shown_as_its_files() {
-        assert!(holds_files(&commit(FILES, 'a', Vec::new())));
-        assert!(!holds_files(&commit(FILES, 'a', vec![id('b')])) && !holds_files(&commit("A longer bow", 'a', Vec::new())));
-        let engine = include_str!("../../crates/git/src/operation/keep.rs");
-        assert!(engine.contains(&format!("\"{FILES}\\n\"")), "the engine calls them otherwise now");
-    }
-
-    #[test]
-    fn a_copy_never_takes_the_place_of_anything() {
-        let folder = tempfile::tempdir().unwrap();
-        fs::write(folder.path().join("bow.txt"), "mine").unwrap();
-        let first = write(folder.path(), "bow.txt", b"kept").unwrap();
-        let second = write(folder.path(), "bow.txt", b"kept").unwrap();
-        assert_eq!([first, second], [folder.path().join("bow (kept).txt"), folder.path().join("bow (kept 2).txt")]);
-        assert_eq!(fs::read(folder.path().join("bow.txt")).unwrap(), b"mine");
-        assert_eq!(write(folder.path(), "mast", b"kept").unwrap(), folder.path().join("mast"));
-        assert!(write(&folder.path().join("none"), "mast", b"kept").is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_copy_does_not_go_through_a_link() {
-        let folder = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(folder.path().join("elsewhere"), folder.path().join("bow")).unwrap();
-        assert_eq!(write(folder.path(), "bow", b"kept").unwrap(), folder.path().join("bow (kept)"));
-        assert!(!folder.path().join("elsewhere").exists());
+    fn why_it_was_not_saved_is_said() {
+        let film = RepoPath::new("film").unwrap();
+        assert!(
+            not_saved(&Failure::new(FailureKind::LargeFileMissing(film)))
+                .ends_with("Only the note that Git LFS keeps in its place is here.")
+        );
+        let link = Failure::with_details(FailureKind::Unknown, "links are not made on Windows; this one leads to mast");
+        assert_eq!(not_saved(&link), "Links are not made on Windows; this one leads to mast.");
+        assert_eq!(not_saved(&Failure::new(FailureKind::DiskFull)), "The disk is full.");
     }
 
     #[test]

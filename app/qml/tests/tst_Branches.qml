@@ -234,6 +234,19 @@ TestCase {
         compare(dialog.operation, "")
         tryVerify(() => part(dialog, "operationList").activeFocus)
     }
+    function test_saving_a_copy_is_waited_for_or_stopped() {
+        const dialog = open(bringBackMaker, { start: "7" })
+        keyClick(Qt.Key_Down)
+        type(dialog, "keptFolder", "/slow")
+        part(dialog, "keptSave").click()
+        verify(part(dialog, "keptSaving").visible && !part(dialog, "keptSave").visible && !part(dialog, "backClose").enabled)
+        keyClick(Qt.Key_Escape)
+        verify(dialog.visible, "what comes of it would be told to nobody")
+        tryVerify(() => part(dialog, "keptStop").activeFocus)
+        part(dialog, "keptStop").click()
+        compare(CheckedOut.calls.slice(-1), ["stop saving"])
+        verify(!dialog.locked && part(dialog, "keptSave").visible && part(dialog, "backClose").enabled)
+    }
     function test_a_banner_leads_to_what_was_kept_and_a_commit_becomes_a_branch() {
         const dialog = open(bringBackMaker, { start: "7" })
         verify(part(dialog, "keptList").visible && !part(dialog, "operationList").visible)

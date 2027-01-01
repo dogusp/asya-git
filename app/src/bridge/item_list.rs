@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use asya_for_git_core::{Event, Part, Repo};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QVariant};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     repository_finder::told,
@@ -88,6 +89,10 @@ pub mod qobject {
         /// Writes a file that was kept into this folder, under a name that is free there.
         #[qinvokable]
         fn save(self: Pin<&mut ItemList>, key: &QString, folder: &QString);
+
+        /// Stops that. Nothing of the copy stays.
+        #[qinvokable]
+        fn stop_saving(self: &ItemList);
 
         /// The place of a row. -1 if it is not shown.
         #[qinvokable]
@@ -194,6 +199,7 @@ pub struct ItemListRust {
     has_failed: bool,
     /// A copy is being written; where the last one is; why there is none.
     saving: bool,
+    stop: Option<CancellationToken>,
     saved: QString,
     unsaved: QString,
     subject: String,
@@ -323,18 +329,36 @@ impl qobject::ItemList {
         }
         self.as_mut().shown_changed();
         let Some(folder) = folder else { return };
-        let work = move |_| kept::save(repo, *file, folder);
-        asking::work("Saving a copy", self.qt_thread(), work, |mut object, answer: Result<PathBuf, String>| {
+        let ours = CancellationToken::new();
+        self.as_mut().rust_mut().stop = Some(ours.clone());
+        // Dropping it stops it: by the button here, or because the window closes.
+        let work = move |stop: CancellationToken| async move {
+            tokio::select! {
+                answer = kept::save(repo, *file, folder) => Some(answer),
+                () = ours.cancelled() => None,
+                () = stop.cancelled() => None,
+            }
+        };
+        asking::work("Saving a copy", self.qt_thread(), work, |mut object, answer: Option<Result<PathBuf, String>>| {
             {
                 let mut this = object.as_mut().rust_mut();
                 this.saving = false;
+                this.stop = None;
                 match answer {
-                    Ok(place) => this.saved = QString::from(&format!("Saved as {}.", shown::line(&place.display().to_string()))),
-                    Err(problem) => this.unsaved = QString::from(&problem),
+                    // What was stopped is no problem.
+                    None => {}
+                    Some(Ok(place)) => this.saved = QString::from(&format!("Saved as {}.", shown::line(&place.display().to_string()))),
+                    Some(Err(problem)) => this.unsaved = QString::from(&problem),
                 }
             }
             object.shown_changed();
         });
+    }
+
+    fn stop_saving(&self) {
+        if let Some(stop) = &self.stop {
+            stop.cancel();
+        }
     }
 
     fn place_of(&self, key: &QString) -> i32 {

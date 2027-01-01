@@ -16,10 +16,11 @@ Dialog {
     readonly property ItemList list: looks ? kept : operations
     readonly property ItemRow last: operationList.view.currentItem as ItemRow
     readonly property ItemRow row: keptList.view.currentItem as ItemRow
+    readonly property bool saving: kept.saving
     readonly property bool isFile: looks && (row?.has("save") ?? false)
 
     function look() {
-        if (!last?.has("kept"))
+        if (!last)
             return
         operationName = last.name
         operation = last.key
@@ -45,9 +46,14 @@ Dialog {
         kept.save(row.key, folder.text)
     }
 
+    // What had the keyboard is off or gone.
+    onSavingChanged: Qt.callLater(() => (saving ? stopButton : keptList).forceActiveFocus(Qt.OtherFocusReason))
+
     ofRepository: true
+    // What comes of it is told here, and "Stop" ends it at once.
+    locked: saving
     title: "What can be brought back"
-    defaultButton: saveButton.visible && folder.activeFocus ? saveButton : closeButton
+    defaultButton: saving ? stopButton : saveButton.visible && folder.activeFocus ? saveButton : closeButton
     initialFocusItem: looks ? keptList : operationList
     Component.onCompleted: {
         folder.text = Repository.folder
@@ -90,7 +96,7 @@ Dialog {
             title: "Operation"
 
             MenuItem { text: "Take it back"; enabled: dialog.last?.has("back") ?? false; reason: "It can't be taken back in one step"; onTriggered: dialog.takeBack() }
-            MenuItem { text: "Look at what was kept"; enabled: dialog.last?.has("kept") ?? false; reason: "Nothing else was kept of it"; onTriggered: dialog.look() }
+            MenuItem { text: "Look at what was kept"; enabled: dialog.last !== null; reason: "Choose one first"; onTriggered: dialog.look() }
         }
     }
     ListPane {
@@ -98,12 +104,13 @@ Dialog {
 
         objectName: "keptList"
         width: parent.width
+        enabled: !dialog.saving
         height: Theme.listLongest
         visible: dialog.looks
         name: "What was kept"
         model: dialog.kept
         groupRole: "group"
-        emptyText: dialog.kept.loading ? "Looking…" : dialog.kept.problem.length > 0 ? "" : "Nothing of it is missing: it is all in the branch that is checked out"
+        emptyText: dialog.kept.loading ? "Looking…" : dialog.kept.problem.length > 0 ? "" : "Nothing of it is missing: all of it is on a branch or at a tag"
         delegate: ItemRow {}
     }
     Note {
@@ -111,7 +118,7 @@ Dialog {
         width: parent.width
         visible: dialog.looks && dialog.kept.partial
         kind: Note.Info
-        text: "There is more than is listed here. A new branch from a commit has all that came before it, too."
+        text: "Not everything is listed: there are more commits or files. A new branch from a commit has all that came before it, too."
     }
     Note {
         objectName: "backProblem"
@@ -133,7 +140,7 @@ Dialog {
         spacing: Theme.space8
 
         Button { objectName: "backTake"; small: true; text: "Take it back"; enabled: dialog.last?.has("back") ?? false; reason: "It can't be taken back in one step"; onClicked: dialog.takeBack() }
-        Button { objectName: "backLook"; small: true; text: "Look at what was kept"; enabled: dialog.last?.has("kept") ?? false; reason: "Nothing else was kept of it"; onClicked: dialog.look() }
+        Button { objectName: "backLook"; small: true; text: "Look at what was kept"; enabled: dialog.last !== null; reason: "Choose one first"; onClicked: dialog.look() }
     }
     FolderField {
         id: folder
@@ -141,10 +148,18 @@ Dialog {
         objectName: "keptFolder"
         width: parent.width
         visible: dialog.isFile
+        enabled: !dialog.saving
         label: "Save a copy in"
         title: "Choose where the copy goes"
         note: "If there is a file of this name already, the copy gets another one."
         problem: dialog.kept.unsaved
+    }
+    Spinner {
+        objectName: "keptSaving"
+        visible: dialog.saving
+        running: visible
+        maximumWidth: parent.width
+        text: "Saving a copy…"
     }
     Label {
         objectName: "keptSaved"
@@ -159,12 +174,13 @@ Dialog {
         visible: dialog.looks
         spacing: Theme.space8
 
-        Button { objectName: "backAll"; small: true; text: "Back to all"; onClicked: dialog.lookAtAll() }
+        Button { objectName: "backAll"; small: true; text: "Back to all"; enabled: !dialog.saving; onClicked: dialog.lookAtAll() }
         Button { objectName: "keptBranch"; small: true; visible: dialog.row?.has("commit") ?? false; text: "New branch from it…"; onClicked: dialog.makeBranch() }
-        Button { id: saveButton; objectName: "keptSave"; small: true; visible: dialog.isFile; enabled: !dialog.kept.saving; text: "Save a copy"; onClicked: dialog.save() }
+        Button { id: saveButton; objectName: "keptSave"; small: true; visible: dialog.isFile && !dialog.saving; text: "Save a copy"; onClicked: dialog.save() }
+        Button { id: stopButton; objectName: "keptStop"; small: true; visible: dialog.saving; text: "Stop"; onClicked: dialog.kept.stopSaving() }
     }
 
     buttons: [
-        Button { id: closeButton; objectName: "backClose"; kind: Button.Primary; text: "Close"; onClicked: dialog.close() }
+        Button { id: closeButton; objectName: "backClose"; kind: Button.Primary; text: "Close"; enabled: !dialog.saving; onClicked: dialog.close() }
     ]
 }

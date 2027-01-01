@@ -24,7 +24,15 @@ ListModel {
     function act(key: string, verb: string) { CheckedOut.note(verb + " " + key) }
     function save(key: string, folder: string) {
         CheckedOut.note("save " + key + " " + folder)
-        saved = "Saved as " + folder + "/bow.txt."
+        if (folder === "/slow")
+            saving = true
+        else
+            saved = "Saved as " + folder + "/bow.txt."
+        shownChanged()
+    }
+    function stopSaving() {
+        CheckedOut.note("stop saving")
+        saving = false
         shownChanged()
     }
     function placeOf(key: string): int { return places.indexOf(key) }
@@ -39,7 +47,7 @@ ListModel {
         "worktrees": [["/boats/lamp", "Main worktree", "lamp", "main here", true], ["/boats/bow", "Linked worktrees", "bow", "", false], ["/boats/gone", "Linked worktrees", "gone", "missing", false]],
         "conflicts": [["hull.txt", "", "hull.txt", "lines", false], ["keel.png", "", "keel.png", "", false], ["mast.txt", "", "mast.txt", "staged", false]],
         "checks": [["1", "", "Build · test", "page again failed", false], ["2", "", "Build · lint", "page", false]],
-        "operations": [["8", "", "Merged on bow", "back kept", false], ["7", "", "Force pushed", "kept", false]],
+        "operations": [["8", "", "Merged on bow", "back", false], ["7", "", "Force pushed", "", false]],
         "kept": [["abc", "Commits", "A longer bow", "commit", false], ["def:bow.txt", "Files as they were", "bow.txt", "save", false]]
     })
     function fill(text: string) {

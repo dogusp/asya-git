@@ -137,7 +137,7 @@ fn tell_done(repo: &Repo, command: &Command, done: Done) {
         let mut banner = Banner::new(if warns { Kind::Warning } else { Kind::Done }, words);
         if let Some(number) = done.undo {
             // Of discarded files only the staged parts come back like this; the files themselves are in the trash.
-            let words = if is_discarded { "Bring back what was staged" } else { "Undo" };
+            let words = if is_discarded { "Bring back what was staged" } else { way_back(command, number) };
             banner = banner.with_action(words, again(repo, Command::TakeBack(number)));
         } else if let Some(number) = done.kept {
             banner = banner.with_action("Look at what was kept", std::sync::Arc::new(there(repo, "bring-back", number.to_string())));
@@ -153,6 +153,11 @@ fn tell_done(repo: &Repo, command: &Command, done: Done) {
     if let Some(ask) = done.ask {
         decide(repo, &left_of(command), ask);
     }
+}
+
+/// What the button says that takes this number back. Of conflicts that were solved one after the other each goes back for itself, under one number.
+fn way_back(command: &Command, number: u64) -> &'static str {
+    if *command == Command::TakeBack(number) { "Take back the one before too" } else { "Undo" }
 }
 
 /// What is still to be done of a command that was done in part. A branch that was made is not made again, only gone to.
@@ -546,6 +551,13 @@ mod tests {
         assert!(is_another_commit(&commit, &Failure::new(FailureKind::ChangedMeanwhile)));
         assert!(!is_another_commit(&commit, &Failure::new(FailureKind::Offline)));
         assert!(!is_another_commit(&Command::Stash { replace: false }, &Failure::new(FailureKind::ChangedMeanwhile)));
+    }
+
+    #[test]
+    fn the_next_conflict_that_goes_back_is_named_as_such() {
+        assert_eq!(way_back(&Command::TakeBack(7), 7), "Take back the one before too");
+        assert_eq!(way_back(&Command::TakeBack(7), 8), "Undo", "it can be done again");
+        assert_eq!(way_back(&Command::Fetch(None), 7), "Undo");
     }
 
     #[test]
