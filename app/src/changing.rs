@@ -8,7 +8,7 @@ use std::{
 };
 
 use asya_for_git_core::{ChangeRow, Command, DiffView, Ignored, Repo, Tick};
-use asya_for_git_model::{ChangeKind, RepoPath};
+use asya_for_git_model::{ChangeKind, DiffContent, LineKind, RepoPath};
 
 use crate::{
     commands::{CommandId, Handler, Table},
@@ -16,8 +16,11 @@ use crate::{
     doing::{self, files},
     notices, open,
     questions::{self, Question},
-    rows,
+    rows, shown,
 };
+
+/// So many letters of a line are enough to know it again.
+const LINE_SAID: usize = 120;
 
 /// The files of the list in their order, as they are shown. There can be a hundred thousand, so this is made beside Qt's thread, and a row is only
 /// looked up when it is drawn.
@@ -172,6 +175,38 @@ impl Selected {
     }
 }
 
+/// The files that the menu was opened for, and what it says of them. It stays about these while it is open: under it a file can become clean, and then its
+/// neighbour is selected, which nobody wanted to discard.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct ForMenu {
+    pub(crate) paths: Vec<RepoPath>,
+    /// Of the first one.
+    pub(crate) path: String,
+    pub(crate) folder: String,
+    pub(crate) ending: String,
+    /// What Git knows stays known to it, whatever is ignored.
+    pub(crate) can_ignore: bool,
+    pub(crate) can_open: bool,
+}
+
+impl ForMenu {
+    pub(crate) fn new(rows: Vec<ChangeRow>) -> Self {
+        let first = rows.first();
+        Self {
+            path: first.map(|change| change.path.to_string()).unwrap_or_default(),
+            folder: first.and_then(|change| folder(&change.path)).map(|folder| folder.to_string()).unwrap_or_default(),
+            ending: first.and_then(|change| change.path.extension()).map(|ending| shown::line(&ending)).unwrap_or_default(),
+            can_ignore: !rows.is_empty() && rows.iter().all(|change| change.is_untracked),
+            can_open: matches!(rows.as_slice(), [one] if can_open(one)),
+            paths: rows.into_iter().map(|change| change.path).collect(),
+        }
+    }
+}
+
+pub(crate) fn can_open(change: &ChangeRow) -> bool {
+    change.kind != ChangeKind::Deleted
+}
+
 /// The name that `StateMark` has for what happened to a file.
 pub(crate) const fn state(change: &ChangeRow) -> &'static str {
     if change.conflict.is_some() {
@@ -283,22 +318,49 @@ pub(crate) fn discard_lines(repo: Repo, view: &DiffView, picked: Vec<(usize, Vec
     if count == 0 {
         return;
     }
-    let (command, name) = (view.discard(lines), view.file().path.file_name());
+    let (said, name) = (said(view, &lines), view.file().path.file_name());
+    let command = view.discard(lines);
     if !desk::settings().prompts.discard_changes {
         doing::run_in(repo, command);
         return;
     }
     notices::action_begins();
     let spot = open::Spot::of(&repo);
-    questions::ask(question_of_lines(count, &name, move || doing::run_in(repo.clone(), command.clone())).of(spot));
+    questions::ask(question_of_lines(count, &name, said, move || doing::run_in(repo.clone(), command.clone())).of(spot));
 }
 
-fn question_of_lines(count: usize, name: &str, discard: impl Fn() + Send + Sync + 'static) -> Question {
+/// The lines themselves, as the question lists them: the diff can have been read again since the menu was opened.
+fn said(view: &DiffView, lines: &[Vec<usize>]) -> Vec<String> {
+    let DiffContent::Text { hunks, .. } = &view.file().content else { return Vec::new() };
+    let places = lines.iter().enumerate().flat_map(|(hunk, lines)| lines.iter().map(move |line| (hunk, *line)));
+    places
+        .filter_map(|(hunk, line)| {
+            let kind = hunks.get(hunk)?.lines.get(line)?.kind;
+            Some(line_said(kind, &view.copied(hunk, line).unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// "+ let bow = 3;", with the sign that the diff has.
+fn line_said(kind: LineKind, text: &str) -> String {
+    let sign = match kind {
+        LineKind::Added => '+',
+        LineKind::Deleted => '\u{2212}',
+        LineKind::Context => ' ',
+    };
+    let text = text.trim();
+    let start: String = text.chars().take(LINE_SAID).collect();
+    let more = if start.len() < text.len() { "\u{2026}" } else { "" };
+    format!("{sign} {}{more}", shown::line(&start))
+}
+
+fn question_of_lines(count: usize, name: &str, lines: Vec<String>, discard: impl Fn() + Send + Sync + 'static) -> Question {
     let what = if count == 1 { "1 changed line".to_owned() } else { format!("{count} changed lines") };
     Question::new(
         format!("Discard {what} of {name}?"),
         "The file as it is now goes to the trash first. Where there is none, you are asked again before anything is lost.",
     )
+    .about(lines)
     .deleting("Discard", discard)
     .with_never_again(|settings| settings.prompts.discard_changes = false)
 }
@@ -445,6 +507,35 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_stays_about_the_files_it_was_opened_for() {
+        let mut new = change("src/", "bow.rs");
+        new.is_untracked = true;
+        let all = Listed::new(vec![new.path.clone(), change("", "hull.rs").path]);
+        let mut selected = Selected::default();
+        selected.choose(&all, 0, Choice::Only);
+        let menu = ForMenu::new(vec![new.clone()]);
+        // It is clean now, and the next one is selected in its place.
+        selected.keep(&list(&["hull.rs"]));
+        assert_eq!(selected.only().unwrap().to_string(), "hull.rs");
+        assert_eq!(menu.paths, [new.path.clone()]);
+        assert_eq!((menu.path.as_str(), menu.folder.as_str(), menu.ending.as_str()), ("src/bow.rs", "src", "rs"));
+        assert!(menu.can_ignore && menu.can_open);
+        let both = ForMenu::new(vec![new.clone(), change("", "hull.rs")]);
+        assert!(!both.can_ignore && !both.can_open && both.paths.len() == 2);
+        new.kind = ChangeKind::Deleted;
+        assert!(!ForMenu::new(vec![new]).can_open);
+        assert!(ForMenu::new(Vec::new()) == ForMenu::default(), "for none nothing can be done");
+    }
+
+    #[test]
+    fn a_line_is_known_again_in_the_question() {
+        assert_eq!(line_said(LineKind::Added, "\tlet bow = 3;"), "+ let bow = 3;");
+        assert_eq!(line_said(LineKind::Deleted, "bow\u{202e}"), "\u{2212} bow\\u{202e}");
+        let long = line_said(LineKind::Added, &"\u{fc}".repeat(LINE_SAID + 1));
+        assert!(long.ends_with('\u{2026}') && long.chars().count() == LINE_SAID + 3);
+    }
+
+    #[test]
     fn the_view_hears_what_came_and_went() {
         let names = |names: &[&str]| paths(names);
         let old = names(&["a", "b", "c", "d"]);
@@ -509,14 +600,14 @@ mod tests {
         let gone = Arc::new(AtomicUsize::new(0));
         let ask = || {
             let gone = Arc::clone(&gone);
-            questions::ask(question_of_lines(2, "bow.rs", move || {
+            questions::ask(question_of_lines(2, "bow.rs", vec!["+ Longer bow".into()], move || {
                 gone.fetch_add(1, Ordering::SeqCst);
             }));
             questions::shown()
         };
         let shown = ask();
         assert_eq!((shown.title.as_str(), shown.deletes, shown.can_stop_asking), ("Discard 2 changed lines of bow.rs?", true, true));
-        assert!(shown.text.contains("trash"));
+        assert!(shown.text.contains("trash") && shown.lines == ["+ Longer bow"]);
         questions::answer(shown.number, None, true);
         assert_eq!(gone.load(Ordering::SeqCst), 0, "nothing goes at Cancel");
         let shown = ask();

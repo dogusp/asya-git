@@ -215,6 +215,27 @@ pub(crate) struct Pressed {
     pub(crate) known: Known,
 }
 
+/// What comes after the files were looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    Commit,
+    /// Files are too large for the service.
+    Ask,
+    /// It is another commit than the one the button was pressed for: everything is looked at anew, with its questions.
+    Again,
+}
+
+impl Pressed {
+    /// `now` is what stands in the box, `is_same` whether the files, the branch and its commit are those of then.
+    pub(crate) fn next(&self, now: &Typed, is_same: bool, has_large: bool) -> Next {
+        match (is_same && self.held == *now, has_large) {
+            (false, _) => Next::Again,
+            (true, true) => Next::Ask,
+            (true, false) => Next::Commit,
+        }
+    }
+}
+
 /// The button.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Button {
@@ -560,6 +581,31 @@ mod tests {
         let with = |conflicts| button(&Known { waits: Some((OperationKind::Merge, conflicts)), ..known(2) }, &typed(""));
         assert_eq!((with(0).words.as_str(), with(0).reason.as_str()), ("Go on with the merge", ""));
         assert_eq!([with(1).reason, with(2).reason], ["1 file still has a conflict", "2 files still have conflicts"]);
+    }
+
+    #[test]
+    fn only_what_the_button_was_pressed_for_is_committed() {
+        let file = |name: &str, tick| (RepoPath::new(name).unwrap(), tick);
+        let seen = Seen {
+            branch: Some("main".into()),
+            head: ObjectId::parse(&"a".repeat(40)).ok(),
+            waits: None,
+            files: vec![file("bow.rs", Tick::All)],
+        };
+        let others = [
+            Seen { branch: Some("longer-bow".into()), ..seen.clone() },
+            Seen { head: ObjectId::parse(&"b".repeat(40)).ok(), ..seen.clone() },
+            Seen { waits: Some(OperationKind::Merge), ..seen.clone() },
+            Seen { files: vec![file("bow.rs", Tick::All), file("plan.log", Tick::All)], ..seen.clone() },
+            Seen { files: vec![file("bow.rs", Tick::Some)], ..seen.clone() },
+        ];
+        assert!(others.iter().all(|other| *other != seen));
+        let pressed = Pressed { held: typed("Longer bow"), known: known(1) };
+        let next = |now: &Typed, is_same, has_large| pressed.next(now, is_same, has_large);
+        assert_eq!(next(&pressed.held, true, false), Next::Commit);
+        assert_eq!(next(&pressed.held, true, true), Next::Ask);
+        assert_eq!(next(&pressed.held, false, true), Next::Again);
+        assert_eq!(next(&typed("Longer bows"), true, false), Next::Again);
     }
 
     #[test]

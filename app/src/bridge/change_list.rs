@@ -4,14 +4,14 @@ use core::pin::Pin;
 use std::sync::Arc;
 
 use asya_for_git_core::{ChangeFilter, ChangeRow, Changes, Command, Compared, Event, Part, Repo, Tick, Wanted};
-use asya_for_git_model::{ChangeKind, RepoPath};
+use asya_for_git_model::RepoPath;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 
 use super::values::{FIRST_ROLE, role_names, text};
 use crate::{
     asking::Asking,
-    changing::{self, Choice, Ignore, Listed, Outside, Selected, Shift},
+    changing::{self, Choice, ForMenu, Ignore, Listed, Outside, Selected, Shift},
     desk::{self, News},
     diff::{self, Spot, Target},
     doing, open,
@@ -58,7 +58,9 @@ pub mod qobject {
         #[qproperty(QString, ending, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, total, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, hidden, READ, NOTIFY = shown_changed)]
+        #[qproperty(i32, menu_count, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_ignore, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, menu_can_open, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_open, READ, NOTIFY = shown_changed)]
         type ChangeList = super::ChangeListRust;
 
@@ -88,15 +90,23 @@ pub mod qobject {
         #[qinvokable]
         fn include_all(self: &ChangeList, is_included: bool);
 
-        /// Discards the changes of the selected files, after a question.
+        /// The menu opens: what it says and does is about the files that are selected now, whatever is selected later.
+        #[qinvokable]
+        fn menu_opens(self: Pin<&mut ChangeList>);
+
+        /// Discards the changes of the files of the menu, after a question.
         #[qinvokable]
         fn discard(self: &ChangeList);
 
-        /// Ignores the selected files from now on: "files", "folder" or "ending".
+        /// Ignores the files of the menu from now on: "files", "folder" or "ending".
         #[qinvokable]
         fn ignore(self: &ChangeList, what: &QString);
 
-        /// Opens the selected file in another program: "editor", "usual" or "folder".
+        /// Opens the selected file in the editor.
+        #[qinvokable]
+        fn open_selected(self: &ChangeList);
+
+        /// Opens the file of the menu in another program: "editor", "usual" or "folder".
         #[qinvokable]
         fn open_outside(self: &ChangeList, program: &QString);
     }
@@ -183,6 +193,7 @@ pub struct ChangeListRust {
     changes: Option<Changes>,
     asking: Asking,
     marked: Selected,
+    menu: ForMenu,
     /// The repository and worktree that the rows are of.
     of: Option<open::Spot>,
     around: Around,
@@ -197,7 +208,8 @@ pub struct ChangeListRust {
     current: i32,
     /// How many are selected.
     selected: i32,
-    /// Of the first selected one: its path, folder and ending, for the menu.
+    /// How many files the menu is about, and of the first one its path, folder and ending.
+    menu_count: i32,
     path: QString,
     folder: QString,
     ending: QString,
@@ -206,6 +218,8 @@ pub struct ChangeListRust {
     /// How many files go into the commit though the filter hides them.
     hidden: i32,
     can_ignore: bool,
+    menu_can_open: bool,
+    /// Of the selected one.
     can_open: bool,
 }
 
@@ -218,12 +232,8 @@ struct Around {
     tick: i32,
     current: i32,
     selected: i32,
-    path: String,
-    folder: String,
-    ending: String,
     total: i32,
     hidden: i32,
-    can_ignore: bool,
     can_open: bool,
 }
 
@@ -287,8 +297,7 @@ fn number(count: usize) -> i32 {
 }
 
 fn around(changes: &Changes, of_all: &OfAll, selected: &[usize]) -> Around {
-    let row = |place: usize| changes.window(place, 1).pop();
-    let first = selected.first().and_then(|place| row(*place));
+    let only = if let [place] = selected { changes.window(*place, 1).pop() } else { None };
     Around {
         is_ready: true,
         is_clean: of_all.is_clean,
@@ -296,14 +305,9 @@ fn around(changes: &Changes, of_all: &OfAll, selected: &[usize]) -> Around {
         tick: of_all.tick,
         current: if let [place] = selected { number(*place) } else { -1 },
         selected: number(selected.len()),
-        path: first.as_ref().map(|change| change.path.to_string()).unwrap_or_default(),
-        folder: first.as_ref().and_then(|change| changing::folder(&change.path)).map(|folder| folder.to_string()).unwrap_or_default(),
-        ending: first.as_ref().and_then(|change| change.path.extension()).unwrap_or_default(),
         total: of_all.total,
         hidden: of_all.hidden,
-        // What Git knows stays known to it, whatever is ignored.
-        can_ignore: !selected.is_empty() && selected.iter().all(|place| row(*place).is_some_and(|change| change.is_untracked)),
-        can_open: selected.len() == 1 && first.is_some_and(|change| change.kind != ChangeKind::Deleted),
+        can_open: only.is_some_and(|change| changing::can_open(&change)),
     }
 }
 
@@ -417,11 +421,8 @@ impl qobject::ChangeList {
             (object.ready, object.clean, object.tick) = (next.is_ready, next.is_clean, next.tick);
             (object.current, object.selected) = (next.current, next.selected);
             (object.total, object.hidden) = (next.total, next.hidden);
-            (object.can_ignore, object.can_open) = (next.can_ignore, next.can_open);
+            object.can_open = next.can_open;
             object.found = QString::from(&next.found);
-            object.path = QString::from(&next.path);
-            object.folder = QString::from(&next.folder);
-            object.ending = QString::from(&next.ending);
             object.around = next;
         }
         self.shown_changed();
@@ -477,9 +478,27 @@ impl qobject::ChangeList {
         }
     }
 
+    fn menu_opens(self: Pin<&mut Self>) {
+        let rows = self.marked.places(&self.listed).into_iter().filter_map(|place| self.row(number(place))).collect();
+        self.take_menu(ForMenu::new(rows));
+    }
+
+    fn take_menu(mut self: Pin<&mut Self>, menu: ForMenu) {
+        {
+            let mut object = self.as_mut().rust_mut();
+            object.menu_count = number(menu.paths.len());
+            object.path = QString::from(&menu.path);
+            object.folder = QString::from(&menu.folder);
+            object.ending = QString::from(&menu.ending);
+            (object.can_ignore, object.menu_can_open) = (menu.can_ignore, menu.can_open);
+            object.menu = menu;
+        }
+        self.shown_changed();
+    }
+
     fn discard(&self) {
         if let Some(repo) = self.here() {
-            changing::discard(repo, self.marked_paths());
+            changing::discard(repo, self.menu.paths.clone());
         }
     }
 
@@ -489,7 +508,7 @@ impl qobject::ChangeList {
             "ending" => Ignore::Ending,
             _ => Ignore::Files,
         };
-        let ignored = changing::ignored(&self.marked_paths(), what);
+        let ignored = changing::ignored(&self.menu.paths, what);
         if let Some(repo) = self.here().filter(|_| !ignored.is_empty()) {
             doing::run_in(repo, Command::Ignore(ignored));
         }
@@ -501,8 +520,14 @@ impl qobject::ChangeList {
             "folder" => Outside::Folder,
             _ => Outside::Usual,
         };
-        if let (Some(repo), [path]) = (self.here(), self.marked_paths().as_slice()) {
+        if let (Some(repo), [path]) = (self.here(), self.menu.paths.as_slice()) {
             changing::open_outside(&repo, path, program);
+        }
+    }
+
+    fn open_selected(&self) {
+        if let (Some(repo), Some(path)) = (self.here(), self.marked.only()) {
+            changing::open_outside(&repo, path, Outside::Editor);
         }
     }
 }
@@ -525,6 +550,7 @@ impl cxx_qt::Initialize for qobject::ChangeList {
                     (object.marked, object.of) = (Selected::default(), of);
                 }
                 // Those of the one before are not for this one.
+                object.as_mut().take_menu(ForMenu::default());
                 object.as_mut().take(None);
                 object.look_again();
             }

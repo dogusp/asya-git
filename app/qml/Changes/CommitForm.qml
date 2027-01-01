@@ -59,6 +59,16 @@ FocusScope {
             if (description.text !== more)
                 description.text = more
         }
+        // Who was only typed is not for the next repository.
+        function onAnother() {
+            person.text = ""
+            person.problem = ""
+            form.addingCoAuthor = false
+            Mentions.leave()
+        }
+        function onAgain() {
+            form.commit()
+        }
     }
     Component.onCompleted: CommitBox.fill()
 

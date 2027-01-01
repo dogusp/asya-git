@@ -72,6 +72,24 @@ TestCase {
         findChild(make(paneMaker), "includeAll").click()
         compare(ChangeList.calls, ["include all true"])
     }
+    function test_the_menu_is_about_the_files_it_was_opened_for() {
+        const pane = make(paneMaker)
+        const list = findChild(pane, "changeList")
+        list.currentIndex = 0
+        list.view.forceActiveFocus(Qt.TabFocusReason)
+        ChangeList.selected = 2
+        keyClick(Qt.Key_Menu)
+        const find = () => findChild(pane, "menuDiscard") ?? findChild(testCase.Window.window.contentItem, "menuDiscard")
+        tryVerify(() => find()?.visible)
+        const entry = find()
+        compare(entry.text, "Discard the changes of 2 files…")
+        // One of them is clean by now.
+        ChangeList.selected = 1
+        ChangeList.shownChanged()
+        compare(entry.text, "Discard the changes of 2 files…")
+        entry.click()
+        compare(ChangeList.calls, ["menu of 2", "discard"])
+    }
     function test_it_is_filtered_by_what_is_typed() {
         const pane = make(paneMaker)
         Commands.asked("filter-changes")
@@ -133,6 +151,24 @@ TestCase {
         findChild(pane, "commitButton").click()
         compare([CommitBox.coAuthors.length, CommitBox.calls.length], [1, 1])
     }
+    function test_who_was_only_typed_does_not_go_into_another_repository() {
+        const pane = make(paneMaker)
+        findChild(pane, "coAuthorAdd").click()
+        const field = findChild(pane, "coAuthorField")
+        field.text = "Mara Lind <mara@example.org>"
+        CommitBox.another()
+        CommitBox.typed("Longer bow", "")
+        verify(!field.visible)
+        findChild(pane, "commitButton").click()
+        compare([field.text, CommitBox.coAuthors.length, CommitBox.calls.length], ["", 0, 1])
+    }
+    function test_what_changed_since_the_press_is_looked_at_again() {
+        make(paneMaker)
+        CommitBox.typed("Longer bow", "")
+        ChangeList.hidden = 1
+        CommitBox.again()
+        compare(CommitBox.calls, ["commit 1"], "with what the filter hides now")
+    }
     function typed(pane, letters) {
         for (const letter of letters)
             keyClick(letter)
@@ -150,6 +186,25 @@ TestCase {
         compare(CommitBox.draft, ["by @tove ", ""])
         tryVerify(() => !findChild(pane, "suggestions").visible)
         verify(summary.input.activeFocus)
+    }
+    function test_a_late_answer_keeps_what_was_chosen() {
+        const pane = make(paneMaker)
+        const summary = findChild(pane, "commitSummary")
+        summary.input.forceActiveFocus(Qt.TabFocusReason)
+        typed(pane, "@m")
+        keyClick(Qt.Key_Down)
+        Mentions.names = ["tove", "mara"]
+        Mentions.details = ["Tove", "Mara Lind"]
+        Mentions.inserts = ["@tove", "@mara"]
+        Mentions.shownChanged()
+        keyClick(Qt.Key_Return)
+        compare(summary.text, "@mara ")
+        typed(pane, "@t")
+        keyClick(Qt.Key_Down)
+        Mentions.inserts = ["@odd", "@even"]
+        Mentions.shownChanged()
+        keyClick(Qt.Key_Return)
+        compare(summary.text, "@mara @t", "one that is gone is not chosen any more")
     }
     function test_suggestions_are_not_in_the_way() {
         const pane = make(paneMaker)

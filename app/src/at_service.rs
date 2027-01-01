@@ -152,9 +152,13 @@ pub(crate) fn show_or_begin(repo: Repo, base: Option<BranchName>) {
     });
 }
 
-/// Whether the remote lacks something that the page is to show.
-const fn is_sent_first(button: Option<&RemoteButton>) -> bool {
-    matches!(button, Some(RemoteButton::PublishBranch(_) | RemoteButton::Push { .. }))
+/// What the button that begins a pull request does first, for its words: "Push and create". None if the remote has all of it.
+pub(crate) const fn sends_first(button: Option<&RemoteButton>) -> Option<&'static str> {
+    match button {
+        Some(RemoteButton::PublishBranch(_)) => Some("Publish"),
+        Some(RemoteButton::Push { .. }) => Some("Push"),
+        _ => None,
+    }
 }
 
 /// Asking and sending take their time, and the user can go to another branch meanwhile: what was asked for is not about that one.
@@ -170,7 +174,7 @@ fn begin(repo: Repo, branch: BranchName, base: Option<BranchName>) {
     if !is_still_on(&repo, &branch) {
         return;
     }
-    let waits = is_sent_first(repo.remote_button().as_ref());
+    let waits = sends_first(repo.remote_button().as_ref()).is_some();
     match syncing::push(&repo).filter(|_| waits) {
         Some(command) => {
             let after = repo.clone();
@@ -255,9 +259,8 @@ mod tests {
     #[test]
     fn what_the_remote_lacks_is_sent_before_the_page_opens() {
         let remote = RemoteName::origin;
-        for button in [RemoteButton::PublishBranch(remote()), RemoteButton::Push { remote: remote(), ahead: 1 }] {
-            assert!(is_sent_first(Some(&button)), "{button:?}");
-        }
+        assert_eq!(sends_first(Some(&RemoteButton::PublishBranch(remote()))), Some("Publish"));
+        assert_eq!(sends_first(Some(&RemoteButton::Push { remote: remote(), ahead: 1 })), Some("Push"));
         // There is nothing to send, or sending would fail or replace what is there, which only the user decides.
         let others = [
             RemoteButton::Fetch(remote()),
@@ -265,7 +268,7 @@ mod tests {
             RemoteButton::ForcePush { remote: remote(), ahead: 1, behind: 1 },
             RemoteButton::PublishRepository,
         ];
-        assert!(others.iter().all(|button| !is_sent_first(Some(button))) && !is_sent_first(None));
+        assert!(others.iter().all(|button| sends_first(Some(button)).is_none()) && sends_first(None).is_none());
     }
 
     #[test]

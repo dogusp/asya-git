@@ -15,6 +15,8 @@ Item {
 
     readonly property alias open: popup.visible
     property int current: -1
+    // What `current` stands for. The answer of the service can come after it was chosen, with others before it.
+    property string chosenWords: ""
 
     // The field has another text, and did not say so itself.
     signal taken()
@@ -29,6 +31,7 @@ Item {
         const count = Mentions.names.length
         // One place more than there are suggestions: the text itself.
         current = (current + 1 + step + count + 1) % (count + 1) - 1
+        chosenWords = Mentions.inserts[current] ?? ""
         if (current >= 0)
             popup.contentItem.Accessible.announce(spoken(current) + ", " + (current + 1) + " of " + count, Accessible.Assertive)
     }
@@ -79,7 +82,11 @@ Item {
     Connections {
         target: Mentions
 
-        function onShownChanged() { suggestions.current = -1 }
+        function onShownChanged() {
+            suggestions.current = suggestions.chosenWords.length > 0 ? Mentions.inserts.indexOf(suggestions.chosenWords) : -1
+            if (suggestions.current < 0)
+                suggestions.chosenWords = ""
+        }
     }
 
     T.Popup {

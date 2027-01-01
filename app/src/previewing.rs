@@ -75,6 +75,16 @@ pub(crate) fn counts(ahead: &Ahead, files: usize) -> String {
     format!("{} · {}", doing::commits(ahead.ahead as usize), doing::files(files))
 }
 
+/// What its button says. `first`: what has to be sent before the service can show anything.
+pub(crate) fn action(has_request: bool, first: Option<&str>, service: Option<&str>) -> String {
+    let verb = match (has_request, first) {
+        (true, _) => "Show it".to_owned(),
+        (false, Some(first)) => format!("{first} and create it"),
+        (false, None) => "Create it".to_owned(),
+    };
+    service.map_or_else(|| verb.clone(), |service| format!("{verb} at {service}"))
+}
+
 /// Why its button can't be pressed. `why_not` is the core's word about pull requests here. One that is there already can always be shown.
 pub(crate) fn hindered(why_not: Option<&str>, has_request: bool, outcome: &Outcome, base: &Base) -> Option<String> {
     if let Some(reason) = why_not {
@@ -174,6 +184,14 @@ mod tests {
         assert!(!none.can && !none.warns && none.words.contains("nothing to merge"));
         let apart = outcome(&ahead(3, MergePreview::Unrelated), "main");
         assert!(!apart.can && apart.warns);
+    }
+
+    #[test]
+    fn its_button_says_what_is_sent_first() {
+        assert_eq!(action(false, Some("Push"), Some("GitHub")), "Push and create it at GitHub");
+        assert_eq!(action(false, Some("Publish"), Some("GitLab")), "Publish and create it at GitLab");
+        assert_eq!(action(true, Some("Push"), Some("GitHub")), "Show it at GitHub", "nothing is sent for one that is there");
+        assert_eq!(action(false, None, None), "Create it");
     }
 
     #[test]

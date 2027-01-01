@@ -82,6 +82,7 @@ pub struct StashedRust {
     stash: Option<Stash>,
     changes: Vec<FileChange>,
     asking: Asking,
+    asking_way: Asking,
     asking_files: Asking,
 }
 
@@ -101,10 +102,13 @@ impl qobject::Stashed {
     fn look_again(mut self: Pin<&mut Self>) {
         let Some(repo) = open::repo() else {
             self.as_mut().rust_mut().asking.forget();
+            self.as_mut().rust_mut().asking_way.forget();
             self.take(None);
             return;
         };
         let (thread, asked) = (self.qt_thread(), repo.clone());
+        // It is answered with the stash.
+        self.as_mut().rust_mut().asking_way.forget();
         self.as_mut().rust_mut().asking.ask(thread, look_up(repo), |mut object, answer| match answer {
             Ok(found) => {
                 object.as_mut().rust_mut().repo = Some(asked);
@@ -112,6 +116,25 @@ impl qobject::Stashed {
             }
             // What was known stays: it is still put aside.
             Err(failure) => tracing::warn!(%failure, "the stashes could not be read"),
+        });
+    }
+
+    /// Files have changed: the stash is the same, but another one can be in its way.
+    fn look_at_the_way(mut self: Pin<&mut Self>) {
+        let Some((repo, stash)) = self.here().zip(self.stash.as_ref().map(|stash| stash.commit.clone())) else { return };
+        let (thread, asked) = (self.qt_thread(), stash.clone());
+        let question = async move { repo.stash_in_the_way(&stash).await };
+        self.as_mut().rust_mut().asking_way.ask(thread, question, move |mut object, answer| {
+            if object.stash.as_ref().is_none_or(|stash| stash.commit != asked) {
+                return;
+            }
+            match answer {
+                Ok(paths) => {
+                    object.as_mut().rust_mut().in_the_way = QString::from(&stashing::in_the_way(&paths));
+                    object.tell();
+                }
+                Err(failure) => tracing::warn!(%failure, "what is in the way of the stash could not be read"),
+            }
         });
     }
 
@@ -204,13 +227,11 @@ impl cxx_qt::Initialize for qobject::Stashed {
                 object.look_again();
             }
         });
-        open::events().listen(self.qt_thread(), |object, event| {
-            // A change of a file can come into its way, and a switch has another one.
-            if let Event::Changed(id, Part::Refs | Part::Status) = event
-                && open::is_open(id)
-            {
-                object.look_again();
-            }
+        open::events().listen(self.qt_thread(), |object, event| match event {
+            Event::Changed(id, Part::Refs) if open::is_open(id) => object.look_again(),
+            // This comes with every file that is saved or chosen.
+            Event::Changed(id, Part::Status) if open::is_open(id) => object.look_at_the_way(),
+            _ => {}
         });
         self.look_again();
     }

@@ -149,21 +149,23 @@ FocusScope {
         }
         onAllChosen: ChangeList.chooseAll()
         onToggled: (index) => ChangeList.toggle(index)
-        onOpened: if (ChangeList.canOpen) ChangeList.openOutside("editor")
+        onOpened: if (ChangeList.canOpen) ChangeList.openSelected()
         menu: Menu {
             title: "Changed files"
+            // It stays about these files while it is open.
+            onAboutToShow: ChangeList.menuOpens()
 
             MenuItem {
                 objectName: "menuDiscard"
-                text: ChangeList.selected > 1 ? "Discard the changes of " + ChangeList.selected + " files…" : "Discard changes…"
+                text: ChangeList.menuCount > 1 ? "Discard the changes of " + ChangeList.menuCount + " files…" : "Discard changes…"
                 danger: true
-                enabled: ChangeList.selected > 0
+                enabled: ChangeList.menuCount > 0
                 onTriggered: ChangeList.discard()
             }
             MenuSeparator {}
             MenuItem {
                 objectName: "menuIgnore"
-                text: ChangeList.selected > 1 ? "Ignore these files" : "Ignore this file"
+                text: ChangeList.menuCount > 1 ? "Ignore these files" : "Ignore this file"
                 enabled: ChangeList.canIgnore
                 reason: "Git knows it already, so ignoring it would change nothing"
                 onTriggered: ChangeList.ignore("files")
@@ -171,37 +173,37 @@ FocusScope {
             MenuItem {
                 text: "Ignore the folder"
                 subject: ChangeList.folder
-                enabled: ChangeList.canIgnore && ChangeList.selected === 1 && ChangeList.folder.length > 0
+                enabled: ChangeList.canIgnore && ChangeList.menuCount === 1 && ChangeList.folder.length > 0
                 reason: ChangeList.canIgnore ? "It is in no folder" : "Git knows it already, so ignoring it would change nothing"
                 onTriggered: ChangeList.ignore("folder")
             }
             MenuItem {
                 text: "Ignore all files with the ending"
                 subject: ChangeList.ending.length > 0 ? "." + ChangeList.ending : ""
-                enabled: ChangeList.canIgnore && ChangeList.selected === 1 && ChangeList.ending.length > 0
+                enabled: ChangeList.canIgnore && ChangeList.menuCount === 1 && ChangeList.ending.length > 0
                 reason: ChangeList.canIgnore ? "Its name has no ending" : "Git knows it already, so ignoring it would change nothing"
                 onTriggered: ChangeList.ignore("ending")
             }
             MenuSeparator {}
-            MenuItem { text: "Copy the path"; enabled: ChangeList.selected === 1; reason: "Choose one file"; onTriggered: Shell.copy(Repository.folder + "/" + ChangeList.path) }
-            MenuItem { text: "Copy the path in the repository"; enabled: ChangeList.selected === 1; reason: "Choose one file"; onTriggered: Shell.copy(ChangeList.path) }
+            MenuItem { text: "Copy the path"; enabled: ChangeList.menuCount === 1; reason: "Choose one file"; onTriggered: Shell.copy(Repository.folder + "/" + ChangeList.path) }
+            MenuItem { text: "Copy the path in the repository"; enabled: ChangeList.menuCount === 1; reason: "Choose one file"; onTriggered: Shell.copy(ChangeList.path) }
             MenuSeparator {}
             MenuItem {
                 text: "Open in the editor"
-                enabled: ChangeList.canOpen
-                reason: ChangeList.selected > 1 ? "Choose one file" : "The file is deleted"
+                enabled: ChangeList.menuCanOpen
+                reason: ChangeList.menuCount > 1 ? "Choose one file" : "The file is deleted"
                 onTriggered: ChangeList.openOutside("editor")
             }
             MenuItem {
                 text: "Open with its usual program"
-                enabled: ChangeList.canOpen
-                reason: ChangeList.selected > 1 ? "Choose one file" : "The file is deleted"
+                enabled: ChangeList.menuCanOpen
+                reason: ChangeList.menuCount > 1 ? "Choose one file" : "The file is deleted"
                 onTriggered: ChangeList.openOutside("usual")
             }
             MenuItem {
                 text: Session.system === "macos" ? "Show in Finder" : Session.system === "windows" ? "Show in Explorer" : "Show in the file manager"
-                enabled: ChangeList.canOpen
-                reason: ChangeList.selected > 1 ? "Choose one file" : "The file is deleted"
+                enabled: ChangeList.menuCanOpen
+                reason: ChangeList.menuCount > 1 ? "Choose one file" : "The file is deleted"
                 onTriggered: ChangeList.openOutside("folder")
             }
         }

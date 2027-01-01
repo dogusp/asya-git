@@ -250,6 +250,12 @@ async fn read(repo: Repo, base: Base) -> Result<(Ahead, Vec<FileChange>), Failur
     Ok((ahead, files))
 }
 
+/// A commit, a push or a publish makes it another one.
+fn action(repo: &Repo) -> String {
+    let first = at_service::sends_first(repo.remote_button().as_ref());
+    previewing::action(at_service::here(repo).is_some(), first, repo.account().map(|account| account.service.name()))
+}
+
 impl PullPreviewRust {
     /// The words that go by the service and the branch.
     fn name(&mut self, outcome: Option<&Outcome>) {
@@ -258,8 +264,7 @@ impl PullPreviewRust {
         let has_request = at_service::here(repo).is_some();
         self.branch = QString::from(&repo.branch().map(|branch| branch.to_string()).unwrap_or_default());
         self.title = QString::from(&format!("Preview {}", service.map_or("pull request", |service| service.words().pull_request)));
-        let verb = if has_request { "Show it" } else { "Create it" };
-        self.action = QString::from(&service.map_or_else(|| verb.to_owned(), |service| format!("{verb} at {}", service.name())));
+        self.action = QString::from(&action(repo));
         let possible = repo.possible();
         let why_not = possible.why_not(Action::PullRequest);
         let reason = match (outcome, &self.chosen) {
@@ -376,6 +381,12 @@ impl qobject::PullPreview {
         self.shown_changed();
     }
 
+    fn look_at_action(mut self: Pin<&mut Self>) {
+        let Some(now) = self.repo.as_ref().map(|repo| QString::from(&action(repo))).filter(|now| *now != self.action) else { return };
+        self.as_mut().rust_mut().action = now;
+        self.shown_changed();
+    }
+
     fn begin(&self) {
         if let (Some(repo), Some((_, base)), true) = (&self.repo, &self.chosen, self.reason.is_empty()) {
             at_service::show_or_begin(repo.clone(), base.there.clone());
@@ -388,7 +399,9 @@ impl cxx_qt::Initialize for qobject::PullPreview {
         open::events().listen(self.qt_thread(), |object, event| {
             // A commit, a fetch or a switch while it is looked at.
             let is_ours = |id| object.repo.as_ref().is_some_and(|repo| repo.id() == id);
-            if matches!(event, Event::Changed(id, Part::Refs) if is_ours(id)) {
+            if matches!(event, Event::Changed(id, Part::Status) if is_ours(id)) {
+                object.look_at_action();
+            } else if matches!(event, Event::Changed(id, Part::Refs) if is_ours(id)) {
                 match object.chosen.as_ref().map(|(reference, _)| QString::from(reference)) {
                     Some(reference) => object.go_into(&reference),
                     None => object.start(),

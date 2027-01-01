@@ -17,7 +17,9 @@ ListModel {
     property string folder: "src"
     property string ending: "rs"
     property int hidden: 0
+    property int menuCount: 0
     property bool canIgnore: false
+    property bool menuCanOpen: true
     property bool canOpen: true
 
     signal shownChanged()
@@ -28,6 +30,8 @@ ListModel {
     function include(row: int, isIncluded: bool) { note(["include", row, isIncluded]) }
     function toggle(row: int) { note(["toggle", row]) }
     function includeAll(isIncluded: bool) { note(["include all", isIncluded]) }
+    function menuOpens() { menuCount = selected; note(["menu of", selected]) }
+    function openSelected() { note(["open selected"]) }
     function discard() { note(["discard"]) }
     function ignore(what: string) { note(["ignore", what]) }
     function openOutside(program: string) { note(["open", program]) }
@@ -40,8 +44,10 @@ ListModel {
         clean = false
         current = 0
         selected = 1
+        menuCount = 0
         hidden = 0
         canIgnore = false
+        menuCanOpen = true
         canOpen = true
         calls = []
     }
