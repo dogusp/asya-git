@@ -93,6 +93,24 @@ TestCase {
         compare(asked(view), ["begin 1 0"], "what did not change is no choice")
     }
 
+    function test_a_line_and_a_part_are_discarded_from_the_menu() {
+        const view = make()
+        asked(view)
+        for (const [name, row, wanted] of [["discardLine", 2, "discard 2 false"], ["discardHunk", 3, "discard 3 true"]]) {
+            mouseClick(rowOf(view, row), 300, 10, Qt.RightButton)
+            const item = findChild(view, name)
+            tryVerify(() => item.visible && item.enabled)
+            verify(item.danger)
+            item.click()
+            compare(asked(view).filter(what => what.startsWith("discard")), [wanted])
+            tryVerify(() => !item.visible)
+        }
+        mouseClick(rowOf(view, 1), 300, 10, Qt.RightButton)
+        const same = findChild(view, "discardLine")
+        tryVerify(() => same.visible)
+        verify(!same.enabled, "what did not change is not discarded")
+        keyClick(Qt.Key_Escape)
+    }
     function test_text_is_selected_and_copied() {
         const view = make()
         const row = rowOf(view, 2)

@@ -175,6 +175,13 @@ While a foldout is open the toolbar still works: one click goes to the next one.
 
 **The repository list** is looked through at the start and each time it opens. After the open repository was removed from it, none is open; "Undo" adds it again.
 
+**Decided while branches and worktrees were written** (2027-01-01):
+- A new branch is switched to by default. Creating and switching are two steps, so open changes are asked about as with any switch.
+- "Delete at origin too" is a button of its own. The default branch can't be deleted from the list.
+- A new worktree goes beside the main one, as `lamp-longer-bow`.
+- In a rebase the sides are called "Keep the other branch" and "Take your commit". "Go on" takes files without conflict marks as solved; the core asks about the others.
+- A bisect or patches from mails are only shown, and go on in the terminal. At most ten pages of pull requests are read.
+
 ## 5. Dialogs
 
 One at a time, in the window, over the scrim. Title, content, buttons right with the wanted one last; on macOS the same. `Enter` presses it unless it deletes: then the focus starts on

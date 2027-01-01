@@ -1,9 +1,46 @@
 //! The system's own dialog for choosing a folder. A folder can always be typed as well, so a system without one only lacks the button.
 
+use std::{
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+};
+
+use tokio::sync::oneshot;
+
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{IS_THERE, folder};
+pub(crate) use linux::folder;
 #[cfg(not(target_os = "linux"))]
-pub(crate) use other::{IS_THERE, folder};
+pub(crate) use other::folder;
+
+/// The folder, none if the user chose none, or why there is no dialog.
+pub(crate) type Answer = Result<Option<PathBuf>, String>;
+
+/// Opens the dialog of Windows or macOS with a number, a title and a folder to begin at. False if there is none.
+pub(crate) type Open = fn(i32, &str, &str) -> bool;
+
+/// Who waits for a dialog, by the number of the last one and of each.
+static WAITING: Mutex<(i32, Vec<(i32, oneshot::Sender<Answer>)>)> = Mutex::new((0, Vec::new()));
+
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "the portal answers by itself"))]
+fn begin() -> (i32, oneshot::Receiver<Answer>) {
+    let (tell, answer) = oneshot::channel();
+    let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
+    waiting.0 = waiting.0.wrapping_add(1);
+    let number = waiting.0;
+    waiting.1.push((number, tell));
+    (number, answer)
+}
+
+/// The dialog with this number was closed. From any thread.
+pub(crate) fn answered(number: i32, answer: Answer) {
+    let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = waiting.1.iter().position(|(of, _)| *of == number).map(|place| waiting.1.swap_remove(place));
+    drop(waiting);
+    if let Some((_, tell)) = found {
+        // The dialog of ours that asked may be gone.
+        let _ = tell.send(answer);
+    }
+}
 
 /// The portal of the desktop.
 #[cfg(target_os = "linux")]
@@ -21,11 +58,12 @@ mod linux {
         zvariant::{OwnedObjectPath, OwnedValue, Value},
     };
 
-    pub(crate) const IS_THERE: bool = true;
+    use super::{Answer, Open};
+
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
 
     /// Asks the user. None if they chose none.
-    pub(crate) async fn folder(title: String, start: PathBuf) -> Result<Option<PathBuf>, String> {
+    pub(crate) async fn folder(_: Open, title: String, start: PathBuf) -> Answer {
         ask(&title, &start).await.map_err(|error| error.to_string())
     }
 
@@ -74,15 +112,36 @@ mod linux {
     }
 }
 
-/// Windows and macOS: their dialogs need a shim of their own, which is not there; the button is not shown and the folder is typed.
+/// Windows and macOS: their own dialogs, which `app/shims/folders_*` opens and which answer through [`answered`].
 #[cfg(not(target_os = "linux"))]
 mod other {
     use std::path::PathBuf;
 
-    pub(crate) const IS_THERE: bool = false;
+    use super::{Answer, Open};
 
-    #[allow(clippy::unused_async, reason = "as on Linux")]
-    pub(crate) async fn folder(_title: String, _start: PathBuf) -> Result<Option<PathBuf>, String> {
-        Err("This system's dialog for folders can't be opened.".into())
+    /// Asks the user. None if they chose none. It opens at once, so this is called on Qt's thread; what it gives is awaited elsewhere.
+    pub(crate) fn folder(open: Open, title: String, start: PathBuf) -> impl Future<Output = Answer> + Send + 'static {
+        let (number, answer) = super::begin();
+        if !open(number, &title, &start.display().to_string()) {
+            super::answered(number, Err("This system's dialog for folders can't be opened.".into()));
+        }
+        async move { answer.await.unwrap_or(Ok(None)) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_dialog_gets_its_own_answer() {
+        let ((first, mut of_first), (second, mut of_second)) = (begin(), begin());
+        answered(second, Ok(Some("/boats".into())));
+        assert_eq!(of_second.try_recv(), Ok(Ok(Some("/boats".into()))));
+        assert!(of_first.try_recv().is_err());
+        // Nobody waits for it any more.
+        answered(second, Ok(None));
+        drop(of_first);
+        answered(first, Ok(None));
     }
 }

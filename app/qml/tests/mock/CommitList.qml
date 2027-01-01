@@ -19,6 +19,8 @@ ListModel {
     property bool mergeable: false
     property bool warns: false
     property int chosenCount: 1
+    property bool limited: false
+    property bool rearrangeable: true
 
     signal placed(int top, int current)
 
@@ -34,6 +36,10 @@ ListModel {
     function endComparing() { ask("end") }
     function merge() { ask("merge") }
     function act(what: string, commit: string) { ask("act", what, commit) }
+    function putBefore(row: int) { ask("before", row) }
+    function shift(by: int) { ask("shift", by) }
+    function squashOnto(row: int) { ask("onto", row) }
+    function chosenCommits(): string { return "aaaaaaaa" }
     function deleteTag(name: string) { ask("delete", name) }
     function tick() { ask("tick") }
 

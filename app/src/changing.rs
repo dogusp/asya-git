@@ -1,7 +1,11 @@
 //! The list of changed files (docs/DESIGN.md §3, "Changes"): which rows are selected, what is said of them, and what is done with them. What goes into
 //! the commit is the core's; what is selected is only looked at, and what the menu is about.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Deref,
+    path::PathBuf,
+};
 
 use asya_for_git_core::{ChangeRow, Command, DiffView, Ignored, Repo, Tick};
 use asya_for_git_model::{ChangeKind, RepoPath};
@@ -15,19 +19,79 @@ use crate::{
     rows,
 };
 
-/// A row of the list.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Row {
-    pub(crate) change: ChangeRow,
-    pub(crate) is_selected: bool,
+/// The files of the list in their order, as they are shown. There can be a hundred thousand, so this is made beside Qt's thread, and a row is only
+/// looked up when it is drawn.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Listed {
+    paths: Vec<RepoPath>,
+    places: HashMap<RepoPath, usize>,
 }
 
-impl rows::Row for Row {
+impl Listed {
+    pub(crate) fn new(paths: Vec<RepoPath>) -> Self {
+        let places = paths.iter().cloned().zip(0..).collect();
+        Self { paths, places }
+    }
+
+    pub(crate) fn place_of(&self, path: &RepoPath) -> Option<usize> {
+        self.places.get(path).copied()
+    }
+}
+
+impl Deref for Listed {
+    type Target = [RepoPath];
+
+    fn deref(&self) -> &[RepoPath] {
+        &self.paths
+    }
+}
+
+/// How the list becomes another one, for the view: [`rows::Step`] without the rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shift {
+    Remove { first: usize, last: usize },
+    Insert { first: usize, last: usize },
+    Move { from: usize, to: usize },
+    Replace(usize),
+}
+
+impl Shift {
+    /// How many rows there are afterwards.
+    pub(crate) const fn count(self, before: usize) -> usize {
+        match self {
+            Self::Remove { first, last } => before - (last - first + 1),
+            Self::Insert { first, last } => before + (last - first + 1),
+            Self::Move { .. } => before,
+            Self::Replace(count) => count,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Named(RepoPath);
+
+impl rows::Row for Named {
     type Key = RepoPath;
 
     fn key(&self) -> RepoPath {
-        self.change.path.clone()
+        self.0.clone()
     }
+}
+
+/// What makes `new` of `old`. Not on Qt's thread.
+pub(crate) fn shifts(old: &[RepoPath], new: &[RepoPath]) -> Vec<Shift> {
+    if old == new {
+        return Vec::new();
+    }
+    let named = |paths: &[RepoPath]| paths.iter().cloned().map(Named).collect::<Vec<_>>();
+    let shift = |step| match step {
+        rows::Step::Remove { first, last } => Some(Shift::Remove { first, last }),
+        rows::Step::Insert(at, new) => Some(Shift::Insert { first: at, last: at + new.len() - 1 }),
+        rows::Step::Move { from, to } => Some(Shift::Move { from, to }),
+        rows::Step::Change(..) => None,
+        rows::Step::Replace(new) => Some(Shift::Replace(new.len())),
+    };
+    rows::steps(&named(old), &named(new)).into_iter().filter_map(shift).collect()
 }
 
 /// How a row is chosen: `ListPane.Choice`.
@@ -63,7 +127,7 @@ impl Selected {
         self.files.contains(path)
     }
 
-    pub(crate) fn choose(&mut self, all: &[RepoPath], row: usize, choice: Choice) {
+    pub(crate) fn choose(&mut self, all: &Listed, row: usize, choice: Choice) {
         let Some(path) = all.get(row) else { return };
         self.place = row;
         match choice {
@@ -74,7 +138,7 @@ impl Selected {
                 }
             }
             Choice::Range => {
-                let from = self.from.as_ref().and_then(|from| all.iter().position(|path| path == from)).unwrap_or(row);
+                let from = self.from.as_ref().and_then(|from| all.place_of(from)).unwrap_or(row);
                 self.files = all[from.min(row)..=from.max(row)].iter().cloned().collect();
                 return;
             }
@@ -82,23 +146,29 @@ impl Selected {
         self.from = Some(path.clone());
     }
 
-    pub(crate) fn choose_all(&mut self, all: &[RepoPath]) {
+    pub(crate) fn choose_all(&mut self, all: &Listed) {
         self.files = all.iter().cloned().collect();
     }
 
     /// The list is this now. What is gone is not selected any more, and if nothing is left, the row that came into its place is: after a commit or a
     /// discard the next file is looked at.
-    pub(crate) fn keep(&mut self, all: &[RepoPath]) {
-        let there: HashSet<_> = all.iter().collect();
-        self.files.retain(|path| there.contains(path));
+    pub(crate) fn keep(&mut self, all: &Listed) {
+        self.files.retain(|path| all.place_of(path).is_some());
         if self.files.is_empty() && !all.is_empty() {
             self.choose(all, self.place.min(all.len() - 1), Choice::Only);
         }
     }
 
     /// The only one, whose diff is shown.
-    pub(crate) fn only<'a>(&self, all: &'a [RepoPath]) -> Option<&'a RepoPath> {
-        if self.files.len() == 1 { all.iter().find(|path| self.has(path)) } else { None }
+    pub(crate) fn only(&self) -> Option<&RepoPath> {
+        if self.files.len() == 1 { self.files.iter().next() } else { None }
+    }
+
+    /// Where they stand, in order.
+    pub(crate) fn places(&self, all: &Listed) -> Vec<usize> {
+        let mut places: Vec<_> = self.files.iter().filter_map(|path| all.place_of(path)).collect();
+        places.sort_unstable();
+        places
     }
 }
 
@@ -207,20 +277,21 @@ pub(crate) fn discard_lines(repo: Repo, view: &DiffView, picked: Vec<(usize, Vec
     }
     notices::action_begins();
     let id = repo.id();
+    questions::ask(question_of_lines(count, &name, move || doing::run_in(repo.clone(), command.clone())).of(id));
+}
+
+fn question_of_lines(count: usize, name: &str, discard: impl Fn() + Send + Sync + 'static) -> Question {
     let what = if count == 1 { "1 changed line".to_owned() } else { format!("{count} changed lines") };
-    questions::ask(
-        Question::new(
-            format!("Discard {what} of {name}?"),
-            "The file as it is now goes to the trash first. Where there is none, you are asked again before anything is lost.",
-        )
-        .deleting("Discard", move || doing::run_in(repo.clone(), command.clone()))
-        .with_never_again(|settings| settings.prompts.discard_changes = false)
-        .of(id),
-    );
+    Question::new(
+        format!("Discard {what} of {name}?"),
+        "The file as it is now goes to the trash first. Where there is none, you are asked again before anything is lost.",
+    )
+    .deleting("Discard", discard)
+    .with_never_again(|settings| settings.prompts.discard_changes = false)
 }
 
 /// The places of the lines for each hunk of a diff with so many, in order.
-fn by_hunk(hunks: usize, picked: Vec<(usize, Vec<usize>)>) -> Vec<Vec<usize>> {
+pub(crate) fn by_hunk(hunks: usize, picked: Vec<(usize, Vec<usize>)>) -> Vec<Vec<usize>> {
     let most = picked.iter().map(|(hunk, _)| hunk + 1).max().unwrap_or_default();
     let mut all = vec![Vec::new(); hunks.max(most)];
     for (hunk, lines) in picked {
@@ -296,8 +367,12 @@ mod tests {
         names.iter().map(|name| RepoPath::new(*name).unwrap()).collect()
     }
 
-    fn chosen(selected: &Selected, all: &[RepoPath]) -> Vec<usize> {
-        (0..all.len()).filter(|row| selected.has(&all[*row])).collect()
+    fn list(names: &[&str]) -> Listed {
+        Listed::new(paths(names))
+    }
+
+    fn chosen(selected: &Selected, all: &Listed) -> Vec<usize> {
+        selected.places(all)
     }
 
     fn change(folder: &str, name: &str) -> ChangeRow {
@@ -316,7 +391,7 @@ mod tests {
 
     #[test]
     fn rows_are_selected_alone_by_ranges_and_one_by_one() {
-        let all = paths(&["a", "b", "c", "d"]);
+        let all = list(&["a", "b", "c", "d"]);
         let mut selected = Selected::default();
         selected.choose(&all, 1, Choice::Only);
         selected.choose(&all, 3, Choice::Range);
@@ -326,23 +401,35 @@ mod tests {
         selected.choose(&all, 3, Choice::Toggle);
         selected.choose(&all, 0, Choice::Toggle);
         assert_eq!(chosen(&selected, &all), [1, 3]);
-        assert_eq!(selected.only(&all), None);
+        assert_eq!(selected.only(), None);
         selected.choose(&all, 9, Choice::Only);
         assert_eq!(chosen(&selected, &all), [1, 3], "a row that is not there changes nothing");
     }
 
     #[test]
     fn when_the_selected_file_goes_the_next_one_is_looked_at() {
-        let all = paths(&["a", "b", "c"]);
+        let all = list(&["a", "b", "c"]);
         let mut selected = Selected::default();
         selected.keep(&all);
         assert_eq!(chosen(&selected, &all), [0], "the first, to begin with");
         selected.choose(&all, 1, Choice::Only);
-        let left = paths(&["a", "c"]);
+        let left = list(&["a", "c"]);
         selected.keep(&left);
-        assert_eq!(selected.only(&left), Some(&left[1]));
-        selected.keep(&[]);
-        assert_eq!(selected.only(&[]), None);
+        assert_eq!(selected.only(), Some(&left[1]));
+        selected.keep(&Listed::default());
+        assert_eq!(selected.only(), None);
+    }
+
+    #[test]
+    fn the_view_hears_what_came_and_went() {
+        let names = |names: &[&str]| paths(names);
+        let old = names(&["a", "b", "c", "d"]);
+        assert!(shifts(&old, &old).is_empty());
+        let new = names(&["a", "c", "d", "e", "f"]);
+        let all = shifts(&old, &new);
+        assert_eq!(all, [Shift::Remove { first: 1, last: 1 }, Shift::Insert { first: 3, last: 4 }]);
+        assert_eq!(all.iter().fold(old.len(), |count, shift| shift.count(count)), new.len());
+        assert_eq!(shifts(&[], &new).iter().fold(0, |count, shift| shift.count(count)), 5);
     }
 
     #[test]
@@ -376,5 +463,31 @@ mod tests {
     fn lines_are_given_for_each_hunk_in_order() {
         assert_eq!(by_hunk(3, vec![(1, vec![4, 2]), (1, vec![2])]), [vec![], vec![2, 4], vec![]]);
         assert_eq!(by_hunk(0, vec![(1, vec![0])]), [vec![], vec![0]]);
+    }
+
+    #[test]
+    fn lines_go_only_after_the_answer() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let gone = Arc::new(AtomicUsize::new(0));
+        let ask = || {
+            let gone = Arc::clone(&gone);
+            questions::ask(question_of_lines(2, "bow.rs", move || {
+                gone.fetch_add(1, Ordering::SeqCst);
+            }));
+            questions::shown()
+        };
+        let shown = ask();
+        assert_eq!((shown.title.as_str(), shown.deletes, shown.can_stop_asking), ("Discard 2 changed lines of bow.rs?", true, true));
+        assert!(shown.text.contains("trash"));
+        questions::answer(shown.number, None, true);
+        assert_eq!(gone.load(Ordering::SeqCst), 0, "nothing goes at Cancel");
+        let shown = ask();
+        questions::answer(shown.number - 1, Some(0), false);
+        assert_eq!(gone.load(Ordering::SeqCst), 0, "an answer to an older question is none to this one");
+        questions::answer(shown.number, Some(0), false);
+        assert_eq!(gone.load(Ordering::SeqCst), 1);
     }
 }

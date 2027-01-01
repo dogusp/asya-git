@@ -9,6 +9,7 @@
 namespace asyaforgit {
 
 // `runs` are numbers, three for each part: where it begins, how long it is, and its place in `palette` (see bridge/code_line.rs).
+// A ground that is see-through is drawn as a line under the part instead: one for what changed, a dashed one for what was found.
 // `offset` is how far the line is moved to the left; a line that wraps is not moved. From `from` to `to` it is selected.
 void paintCode(QPainter& painter, const QString& text, const QVariant& runs, const QString& palette, const QString& family, int pixels,
     double lineHeight, double room, bool wraps, double offset, int from, int to);

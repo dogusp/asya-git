@@ -21,8 +21,31 @@ ListRow {
     // As the settings want it.
     property string time: when
 
+    // Pulled at: onto another commit, between two, or onto the branch in the toolbar. The place is in the window.
+    signal pulled(point place)
+    signal letGo()
+
     implicitHeight: Theme.rowCommit
     chosen: picked
+
+    DragHandler {
+        id: pull
+
+        target: null
+        enabled: row.ready
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+        onActiveChanged: {
+            if (!active) {
+                row.letGo()
+                return
+            }
+            // One that is not chosen is pulled alone.
+            if (!row.picked)
+                row.choose(Qt.NoModifier)
+            row.pulled(centroid.scenePosition)
+        }
+        onCentroidChanged: if (active) row.pulled(centroid.scenePosition)
+    }
 
     Column {
         anchors { left: parent.left; right: marks.left; rightMargin: marks.width > 0 ? Theme.space8 : 0; verticalCenter: parent.verticalCenter }

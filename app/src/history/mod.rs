@@ -1,6 +1,8 @@
 //! The History tab: which commits are chosen, what is said of them, and comparing with another branch (docs/DESIGN.md §3). Without Qt;
 //! `bridge/commit_list.rs`, `bridge/commit_details.rs` and `bridge/branch_choices.rs` show it.
 
+pub(crate) mod rewriting;
+
 use std::{
     collections::BTreeSet,
     sync::{Mutex, PoisonError},

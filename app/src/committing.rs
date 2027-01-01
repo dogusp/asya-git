@@ -2,7 +2,7 @@
 //! commit is made, changed or undone.
 
 use asya_for_git_core::{ChangeFilter, ChangeRow, Command, CommitOptions, Repo, Tick};
-use asya_for_git_model::{ChangeKind, Commit, CommitText, OperationKind, Person, RepoPath, Rules, ServiceKind, Status};
+use asya_for_git_model::{Account, ChangeKind, Commit, CommitText, OperationKind, Person, RepoPath, Rules, ServiceKind, Status};
 
 use crate::{
     doing::{self, files},
@@ -157,6 +157,19 @@ pub(crate) fn warnings(typed: &Typed, branch: Option<&str>, rules: Option<&Rules
     all
 }
 
+/// The sentence for an address that is none of the user's at the service: the commits would be nobody's there. Nothing is said where the service tells no
+/// addresses.
+pub(crate) fn unknown_address(email: &str, account: Option<&Account>) -> Option<String> {
+    let account = account.filter(|account| !account.emails.is_empty())?;
+    let email = email.to_lowercase();
+    // GitHub's first form of the address that hides the real one; it is in no list.
+    let hidden = format!("{}@users.noreply.github.com", account.login.to_lowercase());
+    let is_known = account.emails.iter().any(|known| known.to_lowercase() == email)
+        || account.id.service == ServiceKind::GitHub && email == hidden;
+    let service = account.id.service.name();
+    (!is_known).then(|| format!("{service} does not know {email} as an address of yours, so it will not show these commits as yours."))
+}
+
 /// Turns the direction of writing, or has no width.
 const fn is_hidden(letter: char) -> bool {
     matches!(letter, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}')
@@ -233,13 +246,13 @@ pub(crate) fn undo(repo: Repo, last: &Commit) {
 }
 
 /// Goes on with what waits. The typed text is the message of its commit; without one Git's own stays.
-pub(crate) fn go_on(typed: &Typed) {
+pub(crate) fn go_on(typed: &Typed, ended: impl FnOnce(bool) + Send + 'static) {
     let Some((repo, waiting)) = open::repo().and_then(|repo| repo.waiting().map(|waiting| (repo, waiting))) else { return };
     let message = (!typed.summary.trim().is_empty()).then(|| {
         let text = CommitText { summary: typed.summary.clone(), description: typed.description.clone(), co_authors: Vec::new() };
         text.message()
     });
-    doing::run_in(repo, Command::GoOn { waiting, message, without_hooks: typed.without_hooks });
+    doing::run_then(repo, Command::GoOn { waiting, message, without_hooks: typed.without_hooks }, ended);
 }
 
 /// Gives up what waits, after a question: what was solved so far goes with it.
@@ -278,6 +291,26 @@ mod tests {
 
     fn typed(summary: &str) -> Typed {
         Typed { summary: summary.into(), ..Typed::default() }
+    }
+
+    #[test]
+    fn an_address_that_is_nobodys_at_the_service_is_told() {
+        use asya_for_git_model::{AccountId, Host};
+        let account = |service, emails: &[&str]| Account {
+            id: AccountId { service, host: Host::parse("git.example").unwrap(), user: "7".into() },
+            login: "mara".into(),
+            name: "Mara Lind".into(),
+            emails: emails.iter().map(ToString::to_string).collect(),
+            avatar: None,
+        };
+        let hub = account(ServiceKind::GitHub, &["Mara@example.org"]);
+        assert_eq!(unknown_address("mara@example.org", Some(&hub)), None);
+        assert!(unknown_address("other@example.org", Some(&hub)).unwrap().starts_with("GitHub does not know other@example.org"));
+        let hidden = "mara@users.noreply.github.com";
+        assert_eq!(unknown_address(hidden, Some(&hub)), None);
+        assert!(unknown_address(hidden, Some(&account(ServiceKind::GitLab, &["mara@example.org"]))).is_some());
+        assert_eq!(unknown_address("other@example.org", Some(&account(ServiceKind::GitHub, &[]))), None, "it does not tell its addresses");
+        assert_eq!(unknown_address("other@example.org", None), None);
     }
 
     #[test]

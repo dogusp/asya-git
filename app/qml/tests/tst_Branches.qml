@@ -1,0 +1,174 @@
+import QtQuick
+import QtTest
+import AsyaForGit
+
+// The foldouts for branches, pull requests and worktrees, and the dialogs that belong to them.
+TestCase {
+    id: testCase
+
+    name: "Branches"
+    width: 1000
+    height: 760
+    visible: true
+    when: windowShown
+
+    property var wanted: []
+
+    function init() {
+        mouseMove(testCase, width - 1, height - 1)
+        wanted = []
+    }
+    function cleanup() {
+        CheckedOut.reset()
+        Commands.reset()
+        Repository.reset()
+    }
+
+    Connections {
+        target: Repository
+
+        function onWanted(dialog, text) { testCase.wanted.push(dialog + " " + text) }
+    }
+    Item { id: button; width: 280; height: 52 }
+    Component { id: branchesMaker; BranchesFoldout { button: button } }
+    Component { id: worktreesMaker; WorktreesFoldout { button: button } }
+    Component { id: branchMaker; BranchDialog {} }
+    Component { id: worktreeMaker; WorktreeDialog {} }
+    Component { id: joinMaker; JoinDialog {} }
+    Component { id: solveMaker; SolveDialog {} }
+    Component { id: tagMaker; TagDialog {} }
+    Component { id: forkMaker; ForkDialog {} }
+
+    function open(maker, properties) {
+        const made = createTemporaryObject(maker, testCase, properties ?? {})
+        verify(made)
+        made.show(true)
+        tryVerify(() => made.opened)
+        return made
+    }
+    function part(popup, name) {
+        const found = findChild(popup.contentItem, name) ?? findChild(popup.footer, name)
+        verify(found, name)
+        return found
+    }
+    function type(popup, name, text) {
+        const field = part(popup, name)
+        field.text = text
+        field.edited()
+    }
+
+    function test_the_keyboard_switches_the_branch() {
+        const foldout = open(branchesMaker)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare(CheckedOut.calls, ["load branches", "open refs/heads/bow"])
+        tryVerify(() => !foldout.visible)
+    }
+    function test_typing_filters_the_branches() {
+        const foldout = open(branchesMaker)
+        keyClick("s")
+        compare(part(foldout, "branchList").count, 1)
+        keyClick(Qt.Key_Return)
+        compare(CheckedOut.calls[1], "open refs/remotes/origin/sail")
+    }
+    function test_pull_requests_are_in_their_tab() {
+        const foldout = open(branchesMaker)
+        part(foldout, "branchTabs").asked(1)
+        const list = part(foldout, "branchList")
+        compare([list.name, list.count, part(foldout, "branchNew").visible], ["Pull requests", 1, false])
+        list.opened(0)
+        compare(CheckedOut.calls, ["load branches", "load pulls", "open 7"])
+    }
+    function test_new_and_merge_are_commands() {
+        let foldout = open(branchesMaker)
+        part(foldout, "branchNew").click()
+        tryVerify(() => !foldout.visible)
+        Commands.set("merge", { usable: false, reason: "Nothing to merge" })
+        foldout = open(branchesMaker)
+        verify(!part(foldout, "branchMerge").enabled)
+        compare(Commands.ran, ["new-branch"])
+    }
+    function test_what_waits_is_reached_from_the_branches() {
+        CheckedOut.rebase()
+        const foldout = open(branchesMaker)
+        verify(part(foldout, "branchWaits").visible && !part(foldout, "branchMerge").visible)
+        part(foldout, "branchSolve").click()
+        compare(wanted, ["solve-conflicts "])
+    }
+    function test_a_worktree_opens_and_a_missing_one_goes() {
+        let foldout = open(worktreesMaker)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => !foldout.visible)
+        foldout = open(worktreesMaker)
+        keyClick(Qt.Key_End, Qt.NoModifier)
+        part(foldout, "worktreeList").goTo(2, ListPane.Only)
+        keyClick(Qt.Key_Return)
+        compare(CheckedOut.calls.filter(call => !call.startsWith("load")), ["open /boats/bow", "delete /boats/gone"])
+    }
+    function test_a_new_branch() {
+        const dialog = open(branchMaker, { start: "refs/heads/bow" })
+        type(dialog, "branchName", "trunk")
+        verify(!part(dialog, "branchDone").enabled)
+        type(dialog, "branchName", "longer-bow")
+        keyClick(Qt.Key_Return)
+        compare(CheckedOut.calls, ["begin branch refs/heads/bow", "submit ||true"])
+        tryVerify(() => !dialog.visible)
+    }
+    function test_another_name_begins_with_the_old_one() {
+        const dialog = open(branchMaker, { renames: true, start: "refs/heads/bow" })
+        compare([part(dialog, "branchName").text, part(dialog, "branchGoes").visible], ["bow", false])
+    }
+    function test_the_folder_follows_the_branch_until_it_is_chosen() {
+        const dialog = open(worktreeMaker)
+        type(dialog, "worktreeBranch", "bow")
+        const folder = part(dialog, "worktreeFolder")
+        compare(folder.text, "/boats/lamp-bow")
+        folder.text = "/elsewhere"
+        folder.edited()
+        type(dialog, "worktreeBranch", "mast")
+        compare(folder.text, "/elsewhere")
+        part(dialog, "worktreeDone").click()
+        compare(CheckedOut.calls[1], "submit |/elsewhere|false")
+    }
+    function test_a_merge_says_first_what_it_does() {
+        const dialog = open(joinMaker, { start: "refs/heads/bow" })
+        tryVerify(() => part(dialog, "joinDone").enabled)
+        compare(part(dialog, "joinPreview").text, "3 commits, no conflicts.")
+        part(dialog, "joinList").goTo(0, ListPane.Only)
+        tryVerify(() => !part(dialog, "joinDone").enabled)
+        part(dialog, "joinList").goTo(1, ListPane.Only)
+        tryVerify(() => part(dialog, "joinDone").enabled)
+        keyClick(Qt.Key_Return)
+        compare(CheckedOut.calls.pop(), "go")
+    }
+    function test_a_conflict_is_solved_by_a_side_and_it_goes_on() {
+        CheckedOut.rebase()
+        const dialog = open(solveMaker, { start: "It stopped." })
+        compare([dialog.title, part(dialog, "solveWhy").text], ["Rebasing bow", "It stopped."])
+        part(dialog, "solveTheirs").click()
+        keyClick(Qt.Key_Down)
+        part(dialog, "solveOurs").click()
+        part(dialog, "solveGiveUp").click()
+        verify(dialog.visible, "it asks first")
+        part(dialog, "solveGoOn").click()
+        compare(CheckedOut.calls, ["load conflicts", "theirs hull.txt", "ours keel.png", "give up", "go on"])
+    }
+    function test_the_dialog_goes_when_nothing_waits() {
+        CheckedOut.rebase()
+        const dialog = open(solveMaker)
+        CheckedOut.waits = false
+        CheckedOut.shownChanged()
+        tryVerify(() => !dialog.visible)
+    }
+    function test_a_tag_and_a_fork() {
+        const tag = open(tagMaker, { start: "abc" })
+        type(tag, "tagName", "v1")
+        part(tag, "tagMessage").text = "The first"
+        part(tag, "tagDone").click()
+        const fork = open(forkMaker)
+        part(fork, "forkOwner").asked(1)
+        part(fork, "forkDone").click()
+        compare(CheckedOut.calls, ["begin tag abc", "submit The first||false", "begin fork ", "submit harbour||false"])
+    }
+}

@@ -2,9 +2,12 @@
 //! view says with `see` which ones it shows.
 
 use core::pin::Pin;
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
+};
 
-use asya_for_git_core::{Ahead, Command, CommitRow, Event, History, HistoryOf, MergeKind, Part, Place, Switch};
+use asya_for_git_core::{Ahead, Command, CommitRow, Event, History, HistoryOf, MergeKind, Part, Place};
 use asya_for_git_model::{Failure, Head, ObjectId, Revision, TagName};
 use asya_for_git_store::Dates;
 use cxx_qt::{CxxQtType, Threading};
@@ -18,7 +21,10 @@ use crate::{
     asking::Asking,
     desk::{self, News},
     doing,
-    history::{self, Choice, Chosen, Other, Told},
+    history::{
+        self, Choice, Chosen, Other, Told,
+        rewriting::{self, Change},
+    },
     notices, open, pictures,
 };
 
@@ -67,6 +73,8 @@ pub mod qobject {
         #[qproperty(bool, mergeable, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, warns, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, chosen_count, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, limited, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, rearrangeable, READ, NOTIFY = shown_changed)]
         type CommitList = super::CommitListRust;
 
         /// Something of it is another than before.
@@ -101,12 +109,29 @@ pub mod qobject {
         #[qinvokable]
         fn merge(self: &CommitList);
 
-        /// What the menu of a row does: "copy-id", "revert", "copy-here", "check-out", "at-service", "tag". It is about all chosen rows
+        /// What the menu of a row does: "copy-id", "revert", "cherry-pick", "cherry-pick-to", "check-out", "reword", "squash",
+        /// "reset", "at-service", "tag". It is about all chosen rows
         /// where that makes sense. The row is known by its commit, since the list can be another one by then.
         #[qinvokable]
         fn act(self: &CommitList, what: &QString, commit: &QString);
 
-        /// Deletes a tag here.
+        /// Puts the chosen commits over the one in this row, or under the last one.
+        #[qinvokable]
+        fn put_before(self: &CommitList, row: i32);
+
+        /// Puts them one row up (-1) or down (1).
+        #[qinvokable]
+        fn shift(self: &CommitList, by: i32);
+
+        /// Makes one commit of them and the one in this row. A dialog asks for its message.
+        #[qinvokable]
+        fn squash_onto(self: &CommitList, row: i32);
+
+        /// The ids of the chosen commits, the oldest first, for the dialog that cherry-picks.
+        #[qinvokable]
+        fn chosen_commits(self: &CommitList) -> QString;
+
+        /// Deletes a tag, after the question whether at the remote too.
         #[qinvokable]
         fn delete_tag(self: &CommitList, name: &QString);
 
@@ -195,6 +220,10 @@ pub struct CommitListRust {
     mergeable: bool,
     warns: bool,
     chosen_count: i32,
+    /// There is more that fits than is shown.
+    limited: bool,
+    /// The rows are the history of what is checked out, one after the other: they can be put into another order.
+    rearrangeable: bool,
     history: History,
     pieces: HashMap<usize, Vec<CommitRow>>,
     /// What is looked for, and what was found: the place in the history, and the commit.
@@ -210,6 +239,11 @@ pub struct CommitListRust {
     asked: Option<Range<usize>>,
     finding: Asking,
     foreseeing: Asking,
+    picturing: Asking,
+    /// Who has no picture at the service.
+    faceless: HashSet<String>,
+    /// The service can't be asked at the moment.
+    is_faceless: bool,
 }
 
 fn signed(number: usize) -> i32 {
@@ -265,6 +299,7 @@ impl CommitListRust {
         self.pieces.clear();
         self.found.clear();
         self.looking = false;
+        self.limited = false;
         self.asked = None;
         self.filling.forget();
         self.finding.forget();
@@ -379,6 +414,9 @@ impl qobject::CommitList {
             this.drop_rows();
             this.words.clear();
             (this.compared, this.foreseen) = (None, None);
+            this.faceless.clear();
+            this.is_faceless = false;
+            this.picturing.forget();
             this.foreseeing.forget();
             this.side = 0;
             this.state = QString::from("loading");
@@ -446,8 +484,15 @@ impl qobject::CommitList {
         }
         let (chosen, top) = (self.chosen_ids(), self.id(self.seen.start).cloned());
         let is_whole = self.words.is_empty();
-        // Each is looked for in the whole list, so only a few are found again.
-        let again: Vec<_> = if is_whole { chosen.iter().take(20).filter_map(|id| history.row_of(id)).collect() } else { Vec::new() };
+        let followed = rewriting::followed(self.history.id(0), &history).filter(|_| is_whole);
+        let chosen: HashSet<_> = chosen.into_iter().collect();
+        // Once through the list for all of them together.
+        let has = |row: &usize| history.id(*row).is_some_and(|id| chosen.contains(id));
+        let again: Vec<_> = match followed {
+            Some(rows) => rows,
+            None if is_whole && !chosen.is_empty() => (0..history.count()).filter(has).take(chosen.len()).collect(),
+            None => Vec::new(),
+        };
         let top = top.and_then(|id| history.row_of(&id)).unwrap_or(0);
         let current = again.first().copied().or_else(|| (is_whole && history.count() > 0).then_some(0));
         let choice = if again.is_empty() { Choice::of(current) } else { Choice::of(again) };
@@ -471,7 +516,8 @@ impl qobject::CommitList {
 
     fn see(mut self: Pin<&mut Self>, first: i32, last: i32) {
         self.as_mut().rust_mut().seen = index(first)..index(last);
-        self.fill();
+        self.as_mut().fill();
+        self.look_for_faces();
     }
 
     /// Reads what is missing around the rows in sight. A question for rows that are not in sight any more is dropped; one for the same rows goes on,
@@ -491,12 +537,51 @@ impl qobject::CommitList {
                     let filled = from..from + rows.len();
                     object.as_mut().rust_mut().keep(from, rows);
                     object.as_mut().touched(filled.clone(), &ROLES);
+                    object.as_mut().look_for_faces();
                     // The one that is chosen may have been among them.
                     if object.choice.rows().len() == 1 && object.choice.rows().iter().all(|row| filled.contains(row)) {
                         object.say_chosen();
                     }
                 }
                 Err(failure) => tracing::warn!(?failure.kind, "commits could not be read"),
+            }
+        });
+    }
+
+    /// Asks the service for the pictures of those in sight who have none yet. The core keeps what it was told.
+    fn look_for_faces(mut self: Pin<&mut Self>) {
+        let mut asked = HashSet::new();
+        let without = |commit: &&CommitRow| {
+            let email = &commit.commit.author.person.email;
+            !self.faceless.contains(email) && pictures::of(email).is_empty() && asked.insert(email.clone())
+        };
+        let rows = self.seen.start..self.seen.end.min(self.seen.start + PIECE);
+        let commits: Vec<_> = rows.filter_map(|row| self.row(row)).filter(without).map(|row| row.commit.clone()).collect();
+        let Some(repo) = open::repo().filter(|_| !commits.is_empty() && !self.is_faceless) else { return };
+        let thread = self.qt_thread();
+        let question = async move {
+            let (mut faceless, mut is_out) = (Vec::new(), false);
+            for commit in commits {
+                match repo.author_picture(&commit).await {
+                    Ok(Some(picture)) => drop(pictures::give(&commit.author.person.email, &picture.bytes)),
+                    Ok(None) => faceless.push(commit.author.person.email),
+                    Err(_) => {
+                        is_out = true;
+                        break;
+                    }
+                }
+            }
+            (faceless, is_out)
+        };
+        self.as_mut().rust_mut().picturing.ask(thread, question, |mut object, (faceless, is_out)| {
+            {
+                let mut this = object.as_mut().rust_mut();
+                this.faceless.extend(faceless);
+                this.is_faceless = is_out;
+            }
+            object.as_mut().touched(0..usize::MAX, &["picture"]);
+            if object.choice.rows().len() == 1 {
+                object.say_chosen();
             }
         });
     }
@@ -514,6 +599,7 @@ impl qobject::CommitList {
             this.cut_off = this.history.is_cut_off();
             this.absolute = desk::settings().appearance.dates == Dates::Absolute;
             this.comparing = this.compared.is_some();
+            this.rearrangeable = !this.comparing && this.words.is_empty();
             this.other = QString::from(this.compared.as_ref().map_or("", |other| other.name.as_str()));
             this.here = QString::from(&here);
             this.chosen_count = signed(this.choice.rows().len());
@@ -582,6 +668,7 @@ impl qobject::CommitList {
             this.found.clear();
             this.finding.forget();
             this.looking = false;
+            this.limited = false;
             this.choice = Choice::of(row);
         });
         if self.words.is_empty() {
@@ -595,8 +682,13 @@ impl qobject::CommitList {
 
     /// Looks through the history from here on, piece by piece. What fits is shown at once.
     fn look_on(mut self: Pin<&mut Self>, from: usize) {
-        let is_over = from >= self.history.count() || self.found.len() >= FOUND;
-        self.as_mut().rust_mut().looking = !is_over;
+        let is_full = self.found.len() >= FOUND;
+        let is_over = from >= self.history.count() || is_full;
+        {
+            let mut this = self.as_mut().rust_mut();
+            this.looking = !is_over;
+            this.limited = is_full && from < this.history.count();
+        }
         let Some(repo) = open::repo().filter(|_| !is_over) else { return };
         let (thread, history, words) = (self.qt_thread(), self.history.clone(), self.words.clone());
         let question = async move {
@@ -716,8 +808,21 @@ impl qobject::CommitList {
             // The newest first, as the list has them.
             "revert" => doing::run_in(repo, Command::Revert(all)),
             // The oldest first, as they were made.
-            "copy-here" => doing::run_in(repo, Command::CherryPick(all.into_iter().rev().collect(), None)),
-            "check-out" => doing::run_in(repo, Command::Switch { to: Switch::Commit(id), carry: None }),
+            "cherry-pick" => doing::run_in(repo, Command::CherryPick(all.into_iter().rev().collect(), None)),
+            "cherry-pick-to" => open::want("cherry-pick", all.iter().rev().map(ObjectId::as_str).collect::<Vec<_>>().join("\n")),
+            "check-out" => rewriting::check_out(repo, id),
+            "reword" => self.rewrite(self.places_of(&[id]), Change::Reword),
+            "squash" => {
+                let places = self.places_of(&all);
+                if let Some(oldest) = places.last().copied() {
+                    self.rewrite(places, Change::Onto(oldest));
+                }
+            }
+            "reset" => {
+                if let Some(seen) = self.history.id(0).filter(|_| self.compared.is_none()) {
+                    rewriting::reset(repo, id, seen.clone());
+                }
+            }
             "tag" => open::want("create-tag", id.as_str()),
             "at-service" => {
                 desk::spawn(async move {
@@ -738,9 +843,49 @@ impl qobject::CommitList {
         }
     }
 
+    // --- Changing commits ----------------------------------------------------------------------------------------------------------------------
+
+    fn places_of(&self, commits: &[ObjectId]) -> BTreeSet<usize> {
+        commits.iter().filter_map(|id| self.history.row_of(id)).collect()
+    }
+
+    fn rewrite(&self, places: BTreeSet<usize>, change: Change) {
+        // Only what is checked out can be made again.
+        if let Some(repo) = open::repo().filter(|_| self.compared.is_none()) {
+            rewriting::begin(repo, self.history.clone(), places, change);
+        }
+    }
+
+    fn put_before(&self, row: i32) {
+        if self.rearrangeable {
+            self.rewrite(self.choice.rows().clone(), Change::Before(index(row)));
+        }
+    }
+
+    fn shift(&self, by: i32) {
+        let rows = self.choice.rows();
+        let (Some(first), Some(last)) = (rows.first().copied(), rows.last().copied()) else { return };
+        let gap = if by < 0 { first.checked_sub(1) } else { Some(last + 2).filter(|gap| *gap <= self.history.count()) };
+        if let Some(gap) = gap {
+            self.put_before(signed(gap));
+        }
+    }
+
+    fn squash_onto(&self, row: i32) {
+        let row = index(row);
+        if self.rearrangeable && !self.choice.has(row) {
+            self.rewrite(self.choice.rows().clone(), Change::Onto(row));
+        }
+    }
+
+    fn chosen_commits(&self) -> QString {
+        let ids = self.chosen_ids();
+        QString::from(&ids.iter().rev().map(ObjectId::as_str).collect::<Vec<_>>().join("\n"))
+    }
+
     fn delete_tag(&self, name: &QString) {
         if let (Ok(name), Some(repo)) = (TagName::new(name.to_string()), open::repo()) {
-            doing::run_in(repo, Command::DeleteTag(name, None));
+            rewriting::delete_tag(repo, name);
         }
     }
 
@@ -756,8 +901,16 @@ impl cxx_qt::Initialize for qobject::CommitList {
             News::Look => object.tell(),
             _ => {}
         });
-        open::events().listen(self.qt_thread(), |object, event| match event {
-            Event::Changed(id, Part::Refs) if open::is_open(id) => object.read(),
+        open::events().listen(self.qt_thread(), |mut object, event| match event {
+            // Somebody signed in.
+            Event::Accounts => {
+                object.as_mut().rust_mut().is_faceless = false;
+                object.look_for_faces();
+            }
+            Event::Changed(id, Part::Refs) if open::is_open(id) => {
+                object.as_mut().rust_mut().is_faceless = false;
+                object.read();
+            }
             // The name of what is checked out.
             Event::Changed(id, Part::Status) if open::is_open(id) => object.tell(),
             _ => {}

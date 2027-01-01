@@ -19,19 +19,26 @@ use std::{
 include!("../qml_module.rs");
 
 /// The objects of the bridge that have a stand-in, and whether there is one of each.
-const STAND_INS: [(&str, bool); 27] = [
+const STAND_INS: [(&str, bool); 34] = [
     ("ChangeList", true),
     ("Accounts", true),
+    ("AtService", true),
     ("BranchChoices", false),
+    ("CheckedOut", true),
     ("Cloner", false),
     ("CodeLine", false),
     ("Commands", true),
     ("CommitBox", true),
+    ("Mentions", true),
     ("CommitDetails", false),
     ("CommitList", false),
+    ("CommitWording", false),
     ("DiffList", false),
     ("FolderPicker", false),
+    ("GitForm", false),
     ("Identity", false),
+    ("ItemList", false),
+    ("JoinPreview", false),
     ("Notices", true),
     ("Publisher", false),
     ("Questions", true),
@@ -62,6 +69,7 @@ macro_rules! qml_tests {
 
 qml_tests! {
     basics "tst_Basics.qml"
+    branches "tst_Branches.qml"
     buttons "tst_Buttons.qml"
     changes "tst_Changes.qml"
     choices "tst_Choices.qml"

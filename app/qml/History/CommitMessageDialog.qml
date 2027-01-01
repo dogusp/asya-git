@@ -1,0 +1,61 @@
+import QtQuick
+import AsyaForGit
+
+// The message of a commit that is made again, or of several that become one.
+Dialog {
+    id: dialog
+
+    // What the window gives to every dialog that Rust wants; the message is in Rust.
+    property string start
+
+    title: wording.title
+    preferredWidth: Theme.dialogMiddle
+    defaultButton: save
+    initialFocusItem: summary.input
+    Component.onCompleted: {
+        summary.text = wording.summary
+        description.text = wording.description
+    }
+
+    CommitWording { id: wording }
+
+    TextField {
+        id: summary
+
+        objectName: "messageSummary"
+        width: parent.width
+        label: "Summary"
+    }
+    TextArea {
+        id: description
+
+        objectName: "messageDescription"
+        width: parent.width
+        label: "Description"
+    }
+    Note {
+        objectName: "messagePushed"
+        width: parent.width
+        visible: wording.pushed
+        kind: Note.Warning
+        title: "Others may have these commits"
+        text: "They are at the remote already. The next push has to replace those there, and whoever works on them has to fetch anew."
+    }
+
+    buttons: [
+        Button { objectName: "messageCancel"; text: "Cancel"; onClicked: dialog.close() },
+        Button {
+            id: save
+
+            objectName: "messageSave"
+            kind: Button.Primary
+            text: wording.button
+            enabled: summary.text.trim().length > 0
+            reason: "A commit needs a summary"
+            onClicked: {
+                wording.save(summary.text, description.text)
+                dialog.close()
+            }
+        }
+    ]
+}

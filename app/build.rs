@@ -37,6 +37,8 @@ fn main() {
         "windows" => {
             println!("cargo::rustc-link-lib=dwmapi");
             println!("cargo::rustc-link-lib=user32");
+            println!("cargo::rustc-link-lib=ole32");
+            println!("cargo::rustc-link-lib=shell32");
             Vec::new()
         }
         other => panic!("Asya for Git has no window frame for {other}"),

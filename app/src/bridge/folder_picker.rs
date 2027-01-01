@@ -16,6 +16,19 @@ pub mod qobject {
         type QString = cxx_qt_lib::QString;
     }
 
+    extern "Rust" {
+        #[cxx_name = "folderAnswered"]
+        fn folder_answered(number: i32, folder: &QString, failed: bool);
+    }
+
+    #[namespace = "asyaforgit"]
+    unsafe extern "C++" {
+        include!("asya-for-git/shims/folders.h");
+
+        #[cxx_name = "askForFolder"]
+        fn ask_for_folder(number: i32, title: &QString, start: &QString) -> bool;
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -46,8 +59,19 @@ pub struct FolderPickerRust {
 
 impl Default for FolderPickerRust {
     fn default() -> Self {
-        Self { asking: Asking::default(), available: picking::IS_THERE, failed: false }
+        Self { asking: Asking::default(), available: true, failed: false }
     }
+}
+
+/// From the dialogs of Windows and macOS.
+fn folder_answered(number: i32, folder: &QString, failed: bool) {
+    let folder = folder.to_string();
+    let chosen = Some(PathBuf::from(folder)).filter(|folder| !folder.as_os_str().is_empty());
+    picking::answered(number, if failed { Err("The system's dialog for folders could not be opened.".into()) } else { Ok(chosen) });
+}
+
+fn open_dialog(number: i32, title: &str, start: &str) -> bool {
+    qobject::ask_for_folder(number, &QString::from(title), &QString::from(start))
 }
 
 /// The folder or the nearest one above it that is there.
@@ -60,7 +84,7 @@ impl qobject::FolderPicker {
         let (title, start) = (title.to_string(), start.to_string());
         let start = adding::folder(&start).or_else(|_| adding::folder(&adding::usual_folder())).unwrap_or_default();
         let thread = self.qt_thread();
-        let question = async move { picking::folder(title, nearest(start)).await };
+        let question = picking::folder(open_dialog, title, nearest(start));
         self.rust_mut().asking.ask(thread, question, |mut object, answer| {
             let failed = answer.is_err();
             if let Err(error) = &answer {

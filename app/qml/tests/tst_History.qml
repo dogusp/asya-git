@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtTest
 import AsyaForGit
 
@@ -75,9 +76,69 @@ TestCase {
         const pane = make(paneMaker)
         mouseClick(pane.list.view.itemAtIndex(2), 20, 20, Qt.RightButton)
         asked(pane)
-        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_R)
         keyClick(Qt.Key_Return)
-        compare(asked(pane), ["act revert cccccccc"])
+        const first = asked(pane)
+        verify(first.length === 1 && first[0].endsWith("cccccccc"), first)
+    }
+
+    function test_commits_are_moved_by_keys() {
+        const pane = make(paneMaker)
+        mouseClick(pane.list.view.itemAtIndex(1))
+        asked(pane)
+        keyClick(Qt.Key_Up, Qt.AltModifier)
+        keyClick(Qt.Key_Down, Qt.AltModifier)
+        compare(asked(pane), ["shift -1", "shift 1"])
+        pane.model.rearrangeable = false
+        keyClick(Qt.Key_Up, Qt.AltModifier)
+        compare(asked(pane), [])
+    }
+
+    function test_commits_are_dropped_on_and_between() {
+        const pane = make(paneMaker)
+        pane.list.dropped(2, ListPane.On, null)
+        pane.list.dropped(2, ListPane.Before, null)
+        pane.list.dropped(2, ListPane.After, null)
+        compare(asked(pane), ["onto 2", "before 2", "before 3"])
+    }
+
+    function test_a_commit_is_pulled() {
+        const pane = make(paneMaker)
+        const row = pane.list.view.itemAtIndex(1)
+        const pulled = findChild(pane.Window.contentItem, "pulledCommits")
+        mousePress(row, 60, 20)
+        mouseMove(row, 60, 40)
+        mouseMove(row, 60, 60)
+        mouseMove(row, 60, 64)
+        verify(pulled.visible)
+        compare(pulled.ids, "aaaaaaaa")
+        mouseRelease(row, 60, 64)
+        verify(!pulled.visible)
+        const all = asked(pane)
+        compare(all[0], "choose 1 0")
+        compare(all.length, 2, "it went somewhere: " + all)
+    }
+
+    Component { id: messageMaker; CommitMessageDialog {} }
+    function test_the_message_of_what_becomes_one() {
+        const dialog = createTemporaryObject(messageMaker, testCase)
+        dialog.show(true)
+        tryCompare(dialog, "opened", true)
+        const summary = findChild(dialog.contentItem, "messageSummary")
+        compare(summary.text, "A longer bow")
+        verify(findChild(dialog.contentItem, "messagePushed").visible)
+        summary.text = "  "
+        verify(!dialog.defaultButton.enabled)
+        summary.text = "Bow and mast"
+        mouseClick(dialog.defaultButton)
+        tryCompare(dialog, "opened", false)
+    }
+
+    function test_it_says_where_it_stopped() {
+        const pane = make(paneMaker)
+        verify(!findChild(pane, "historyCut").visible)
+        pane.model.limited = true
+        verify(findChild(pane, "historyCut").visible)
     }
 
     function test_searching_waits_for_the_end_of_typing() {

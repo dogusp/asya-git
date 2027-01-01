@@ -40,8 +40,8 @@ pub fn run_then(repo: Repo, command: Command, ended: impl FnOnce(bool) + Send + 
     run_all(repo, vec![command], ended);
 }
 
-/// One after the other, until one is not done.
-fn run_all(repo: Repo, commands: Vec<Command>, ended: impl FnOnce(bool) + Send + 'static) {
+/// One after the other, until one is not done. Each may ask; its answer goes on with that one alone.
+pub(crate) fn run_all(repo: Repo, commands: Vec<Command>, ended: impl FnOnce(bool) + Send + 'static) {
     let Some(words) = commands.first().map(Command::words) else { return };
     notices::action_begins();
     let running = running::begin(words);
@@ -80,18 +80,26 @@ fn tell(repo: &Repo, command: &Command, answer: Result<Outcome, Failure>) {
     match answer {
         Ok(Outcome::Done(done)) => tell_done(repo, command, done),
         Ok(Outcome::Ask(ask)) => decide(repo, command, ask),
+        Err(Failure { kind: FailureKind::NotMerged(_), .. }) if matches!(command, Command::DeleteBranch(delete) if !delete.not_merged) => {
+            questions::ask(unmerged(repo, command));
+        }
         Err(failure) => notices::failed(not_done(command), &failure, &ways(repo, command, &failure)),
     }
 }
 
 fn tell_done(repo: &Repo, command: &Command, done: Done) {
     // What can be taken back is always told, or nobody would find the way.
-    let own = if done.words.is_empty() && done.undo.is_some() { was_done(command) } else { "" };
+    let is_discarded = matches!(command, Command::Discard(_) | Command::DiscardForGood(_) | Command::DiscardLines { .. });
+    // Where the discarded work is has to be said, above all when no question said it before. Notes tell that less went than was asked for.
+    let is_told = if is_discarded { done.notes.is_empty() } else { done.undo.is_some() };
+    let own = if done.words.is_empty() && is_told { was_done(command) } else { "" };
     let (words, warns) = sentences(if own.is_empty() { &done.words } else { own }, &done.notes);
     if !words.is_empty() {
         let mut banner = Banner::new(if warns { Kind::Warning } else { Kind::Done }, words);
         if let Some(number) = done.undo {
-            banner = banner.with_action("Undo", again(repo, Command::TakeBack(number)));
+            // Of discarded files only the staged parts come back like this; the files themselves are in the trash.
+            let words = if is_discarded { "Bring back what was staged" } else { "Undo" };
+            banner = banner.with_action(words, again(repo, Command::TakeBack(number)));
         }
         notices::show(banner);
     }
@@ -118,7 +126,8 @@ fn left_of(command: &Command) -> Command {
 const fn was_done(command: &Command) -> &'static str {
     match command {
         Command::Commit(_, options) if options.amend.is_some() => "The last commit was changed.",
-        Command::Discard(_) | Command::DiscardForGood(_) | Command::DiscardLines { .. } => "The changes were discarded.",
+        Command::DiscardForGood(_) | Command::DiscardLines { for_good: true, .. } => "The changes were discarded for good.",
+        Command::Discard(_) | Command::DiscardLines { .. } => "The changes were discarded. What was in the files is in the trash.",
         _ => "",
     }
 }
@@ -163,7 +172,7 @@ const fn not_done(command: &Command) -> &'static str {
         Command::PushTags(..) => "The tags were not pushed.",
         Command::Merge { .. } => "The branch was not merged.",
         Command::Rebase(_) => "The branch was not rebased.",
-        Command::CherryPick(..) => "The commits were not copied.",
+        Command::CherryPick(..) => "The commits were not cherry-picked.",
         Command::Revert(_) => "The commits were not reverted.",
         Command::Rewrite { .. } => "The commits were not changed.",
         Command::Reset { .. } => "The branch was not reset.",
@@ -221,6 +230,16 @@ fn ways(repo: &Repo, command: &Command, failure: &Failure) -> Vec<(WayOut, Act)>
         FailureKind::Locked(path) => {
             let (repo, path) = (repo.clone(), path.clone());
             ways.push((WayOut::RemoveLock, std::sync::Arc::new(move || look_at_lock(&repo, path.clone()))));
+        }
+        FailureKind::Conflicts(_) => ways.push((WayOut::SolveConflicts, std::sync::Arc::new(|| open::want("solve-conflicts", "")))),
+        FailureKind::NoPermission => ways.push((WayOut::Fork, std::sync::Arc::new(|| open::want("fork-repository", "")))),
+        // Opening it again asks for it.
+        FailureKind::NotTrusted => {
+            let id = repo.id();
+            ways.push((WayOut::Trust, std::sync::Arc::new(move || open::open(id))));
+        }
+        FailureKind::GitMissing | FailureKind::GitTooOld(_) => {
+            ways.push((WayOut::GetGit, std::sync::Arc::new(|| open::want("settings", "git"))));
         }
         FailureKind::NoIdentity => ways.push((WayOut::SetIdentity, std::sync::Arc::new(|| open::want("set-identity", "")))),
         _ => {}
@@ -281,7 +300,23 @@ fn names(paths: &[RepoPath]) -> Vec<String> {
 
 /// Asks what the core wants to know. Every answer runs in the repository that was asked about.
 fn decide(repo: &Repo, command: &Command, ask: Ask) {
+    if let Ask::Solve { why, .. } = &ask
+        && open::is_open(repo.id())
+    {
+        open::want("solve-conflicts", why.as_ref().map(ToString::to_string).unwrap_or_default());
+        return;
+    }
     questions::ask(question(repo, command, ask).of(repo.id()));
+}
+
+/// Commits that are nowhere else go with the branch only after a word of its own.
+fn unmerged(repo: &Repo, command: &Command) -> Question {
+    let then = match command.clone() {
+        Command::DeleteBranch(delete) => Command::DeleteBranch(asya_for_git_core::Delete { not_merged: true, ..delete }),
+        other => other,
+    };
+    let text = "It has commits that are in no other branch and at no remote. Right afterwards that can be taken back, later it can't.";
+    Question::new("Delete the branch with its commits?", text).deleting("Delete", runs(repo, vec![then])).of(repo.id())
 }
 
 /// What one answer runs.

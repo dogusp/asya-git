@@ -17,7 +17,9 @@ TestCase {
     function cleanup() {
         ChangeList.reset()
         CommitBox.reset()
+        Mentions.leave()
         Stashed.reset()
+        AtService.reset()
         RemoteButton.reset()
         Commands.reset()
     }
@@ -118,6 +120,49 @@ TestCase {
         findChild(pane, "coAuthorRemove0").click()
         compare(CommitBox.coAuthors.length, 0)
     }
+    function typed(pane, letters) {
+        for (const letter of letters)
+            keyClick(letter)
+        tryVerify(() => findChild(pane, "suggestions").visible)
+    }
+    function test_people_are_suggested_and_taken_by_key() {
+        const pane = make(paneMaker)
+        const summary = findChild(pane, "commitSummary")
+        summary.input.forceActiveFocus(Qt.TabFocusReason)
+        typed(pane, "by @m")
+        compare(findChild(findChild(findChild(pane, "suggestions").contentItem, "suggestion1"), "suggestionDetail").textFormat, Text.PlainText)
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Return)
+        compare(summary.text, "by @tove ", "up from the text goes to the last one")
+        compare(CommitBox.draft, ["by @tove ", ""])
+        tryVerify(() => !findChild(pane, "suggestions").visible)
+        verify(summary.input.activeFocus)
+    }
+    function test_suggestions_are_not_in_the_way() {
+        const pane = make(paneMaker)
+        const area = findChild(pane, "commitDescription")
+        area.input.forceActiveFocus(Qt.TabFocusReason)
+        typed(pane, "@m")
+        keyClick(Qt.Key_Return)
+        compare(area.text, "@m\n", "nothing was chosen")
+        keyClick(Qt.Key_Backspace)
+        tryVerify(() => findChild(pane, "suggestions").visible)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Escape)
+        verify(!findChild(pane, "suggestions").visible)
+        keyClick(Qt.Key_Return, Qt.ControlModifier)
+        compare(CommitBox.calls, ["commit 0"])
+        compare(area.text, "@m")
+    }
+    function test_a_suggestion_is_taken_with_the_pointer() {
+        const pane = make(paneMaker)
+        findChild(pane, "coAuthorAdd").click()
+        typed(pane, "@m")
+        mouseClick(findChild(findChild(pane, "suggestions").contentItem, "suggestion0"))
+        compare(findChild(pane, "coAuthorField").text, "Mara Lind <mara@example.org>")
+        keyClick(Qt.Key_Return)
+        compare(CommitBox.coAuthors, ["Mara Lind <mara@example.org>"])
+    }
     function test_warnings_and_the_last_commit_are_shown() {
         CommitBox.warnings = ["main is protected, so these commits can't be pushed to it. Make a branch for them."]
         CommitBox.lastSummary = "Longer bow"
@@ -169,7 +214,10 @@ TestCase {
         ChangeList.clean = true
         const page = make(pageMaker)
         verify(!findChild(page, "stepRemote").visible)
-        verify(findChild(page, "stepEditor").wanted)
+        const pull = findChild(page, "stepPull")
+        verify(pull.wanted && !findChild(page, "stepEditor").wanted)
+        Commands.set("pull-request", { usable: false, reason: "This is the default branch" })
+        verify(!pull.visible && findChild(page, "stepEditor").wanted)
         RemoteButton.kind = "push"
         RemoteButton.action = "Push origin"
         RemoteButton.usable = true
@@ -177,6 +225,38 @@ TestCase {
         verify(step.visible && step.wanted && !findChild(page, "stepEditor").wanted)
         findChild(step, "stepButton").click()
         compare(RemoteButton.calls, ["press"])
+    }
+    function test_the_pages_at_the_service_are_steps() {
+        ChangeList.clean = true
+        const page = make(pageMaker)
+        const pull = findChild(page, "stepPull")
+        compare(pull.title, "Begin a pull request")
+        AtService.pull = "#12 <b>Longer bow</b>"
+        compare([pull.title, pull.text], ["See how your pull request stands", "#12 <b>Longer bow</b>"])
+        findChild(pull, "stepButton").click()
+        findChild(findChild(page, "stepService"), "stepButton").click()
+        compare(Commands.ran, ["pull-request", "view-at-service"])
+        Commands.set("view-at-service", { usable: false })
+        verify(!findChild(page, "stepService").visible)
+    }
+    function test_an_address_that_the_service_does_not_know_can_be_changed() {
+        const pane = make(paneMaker)
+        const button = findChild(pane, "commitIdentity")
+        verify(!button.visible)
+        CommitBox.unknownAddress = true
+        verify(button.visible)
+        compare(button.text, "Use another address…")
+    }
+    function test_what_hooks_say_is_shown() {
+        const pane = make(paneMaker)
+        const said = findChild(pane, "hookLines")
+        verify(!said.visible)
+        CommitBox.hookRuns = true
+        CommitBox.hookLines = ["Looking at the sails", "<b>1 hole</b>"]
+        verify(said.visible && said.readOnly)
+        compare([said.label, said.text], ["The hooks say", "Looking at the sails\n<b>1 hole</b>"])
+        CommitBox.hookRuns = false
+        compare(said.label, "The hooks said, and the commit was not made")
     }
     function test_what_is_put_aside_comes_back_or_goes() {
         Stashed.there = true

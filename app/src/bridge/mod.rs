@@ -10,18 +10,30 @@
 #![allow(clippy::unused_self)]
 
 mod accounts;
+mod at_service;
 mod branch_choices;
 mod change_list;
+mod checked_out;
 mod cloner;
 mod code_line;
 mod commands;
 mod commit_box;
 mod commit_details;
 mod commit_list;
+mod commit_wording;
 mod diff_list;
 mod folder_picker;
 pub(crate) mod frame;
+mod about;
+mod git_choice;
+mod preferences;
+mod program_choice;
+mod repository_settings;
+mod git_form;
 mod identity;
+mod item_list;
+mod join_preview;
+mod mentions;
 mod notices;
 mod pictures;
 mod publisher;

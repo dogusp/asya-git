@@ -1,0 +1,42 @@
+import QtQuick
+
+// Stands in for the bridge's ItemList.
+ListModel {
+    id: model
+
+    property string found: ""
+    property bool filtered: false
+    property int first: -1
+    property bool loading: false
+    property bool partial: false
+    property string problem: ""
+    property bool needsSignIn: false
+
+    signal shownChanged()
+
+    function load(what: string) { of = what; fill(""); CheckedOut.note("load " + what) }
+    function filter(text: string) { filtered = text.length > 0; fill(text) }
+    function act(key: string, verb: string) { CheckedOut.note(verb + " " + key) }
+    function placeOf(key: string): int { return places.indexOf(key) }
+    function signIn() { CheckedOut.note("sign in") }
+
+    // Of the stand-in only.
+    property string of: ""
+    property var places: []
+    readonly property var all: ({
+        "branches": [["refs/heads/trunk", "Default branch", "trunk", "local default", true], ["refs/heads/bow", "Recent branches", "bow", "local", false], ["refs/remotes/origin/sail", "Other branches", "origin/sail", "remote", false]],
+        "pulls": [["7", "", "A longer bow", "", false]],
+        "worktrees": [["/boats/lamp", "Main worktree", "lamp", "main here", true], ["/boats/bow", "Linked worktrees", "bow", "", false], ["/boats/gone", "Linked worktrees", "gone", "missing", false]],
+        "conflicts": [["hull.txt", "", "hull.txt", "lines", false], ["keel.png", "", "keel.png", "", false]]
+    })
+    function fill(text: string) {
+        clear()
+        const rows = (all[of] ?? []).filter(row => row[2].includes(text))
+        for (const [key, group, name, traits, here] of rows)
+            append({ key: key, group: group, name: name, note: "2 days ago", glyph: "branch", here: here, ahead: 0, behind: 0, traits: traits, spoken: name })
+        places = rows.map(row => row[0])
+        first = count > 0 ? 0 : -1
+        found = count + " found"
+        shownChanged()
+    }
+}

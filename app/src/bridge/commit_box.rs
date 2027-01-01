@@ -4,7 +4,7 @@ use core::pin::Pin;
 use std::{path::PathBuf, time::SystemTime};
 
 use asya_for_git_core::{CommitRow, Event, HistoryOf, Part, Repo};
-use asya_for_git_model::{Failure, ObjectId, RepositoryId, Rules};
+use asya_for_git_model::{Account, Failure, ObjectId, RepositoryId, Rules};
 use asya_for_git_store::Draft;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
@@ -14,7 +14,7 @@ use crate::{
     asking::Asking,
     committing::{self, Known, Typed},
     desk::{self, News},
-    doing, open,
+    doing, open, pictures,
     questions::{self, Question},
 };
 
@@ -41,6 +41,10 @@ pub mod qobject {
         #[qproperty(QStringList, warnings, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, no_identity, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, author, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, author_picture, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, unknown_address, READ, NOTIFY = shown_changed)]
+        #[qproperty(QStringList, hook_lines, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, hook_runs, READ, NOTIFY = shown_changed)]
         #[qproperty(QStringList, co_authors, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, waiting, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_amend, READ, NOTIFY = shown_changed)]
@@ -106,6 +110,13 @@ pub struct CommitBoxRust {
     warnings: QStringList,
     no_identity: bool,
     author: QString,
+    /// For `Avatar.picture`.
+    author_picture: QString,
+    /// The service does not know the address the commits are made with.
+    unknown_address: bool,
+    /// What the hooks say while the commit is made, or said when it was not made.
+    hook_lines: QStringList,
+    hook_runs: bool,
     co_authors: QStringList,
     waiting: bool,
     can_amend: bool,
@@ -129,6 +140,26 @@ pub struct CommitBoxRust {
     asking_last: Asking,
     asking_rules: Asking,
     asking_identity: Asking,
+    asking_picture: Asking,
+    hooks: Hooks,
+}
+
+/// Whether what hooks say is about the commit of this box: a push and others have hooks as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Hooks {
+    /// Nothing of them is shown.
+    #[default]
+    Silent,
+    /// The commit is being made.
+    Run,
+    /// It was not made, and they may say why. Until the next command, which makes the core forget it.
+    Refused,
+}
+
+/// Whoever is signed in at the service of the open repository.
+fn account() -> Option<Account> {
+    let id = open::repo()?.account()?;
+    open::core()?.accounts().into_iter().find(|account| account.id == id)
 }
 
 /// The newest commit of what is checked out.
@@ -156,6 +187,8 @@ impl qobject::CommitBox {
             object.asking_last.forget();
             object.asking_rules.forget();
             object.asking_identity.forget();
+            object.asking_picture.forget();
+            object.hooks = Hooks::default();
         }
         self.as_mut().take_draft();
         self.as_mut().fill();
@@ -201,7 +234,25 @@ impl qobject::CommitBox {
                 object.identity = identity.name.zip(identity.email).map(|(name, email)| (name.value, email.value));
                 object.asked_identity = true;
             }
+            object.as_mut().ask_picture();
             object.look_again();
+        });
+    }
+
+    /// The picture of the user at the service. Another address has none: it may be somebody else's.
+    fn ask_picture(mut self: Pin<&mut Self>) {
+        let Some((email, account, core)) = self.identity.as_ref().and_then(|(_, email)| Some((email.clone(), account()?, open::core()?))) else {
+            return;
+        };
+        if !pictures::of(&email).is_empty() || committing::unknown_address(&email, Some(&account)).is_some() {
+            return;
+        }
+        let Some(address) = account.avatar else { return };
+        let thread = self.qt_thread();
+        let question = async move { core.picture(&account.id, &address).await.map(|picture| pictures::give(&email, &picture.bytes)) };
+        self.as_mut().rust_mut().asking_picture.ask(thread, question, |object, picture| match picture {
+            Ok(_) => object.look_again(),
+            Err(failure) => tracing::debug!(%failure, "the picture of the author did not come"),
         });
     }
 
@@ -235,7 +286,21 @@ impl qobject::CommitBox {
             let mut object = self.as_mut().rust_mut();
             let button = committing::button(&object.known, &object.held);
             let has_identity = !object.asked_identity || object.identity.is_some();
-            let warnings = committing::warnings(&object.held, object.known.branch.as_deref(), object.rules.as_ref(), has_identity);
+            let email = object.identity.as_ref().map(|(_, email)| email.clone()).unwrap_or_default();
+            let unknown = if email.is_empty() { None } else { committing::unknown_address(&email, account().as_ref()) };
+            let mut warnings = committing::warnings(&object.held, object.known.branch.as_deref(), object.rules.as_ref(), has_identity);
+            object.unknown_address = unknown.is_some();
+            warnings.extend(unknown);
+            object.author_picture = QString::from(&pictures::of(&email));
+            object.hook_runs = object.hooks == Hooks::Run;
+            // Before it runs the core still has what hooks said of the command before.
+            let has_said = |repo: &&Repo| match object.hooks {
+                Hooks::Silent => false,
+                Hooks::Run => repo.running().is_some(),
+                Hooks::Refused => true,
+            };
+            let said = repo.as_ref().filter(has_said).map(Repo::hook_lines).unwrap_or_default();
+            object.hook_lines = texts(said.iter().map(String::as_str));
             object.words = QString::from(&button.words);
             object.branch = QString::from(&button.branch);
             object.reason = QString::from(&button.reason);
@@ -360,7 +425,11 @@ impl qobject::CommitBox {
         }
         let Some(repo) = open::repo().filter(|repo| repo.running().is_none()) else { return };
         if self.known.waits.is_some() {
-            committing::go_on(&self.held);
+            let (thread, held) = (self.qt_thread(), self.held.clone());
+            self.set_hooks(Hooks::Run);
+            committing::go_on(&held, move |is_done| {
+                let _ = thread.queue(move |object| object.hooks_ended(is_done));
+            });
             return;
         }
         let hidden = usize::try_from(hidden).unwrap_or_default();
@@ -404,8 +473,10 @@ impl qobject::CommitBox {
         let command = committing::command(&self.held, self.known.only.as_ref());
         let (thread, amends) = (self.qt_thread(), self.held.amends.is_some());
         let (sent, kept) = (self.held.clone(), repo.draft());
+        self.set_hooks(Hooks::Run);
         doing::run_then(repo.clone(), command, move |is_done| {
             if !is_done {
+                let _ = thread.queue(|object| object.hooks_ended(false));
                 return;
             }
             if let Some(kept) = kept.filter(|_| amends) {
@@ -416,6 +487,18 @@ impl qobject::CommitBox {
         });
     }
 
+    fn set_hooks(mut self: Pin<&mut Self>, hooks: Hooks) {
+        self.as_mut().rust_mut().hooks = hooks;
+        self.look_again();
+    }
+
+    /// After another repository has come it is not about this box any more.
+    fn hooks_ended(self: Pin<&mut Self>, is_done: bool) {
+        if self.hooks == Hooks::Run {
+            self.set_hooks(if is_done { Hooks::Silent } else { Hooks::Refused });
+        }
+    }
+
     /// It is there. The fields are emptied, but not of what was typed since, and the next commit runs its hooks again.
     fn committed(mut self: Pin<&mut Self>, sent: &Typed) {
         let is_same = self.held == *sent;
@@ -423,6 +506,7 @@ impl qobject::CommitBox {
             let mut object = self.as_mut().rust_mut();
             let held = &mut object.held;
             (held.without_hooks, held.empty, held.amends) = (false, false, None);
+            object.hooks = Hooks::Silent;
         }
         if is_same {
             self.as_mut().take_draft();
@@ -467,9 +551,17 @@ impl cxx_qt::Initialize for qobject::CommitBox {
             Event::Running(id) if open::is_open(id) => {
                 // An undone commit gives its message back as the draft.
                 let is_idle = open::repo().is_some_and(|repo| repo.running().is_none());
+                if !is_idle && object.hooks == Hooks::Refused {
+                    // The user's next command, or a fetch in the background; what the hooks said is in the dialog as well.
+                    object.as_mut().rust_mut().hooks = Hooks::Silent;
+                }
                 if is_idle && object.held.amends.is_none() && object.as_mut().take_draft() {
                     object.as_mut().fill();
                 }
+                object.look_again();
+            }
+            Event::Accounts => {
+                object.as_mut().ask_picture();
                 object.look_again();
             }
             _ => {}

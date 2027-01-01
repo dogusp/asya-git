@@ -289,32 +289,6 @@ mod tests {
     #[test]
     fn these_commands_are_not_done_by_anybody_yet() {
         use CommandId as C;
-        assert_eq!(
-            of_the_frame().without_handler(),
-            [
-                C::Settings,
-                C::Worktrees,
-                C::Branches,
-                C::ViewAtService,
-                C::OpenOtherEditor,
-                C::CreateIssue,
-                C::NewWorktree,
-                C::RepositorySettings,
-                C::NewBranch,
-                C::RenameBranch,
-                C::DeleteBranch,
-                C::UpdateFromDefault,
-                C::Merge,
-                C::SquashAndMerge,
-                C::Rebase,
-                C::CompareAtService,
-                C::BranchAtService,
-                C::PreviewPullRequest,
-                C::PullRequest,
-                C::Guide,
-                C::Shortcuts,
-                C::About,
-            ]
-        );
+        assert_eq!(of_the_frame().without_handler(), [C::OpenOtherEditor, C::PreviewPullRequest, C::Guide, C::Shortcuts]);
     }
 }

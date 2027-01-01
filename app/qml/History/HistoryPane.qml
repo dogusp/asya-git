@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Window
 import AsyaForGit
 
 // The tab "History": the commits of what is checked out, or compared with another branch those that only one of the two has, and then at the foot
@@ -103,6 +104,15 @@ FocusScope {
         target: branches.view
 
         function onActiveFocusChanged() { Qt.callLater(historyPane.lookWhereKeyboardIs) }
+    }
+
+    CommitBundle {
+        id: bundle
+
+        objectName: "pulledCommits"
+        parent: historyPane.Window.contentItem
+        count: commits.chosenCount
+        onTaken: ids = commits.chosenCommits()
     }
 
     Timer {
@@ -245,6 +255,24 @@ FocusScope {
                      : search.text.length > 0 ? "No commit fits these words"
                      : commits.comparing ? (commits.side === 0 ? commits.here : commits.other) + " has all commits of " + (commits.side === 0 ? commits.other : commits.here)
                      : "No commits yet"
+            dropKeys: commits.rearrangeable ? ["commits"] : []
+            dropsBetween: true
+            onDropped: (index, place) => {
+                if (place === ListPane.On)
+                    commits.squashOnto(index)
+                else
+                    commits.putBefore(place === ListPane.Before ? index : index + 1)
+            }
+            Keys.onPressed: (event) => {
+                const moves = event.modifiers === Qt.AltModifier && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)
+                event.accepted = moves
+                if (moves && !event.isAutoRepeat && commits.rearrangeable)
+                    commits.shift(event.key === Qt.Key_Up ? -1 : 1)
+            }
+            onAllChosen: {
+                commits.choose(0, ListPane.Only)
+                commits.choose(rows.count - 1, ListPane.Range)
+            }
             onChosen: (index, choice) => commits.choose(index, choice)
             menu: CommitMenu {
                 history: commits
@@ -255,6 +283,8 @@ FocusScope {
                 id: row
 
                 time: historyPane.shownTime(row.made, row.when)
+                onPulled: (place) => bundle.follow(place)
+                onLetGo: bundle.end()
             }
 
             Connections {
@@ -292,11 +322,11 @@ FocusScope {
                 objectName: "historyCut"
                 x: Theme.space14
                 width: parent.width - 2 * x
-                visible: commits.cutOff && !commits.comparing
+                visible: commits.limited || commits.cutOff && !commits.comparing
                 textStyle: Label.Sm
                 tone: Label.Muted
                 wrapMode: Text.Wrap
-                text: "Older commits are not listed."
+                text: commits.limited ? "Only the first " + commits.count.toLocaleString(Qt.locale(), "f", 0) + " are shown. More words find fewer." : "Older commits are not listed."
             }
             Column {
                 id: merging

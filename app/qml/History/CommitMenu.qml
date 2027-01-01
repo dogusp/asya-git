@@ -14,8 +14,19 @@ Menu {
     // Of the row it was opened on, which can move or go while it is open.
     property string commit
     property list<string> tags: []
+    // It is the one that the branch stands at.
+    property bool newest: false
+    readonly property bool changeable: !history.comparing
+    readonly property string whyNot: history.comparing ? "Stop comparing first" : "Empty the search first"
     readonly property int many: history.chosenCount
 
+    function placeOf(item: Item): int {
+        for (let index = 0; index < count; ++index) {
+            if (itemAt(index) === item)
+                return index
+        }
+        return count
+    }
     function act(what: string) {
         history.act(what, commit)
     }
@@ -26,19 +37,37 @@ Menu {
         const row = (index === pane.currentIndex ? pane.view.currentItem : pane.view.itemAtIndex(index)) as CommitRow
         commit = row?.commitId ?? ""
         tags = row?.tagNames ?? []
+        newest = index === 0 && history.rearrangeable && history.chosenCount < 2
     }
 
+    MenuItem {
+        objectName: "menuAmend"
+        visible: commitMenu.newest
+        text: "Amend commit…"
+        onTriggered: {
+            // It is changed where commits are made.
+            Commands.run("changes")
+            CommitBox.setOption("amend", true)
+        }
+    }
+    MenuItem { text: "Change the message…"; enabled: commitMenu.changeable && commitMenu.many < 2; reason: commitMenu.changeable ? "Choose one commit" : commitMenu.whyNot; onTriggered: commitMenu.act("reword") }
+    MenuItem { text: commitMenu.many > 1 ? "Squash " + commitMenu.many + " commits…" : "Squash…"; enabled: commitMenu.changeable && commitMenu.many > 1; reason: commitMenu.changeable ? "Choose several commits" : commitMenu.whyNot; onTriggered: commitMenu.act("squash") }
+    MenuItem { text: "Move up"; keys: "Alt+Up"; enabled: commitMenu.history.rearrangeable; reason: commitMenu.whyNot; onTriggered: commitMenu.history.shift(-1) }
+    MenuItem { text: "Move down"; keys: "Alt+Down"; enabled: commitMenu.history.rearrangeable; reason: commitMenu.whyNot; onTriggered: commitMenu.history.shift(1) }
+    MenuItem { text: "Reset to this commit…"; enabled: commitMenu.changeable && commitMenu.many < 2 && !commitMenu.newest; reason: !commitMenu.changeable ? commitMenu.whyNot : commitMenu.many > 1 ? "Choose one commit" : "The branch is there already"; onTriggered: commitMenu.act("reset") }
+    MenuSeparator {}
     MenuItem { text: commitMenu.many > 1 ? "Revert these commits" : "Revert this commit"; onTriggered: commitMenu.act("revert") }
     MenuItem {
         // Out of another branch: those of this one are here already.
         visible: commitMenu.history.comparing && commitMenu.history.side === 0
-        text: commitMenu.many > 1 ? "Copy these commits to" : "Copy this commit to"
+        text: "Cherry-pick to"
         subject: commitMenu.history.here
-        onTriggered: commitMenu.act("copy-here")
+        onTriggered: commitMenu.act("cherry-pick")
     }
-    MenuSeparator {}
+    MenuItem { text: "Cherry-pick…"; onTriggered: commitMenu.act("cherry-pick-to") }
     MenuItem { text: "Check out this commit"; enabled: commitMenu.many < 2; reason: "Only one can be checked out"; onTriggered: commitMenu.act("check-out") }
-    MenuItem { text: "Create a tag…"; enabled: commitMenu.many < 2; reason: "A tag stands at one commit"; onTriggered: commitMenu.act("tag") }
+    MenuSeparator {}
+    MenuItem { id: tagging; text: "Create a tag…"; enabled: commitMenu.many < 2; reason: "A tag stands at one commit"; onTriggered: commitMenu.act("tag") }
     Instantiator {
         model: commitMenu.many < 2 ? commitMenu.tags : []
         delegate: MenuItem {
@@ -49,8 +78,7 @@ Menu {
             danger: true
             onTriggered: commitMenu.history.deleteTag(modelData)
         }
-        // After what stands above, before the line.
-        onObjectAdded: (index, object) => commitMenu.insertItem(5 + index, object)
+        onObjectAdded: (index, object) => commitMenu.insertItem(commitMenu.placeOf(tagging) + 1 + index, object)
         onObjectRemoved: (index, object) => commitMenu.removeItem(object)
     }
     MenuSeparator {}

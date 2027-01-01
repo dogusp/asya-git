@@ -1,0 +1,295 @@
+//! `ItemList`: a short list of the open repository: its branches, pull requests, worktrees or conflicts. What the rows are and what they do is in
+//! `items.rs`.
+
+use core::pin::Pin;
+
+use asya_for_git_core::{Event, Part};
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::{QString, QVariant};
+
+use super::{
+    repository_finder::told,
+    values::{list_model, text},
+};
+use crate::{
+    asking::Asking,
+    desk::{self, News},
+    items::{self, Item, Of},
+    open,
+};
+
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!(<QtCore/QAbstractListModel>);
+        /// Qt's base of list models.
+        type QAbstractListModel;
+
+        include!("cxx-qt-lib/qhash.h");
+        /// Roles and their names.
+        type QHash_i32_QByteArray = cxx_qt_lib::QHash<cxx_qt_lib::QHashPair_i32_QByteArray>;
+        include!("cxx-qt-lib/qmodelindex.h");
+        /// A place in a model.
+        type QModelIndex = cxx_qt_lib::QModelIndex;
+        include!("cxx-qt-lib/qstring.h");
+        /// Text.
+        type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qvariant.h");
+        /// Any value.
+        type QVariant = cxx_qt_lib::QVariant;
+        include!("cxx-qt-lib/qvector.h");
+        /// Numbers of roles.
+        type QVector_i32 = cxx_qt_lib::QVector<i32>;
+    }
+
+    #[auto_cxx_name]
+    extern "RustQt" {
+        #[qobject]
+        #[base = QAbstractListModel]
+        #[qml_element]
+        #[qproperty(QString, found, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, filtered, READ, NOTIFY = shown_changed)]
+        #[qproperty(i32, first, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, loading, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, partial, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, problem, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, needs_sign_in, READ, NOTIFY = shown_changed)]
+        type ItemList = super::ItemListRust;
+
+        /// Something of it is another than before.
+        #[qsignal]
+        fn shown_changed(self: Pin<&mut ItemList>);
+
+        /// Shows "branches", "pulls", "worktrees" or "conflicts"; the same again reads them again.
+        #[qinvokable]
+        fn load(self: Pin<&mut ItemList>, what: &QString);
+
+        /// Those with this text in them.
+        #[qinvokable]
+        fn filter(self: Pin<&mut ItemList>, text: &QString);
+
+        /// Does with a row what its menu says; "open" is what a click does.
+        #[qinvokable]
+        fn act(self: &ItemList, key: &QString, verb: &QString);
+
+        /// The place of a row. -1 if it is not shown.
+        #[qinvokable]
+        fn place_of(self: &ItemList, key: &QString) -> i32;
+
+        /// The user signs in at the server of this repository.
+        #[qinvokable]
+        fn sign_in(self: &ItemList);
+    }
+
+    unsafe extern "RustQt" {
+        #[inherit]
+        #[cxx_name = "beginInsertRows"]
+        unsafe fn begin_insert_rows(self: Pin<&mut ItemList>, parent: &QModelIndex, first: i32, last: i32);
+
+        #[inherit]
+        #[cxx_name = "endInsertRows"]
+        fn end_insert_rows(self: Pin<&mut ItemList>);
+
+        #[inherit]
+        #[cxx_name = "beginRemoveRows"]
+        unsafe fn begin_remove_rows(self: Pin<&mut ItemList>, parent: &QModelIndex, first: i32, last: i32);
+
+        #[inherit]
+        #[cxx_name = "endRemoveRows"]
+        fn end_remove_rows(self: Pin<&mut ItemList>);
+
+        #[inherit]
+        #[cxx_name = "beginMoveRows"]
+        unsafe fn begin_move_rows(
+            self: Pin<&mut ItemList>,
+            from: &QModelIndex,
+            first: i32,
+            last: i32,
+            to: &QModelIndex,
+            before: i32,
+        ) -> bool;
+
+        #[inherit]
+        #[cxx_name = "endMoveRows"]
+        fn end_move_rows(self: Pin<&mut ItemList>);
+
+        #[inherit]
+        #[cxx_name = "beginResetModel"]
+        unsafe fn begin_reset_model(self: Pin<&mut ItemList>);
+
+        #[inherit]
+        #[cxx_name = "endResetModel"]
+        fn end_reset_model(self: Pin<&mut ItemList>);
+
+        #[inherit]
+        fn index(self: &ItemList, row: i32, column: i32, parent: &QModelIndex) -> QModelIndex;
+
+        #[inherit]
+        #[qsignal]
+        #[cxx_name = "dataChanged"]
+        fn data_changed(self: Pin<&mut ItemList>, first: &QModelIndex, last: &QModelIndex, roles: &QVector_i32);
+    }
+
+    extern "RustQt" {
+        #[qinvokable]
+        #[cxx_override]
+        fn data(self: &ItemList, index: &QModelIndex, role: i32) -> QVariant;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "roleNames"]
+        fn role_names(self: &ItemList) -> QHash_i32_QByteArray;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "rowCount"]
+        fn row_count(self: &ItemList, parent: &QModelIndex) -> i32;
+    }
+
+    impl cxx_qt::Threading for ItemList {}
+    impl cxx_qt::Initialize for ItemList {}
+}
+
+const ROLES: [&str; 10] = ["key", "group", "name", "note", "glyph", "here", "ahead", "behind", "traits", "spoken"];
+
+/// Behind [`qobject::ItemList`].
+#[derive(Default)]
+pub struct ItemListRust {
+    rows: Vec<Item>,
+    all: Vec<Item>,
+    /// None until it was told what to show.
+    of: Option<Of>,
+    wanted: String,
+    asking: Asking,
+    /// "3 branches", for a screen reader.
+    found: QString,
+    filtered: bool,
+    /// Where the keyboard begins: what is checked out, or the first match. -1 for none.
+    first: i32,
+    loading: bool,
+    /// There are more than those.
+    partial: bool,
+    problem: QString,
+    needs_sign_in: bool,
+}
+
+list_model!(qobject::ItemList, Item, ROLES, cell);
+
+fn cell(row: &Item, role: &str) -> QVariant {
+    let number = |number: u32| QVariant::from(&i32::try_from(number).unwrap_or(i32::MAX));
+    match role {
+        "key" => text(&row.id()),
+        "group" => text(row.group),
+        "name" => text(&row.name),
+        "note" => text(&row.note),
+        "glyph" => text(row.glyph),
+        "here" => QVariant::from(&row.is_current),
+        "ahead" => number(row.ahead),
+        "behind" => number(row.behind),
+        "traits" => text(&row.traits.join(" ")),
+        "spoken" => text(&row.spoken()),
+        _ => QVariant::default(),
+    }
+}
+
+impl qobject::ItemList {
+    fn load(mut self: Pin<&mut Self>, what: &QString) {
+        let of = Of::named(&what.to_string());
+        if self.of != Some(of) {
+            let mut object = self.as_mut().rust_mut();
+            object.of = Some(of);
+            object.all.clear();
+        }
+        self.read();
+    }
+
+    fn read(mut self: Pin<&mut Self>) {
+        let Some(of) = self.of else { return };
+        let repo = open::repo();
+        let known = repo.as_ref().and_then(|repo| items::known(of, repo));
+        {
+            let mut object = self.as_mut().rust_mut();
+            object.problem = QString::default();
+            object.needs_sign_in = false;
+            object.loading = repo.is_some();
+            if let Some(known) = known {
+                object.all = known;
+            }
+        }
+        self.as_mut().show();
+        let Some(repo) = repo else { return self.rust_mut().asking.forget() };
+        let thread = self.qt_thread();
+        self.rust_mut().asking.ask(thread, items::read(of, repo), |mut object, answer| {
+            let mut this = object.as_mut().rust_mut();
+            this.loading = false;
+            match answer {
+                Ok((rows, is_partial)) => (this.all, this.partial) = (rows, is_partial),
+                Err(failure) => {
+                    this.needs_sign_in = items::needs_sign_in(&failure);
+                    this.problem = QString::from(&told(&failure));
+                }
+            }
+            object.show();
+        });
+    }
+
+    fn show(mut self: Pin<&mut Self>) {
+        let rows = items::filtered(&self.all, &self.wanted);
+        self.as_mut().show_rows(&rows);
+        let mut object = self.as_mut().rust_mut();
+        object.filtered = !object.wanted.trim().is_empty();
+        object.found = QString::from(&object.of.unwrap_or_default().count(rows.len()));
+        let current = if object.filtered { None } else { rows.iter().position(|row| row.is_current) };
+        object.first = if rows.is_empty() { -1 } else { current.and_then(|row| i32::try_from(row).ok()).unwrap_or(0) };
+        self.shown_changed();
+    }
+
+    fn filter(mut self: Pin<&mut Self>, text: &QString) {
+        self.as_mut().rust_mut().wanted = text.to_string();
+        self.show();
+    }
+
+    fn act(&self, key: &QString, verb: &QString) {
+        if let Some(item) = items::find(&self.rows, &key.to_string()) {
+            items::act(item, &verb.to_string());
+        }
+    }
+
+    fn place_of(&self, key: &QString) -> i32 {
+        let key = key.to_string();
+        self.rows.iter().position(|row| row.id() == key).and_then(|row| i32::try_from(row).ok()).unwrap_or(-1)
+    }
+
+    fn sign_in(&self) {
+        items::sign_in();
+    }
+
+    /// Another repository: nothing of the one before may be seen or acted on.
+    fn begin_again(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().all.clear();
+        self.read();
+    }
+}
+
+impl cxx_qt::Initialize for qobject::ItemList {
+    fn initialize(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().first = -1;
+        desk::news().listen(self.qt_thread(), |object, news| {
+            if news == News::Repository {
+                object.begin_again();
+            }
+        });
+        open::events().listen(self.qt_thread(), |object, event| {
+            let Event::Changed(id, part) = event else { return };
+            let is_about = match object.of {
+                Some(Of::Branches | Of::Worktrees) => part == Part::Refs,
+                Some(Of::Conflicts) => part == Part::Status,
+                Some(Of::Pulls) => part == Part::Service,
+                None => false,
+            };
+            if is_about && open::is_open(id) {
+                object.read();
+            }
+        });
+    }
+}

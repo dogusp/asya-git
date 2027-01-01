@@ -111,7 +111,7 @@ const fn waiting(kind: OperationKind) -> &'static str {
     match kind {
         OperationKind::Merge | OperationKind::Squash => "Merging…",
         OperationKind::Rebase => "Rebasing…",
-        OperationKind::CherryPick => "Copying commits…",
+        OperationKind::CherryPick => "Cherry-picking commits…",
         OperationKind::Revert => "Reverting…",
         OperationKind::Bisect => "Searching…",
         OperationKind::ApplyMail => "Applying patches…",
@@ -217,7 +217,7 @@ fn run_idle(command: fn(&Repo) -> Option<Command>) {
 }
 
 /// "Push" of a branch that the remote does not have publishes it, as the button does.
-fn push(repo: &Repo) -> Option<Command> {
+pub(crate) fn push(repo: &Repo) -> Option<Command> {
     let branch = repo.branch()?;
     Some(match repo.remote_button()? {
         RemoteButton::PublishBranch(remote) => Command::Publish(remote, branch),

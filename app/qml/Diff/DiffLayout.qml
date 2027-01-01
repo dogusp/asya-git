@@ -18,10 +18,11 @@ QtObject {
 
     // The places are those of `shims/code_line.cpp`: inks for keyword, string, number, type, comment, hidden character, plain text and the match
     // the search stands at; grounds for a changed word, a match and that match; ink and ground of what is selected.
+    // In a contrast theme these grounds would be the window's own. See-through, they are drawn as lines under the text.
     function palette(word: color): string {
         return [
             Theme.codeKeyword, Theme.codeString, Theme.codeNumber, Theme.codeType, Theme.codeComment, Theme.warning, Theme.text, Theme.accentOn,
-            word, Theme.selectionInactive, Theme.accentFill, Theme.selectionText, Theme.selection
+            Theme.contrast ? Theme.none : word, Theme.contrast ? Theme.none : Theme.selectionInactive, Theme.accentFill, Theme.selectionText, Theme.selection
         ].map(colour => String(colour)).join(" ")
     }
     readonly property string addedPalette: palette(Theme.diffAddGutter)

@@ -11,6 +11,10 @@ QtObject {
     property list<string> warnings: []
     property bool noIdentity: false
     property string author: "Mara Lind"
+    property string authorPicture: ""
+    property bool unknownAddress: false
+    property list<string> hookLines: []
+    property bool hookRuns: false
     property list<string> coAuthors: []
     property bool waiting: false
     property bool canAmend: true
@@ -50,6 +54,9 @@ QtObject {
         warnings = []
         coAuthors = []
         waiting = false
+        unknownAddress = false
+        hookLines = []
+        hookRuns = false
         lastSummary = ""
         lastWhen = ""
         calls = []

@@ -143,19 +143,33 @@ Window {
         sidebar: Repository.page === "repository" ? repositorySidebar : null
         content: Repository.page === "welcome" ? welcomePage : Repository.page === "repository" ? repositoryPage : startPage
         foldouts: ({
-            "repositories": repositoriesFoldout
+            "branches": branchesFoldout,
+            "repositories": repositoriesFoldout,
+            "worktrees": worktreesFoldout
         })
         dialogs: ({
             "add-repository": addDialog,
+            "cherry-pick": cherryPickDialog,
             "clone-repository": cloneDialog,
+            "create-tag": tagDialog,
+            "fork-repository": forkDialog,
+            "commit-message": commitMessageDialog,
             "locate-repository": locateDialog,
+            "merge": mergeDialog,
+            "move-worktree": moveDialog,
+            "new-branch": newBranchDialog,
             "new-repository": createDialog,
+            "new-worktree": worktreeDialog,
             "publish-repository": publishDialog,
+            "rebase": rebaseDialog,
             "remove-repository": removeDialog,
+            "rename-branch": renameBranchDialog,
             "set-identity": identityDialog,
             "rename-repository": renameDialog,
             "sign-in": signInDialog,
             "sign-in-again": signInDialog,
+            "solve-conflicts": solveDialog,
+            "squash-and-merge": squashDialog,
             "trust-repository": trustDialog
         })
     }
@@ -168,7 +182,21 @@ Window {
     Component { id: commitView; CommitView { corner: window.corner } }
     Component { id: identityDialog; IdentityDialog {} }
     Component { id: repositoriesFoldout; RepositoriesFoldout {} }
+    Component { id: branchesFoldout; BranchesFoldout {} }
+    Component { id: worktreesFoldout; WorktreesFoldout {} }
+    Component { id: newBranchDialog; BranchDialog {} }
+    Component { id: renameBranchDialog; BranchDialog { renames: true } }
+    Component { id: worktreeDialog; WorktreeDialog {} }
+    Component { id: moveDialog; WorktreeDialog { moves: true } }
+    Component { id: mergeDialog; JoinDialog { how: "merge" } }
+    Component { id: squashDialog; JoinDialog { how: "squash" } }
+    Component { id: rebaseDialog; JoinDialog { how: "rebase" } }
+    Component { id: solveDialog; SolveDialog {} }
+    Component { id: tagDialog; TagDialog {} }
+    Component { id: forkDialog; ForkDialog {} }
     Component { id: addDialog; AddDialog {} }
+    Component { id: cherryPickDialog; CherryPickDialog {} }
+    Component { id: commitMessageDialog; CommitMessageDialog {} }
     Component { id: cloneDialog; CloneDialog {} }
     Component { id: createDialog; CreateDialog {} }
     Component { id: locateDialog; LocateDialog {} }

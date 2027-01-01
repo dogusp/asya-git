@@ -52,6 +52,15 @@ FocusScope {
         }
     }
     Component.onCompleted: CommitBox.fill()
+
+    Suggestions {
+        id: suggestions
+
+        input: [summary.input, description.input, person.input].find(one => one.activeFocus) ?? null
+        forCoAuthor: input === person.input
+        onTaken: forCoAuthor ? person.problem = "" : form.typed()
+    }
+
     Keys.onPressed: (event) => takeKey(event)
 
     Rectangle {
@@ -94,6 +103,7 @@ FocusScope {
 
                     anchors.verticalCenter: parent.verticalCenter
                     person: CommitBox.author
+                    picture: CommitBox.authorPicture
                 }
                 TextField {
                     id: summary
@@ -103,6 +113,7 @@ FocusScope {
                     focus: true
                     name: "Summary of the commit"
                     placeholder: CommitBox.suggested.length > 0 ? CommitBox.suggested : "Summary (required)"
+                    keysFirst: [suggestions]
                     onEdited: form.typed()
                 }
             }
@@ -114,6 +125,7 @@ FocusScope {
                 name: "Description of the commit"
                 placeholder: "Description"
                 onEdited: form.typed()
+                keysFirst: [suggestions]
                 onSubmitted: form.commit()
             }
             Repeater {
@@ -152,7 +164,8 @@ FocusScope {
                 width: parent.width
                 visible: form.addingCoAuthor
                 name: "Co-author"
-                placeholder: "Name <address>"
+                placeholder: "Name <address>, or @ to look for somebody"
+                keysFirst: [suggestions]
                 note: "Enter adds somebody to the commit"
                 onEdited: problem = ""
                 onAccepted: form.addCoAuthor()
@@ -209,6 +222,17 @@ FocusScope {
                     }
                 }
             }
+            TextArea {
+                objectName: "hookLines"
+                width: parent.width
+                visible: CommitBox.hookLines.length > 0
+                label: CommitBox.hookRuns ? "The hooks say" : "The hooks said, and the commit was not made"
+                readOnly: true
+                mono: true
+                text: CommitBox.hookLines.join("\n")
+                // The newest line is in sight while they run.
+                onEdited: input.cursorPosition = input.length
+            }
             Repeater {
                 model: CommitBox.warnings
 
@@ -224,9 +248,9 @@ FocusScope {
             }
             Button {
                 objectName: "commitIdentity"
-                visible: CommitBox.noIdentity
+                visible: CommitBox.noIdentity || CommitBox.unknownAddress
                 small: true
-                text: "Set name and email…"
+                text: CommitBox.noIdentity ? "Set name and email…" : "Use another address…"
                 onClicked: Repository.want("set-identity", "")
             }
         }

@@ -79,7 +79,7 @@ Item {
             width: Math.floor(WindowFrame.worktreeWidth * toolbar.share)
             glyph: "folder"
             caption: "Current worktree"
-            value: "None"
+            value: CheckedOut.worktree
             opens: true
             open: toolbar.opened === worktreePart
             onUsed: (byKey) => toolbar.used(byKey)
@@ -91,11 +91,32 @@ Item {
             command: "branches"
             width: Math.floor(WindowFrame.branchWidth * toolbar.share)
             glyph: "branch"
-            caption: "Current branch"
-            value: "None"
+            caption: CheckedOut.caption
+            value: CheckedOut.branch
             opens: true
             open: toolbar.opened === branchPart
             onUsed: (byKey) => toolbar.used(byKey)
+
+            // Commits from the history: the next question is to which branch they are cherry-picked.
+            DropArea {
+                id: picks
+
+                objectName: "branchDrop"
+                anchors.fill: parent
+                keys: ["commits"]
+                onDropped: (drop) => {
+                    drop.accept()
+                    Repository.want("cherry-pick", (drop.source as CommitBundle)?.ids ?? "")
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    visible: picks.containsDrag
+                    color: Theme.none
+                    border.width: Theme.dropLine
+                    border.color: Theme.accent
+                }
+            }
         }
         ToolbarButton {
             id: syncPart

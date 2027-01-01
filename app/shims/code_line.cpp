@@ -87,8 +87,10 @@ void paintCode(QPainter& painter, const QString& text, const QVariant& runs, con
         range.length = numbers[at + 1];
         if (kind < FIRST_GROUND)
             range.format.setForeground(colours[kind]);
-        else
+        else if (colours[kind].alpha() > 0)
             range.format.setBackground(colours[kind]);
+        else
+            range.format.setUnderlineStyle(kind == FIRST_GROUND ? QTextCharFormat::SingleUnderline : QTextCharFormat::DashUnderline);
         if (kind == FOUND_HERE_GROUND)
             range.format.setForeground(colours[FOUND_HERE_INK]);
         formats.append(range);

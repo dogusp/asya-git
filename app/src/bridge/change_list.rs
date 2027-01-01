@@ -1,17 +1,17 @@
 //! `ChangeList`: the changed files in the tab "Changes", and what is done with them. What is decided is in `changing.rs`.
 
 use core::pin::Pin;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use asya_for_git_core::{ChangeFilter, Changes, Command, Compared, Event, Part, Tick, Wanted};
+use asya_for_git_core::{ChangeFilter, ChangeRow, Changes, Command, Compared, Event, Part, Tick, Wanted};
 use asya_for_git_model::{ChangeKind, RepoPath, RepositoryId};
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QString, QVariant};
+use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 
-use super::values::{list_model, text};
+use super::values::{FIRST_ROLE, role_names, text};
 use crate::{
     asking::Asking,
-    changing::{self, Choice, Ignore, Outside, Row, Selected},
+    changing::{self, Choice, Ignore, Listed, Outside, Selected, Shift},
     desk::{self, News},
     diff::{self, Spot, Target},
     doing, open,
@@ -175,7 +175,10 @@ const ROLES: [&str; 9] = ["folder", "name", "before", "change", "submodule", "ti
 /// Behind [`qobject::ChangeList`].
 #[derive(Default)]
 pub struct ChangeListRust {
-    rows: Vec<Row>,
+    /// How many rows the view knows of.
+    count: usize,
+    listed: Arc<Listed>,
+    of_all: OfAll,
     filter: ChangeFilter,
     changes: Option<Changes>,
     asking: Asking,
@@ -224,7 +227,36 @@ struct Around {
     can_open: bool,
 }
 
-list_model!(qobject::ChangeList, Row, ROLES, cell);
+/// What is counted over all files, beside Qt's thread.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct OfAll {
+    is_clean: bool,
+    found: String,
+    tick: i32,
+    total: i32,
+    hidden: i32,
+}
+
+/// An answer: the files, and how the view gets there from those it shows.
+struct Answer {
+    changes: Changes,
+    listed: Arc<Listed>,
+    shifts: Vec<Shift>,
+    of_all: OfAll,
+}
+
+/// It takes a while with very many files.
+fn answer(changes: Changes, shown: &[RepoPath]) -> Answer {
+    let listed = Listed::new(changes.paths(0..changes.count()));
+    let of_all = OfAll {
+        is_clean: changes.all() == 0,
+        found: changing::found(listed.len(), changes.all(), changes.is_cut_off()),
+        tick: box_state(changes.tick_all()),
+        total: number(changes.all()),
+        hidden: number(changes.chosen_and_hidden()),
+    };
+    Answer { shifts: changing::shifts(shown, &listed), listed: Arc::new(listed), of_all, changes }
+}
 
 /// As `CheckBox.State` counts them.
 const fn box_state(tick: Tick) -> i32 {
@@ -235,8 +267,7 @@ const fn box_state(tick: Tick) -> i32 {
     }
 }
 
-fn cell(row: &Row, role: &str) -> QVariant {
-    let change = &row.change;
+fn cell(change: &ChangeRow, is_selected: bool, role: &str) -> QVariant {
     match role {
         "folder" => text(&change.folder),
         "name" => text(&change.name),
@@ -244,7 +275,7 @@ fn cell(row: &Row, role: &str) -> QVariant {
         "change" => text(changing::state(change)),
         "submodule" => text(&changing::submodule(change).unwrap_or_default()),
         "tick" => QVariant::from(&box_state(change.tick)),
-        "selected" => QVariant::from(&row.is_selected),
+        "selected" => QVariant::from(&is_selected),
         "path" => text(&change.path.to_string()),
         "spoken" => text(&changing::spoken(change)),
         _ => QVariant::default(),
@@ -255,23 +286,23 @@ fn number(count: usize) -> i32 {
     i32::try_from(count).unwrap_or(i32::MAX)
 }
 
-fn around(rows: &[Row], changes: &Changes) -> Around {
-    let selected: Vec<_> = rows.iter().enumerate().filter(|(_, row)| row.is_selected).collect();
-    let first = selected.first().map(|(_, row)| &row.change);
+fn around(changes: &Changes, of_all: &OfAll, selected: &[usize]) -> Around {
+    let row = |place: usize| changes.window(place, 1).pop();
+    let first = selected.first().and_then(|place| row(*place));
     Around {
         is_ready: true,
-        is_clean: changes.all() == 0,
-        found: changing::found(rows.len(), changes.all(), changes.is_cut_off()),
-        tick: box_state(changes.tick_all()),
-        current: if let [(row, _)] = selected.as_slice() { number(*row) } else { -1 },
+        is_clean: of_all.is_clean,
+        found: of_all.found.clone(),
+        tick: of_all.tick,
+        current: if let [place] = selected { number(*place) } else { -1 },
         selected: number(selected.len()),
-        path: first.map(|change| change.path.to_string()).unwrap_or_default(),
-        folder: first.and_then(|change| changing::folder(&change.path)).map(|folder| folder.to_string()).unwrap_or_default(),
-        ending: first.and_then(|change| change.path.extension()).unwrap_or_default(),
-        total: number(changes.all()),
-        hidden: number(changes.chosen_and_hidden()),
+        path: first.as_ref().map(|change| change.path.to_string()).unwrap_or_default(),
+        folder: first.as_ref().and_then(|change| changing::folder(&change.path)).map(|folder| folder.to_string()).unwrap_or_default(),
+        ending: first.as_ref().and_then(|change| change.path.extension()).unwrap_or_default(),
+        total: of_all.total,
+        hidden: of_all.hidden,
         // What Git knows stays known to it, whatever is ignored.
-        can_ignore: !selected.is_empty() && selected.iter().all(|(_, row)| row.change.is_untracked),
+        can_ignore: !selected.is_empty() && selected.iter().all(|place| row(*place).is_some_and(|change| change.is_untracked)),
         can_open: selected.len() == 1 && first.is_some_and(|change| change.kind != ChangeKind::Deleted),
     }
 }
@@ -284,38 +315,97 @@ impl qobject::ChangeList {
             self.take(None);
             return;
         };
-        let (thread, filter) = (self.qt_thread(), self.filter.clone());
-        let question = async move { repo.filtered_changes(filter).await };
-        // It fails only if the app ends.
-        self.as_mut().rust_mut().asking.ask(thread, question, |object, changes| object.take(changes.ok().flatten()));
+        let (thread, filter, shown) = (self.qt_thread(), self.filter.clone(), Arc::clone(&self.listed));
+        let question = async move {
+            let changes = repo.filtered_changes(filter).await.ok().flatten()?;
+            // It fails only if the app ends.
+            tokio::task::spawn_blocking(move || answer(changes, &shown)).await.ok()
+        };
+        self.as_mut().rust_mut().asking.ask(thread, question, |object, answer| object.take(answer));
     }
 
-    fn take(mut self: Pin<&mut Self>, changes: Option<Changes>) {
-        self.as_mut().rust_mut().changes = changes;
+    fn take(mut self: Pin<&mut Self>, answer: Option<Answer>) {
+        let Some(Answer { changes, listed, shifts, of_all }) = answer else {
+            let shifts = if self.count > 0 { vec![Shift::Replace(0)] } else { Vec::new() };
+            {
+                let mut object = self.as_mut().rust_mut();
+                (object.changes, object.listed, object.of_all) = (None, Arc::default(), OfAll::default());
+            }
+            self.as_mut().shift(&shifts);
+            self.draw();
+            return;
+        };
+        {
+            let mut object = self.as_mut().rust_mut();
+            object.marked.keep(&listed);
+            (object.changes, object.listed, object.of_all) = (Some(changes), listed, of_all);
+        }
+        self.as_mut().shift(&shifts);
         self.draw();
+    }
+
+    /// Tells the view how the rows move. What is in them is that of the new list already; `draw` has all that are seen read again.
+    fn shift(mut self: Pin<&mut Self>, shifts: &[Shift]) {
+        let root = QModelIndex::default();
+        for shift in shifts {
+            let count = shift.count(self.count);
+            // SAFETY: each range is not empty and lies within the rows as they are then, and the count becomes what is announced before the end is
+            // told.
+            unsafe {
+                match *shift {
+                    Shift::Remove { first, last } => self.as_mut().begin_remove_rows(&root, number(first), number(last)),
+                    Shift::Insert { first, last } => self.as_mut().begin_insert_rows(&root, number(first), number(last)),
+                    Shift::Move { from, to } => {
+                        // Qt counts the place before which the row goes while it is still where it was.
+                        let before = if to > from { to + 1 } else { to };
+                        self.as_mut().begin_move_rows(&root, number(from), number(from), &root, number(before));
+                    }
+                    Shift::Replace(_) => self.as_mut().begin_reset_model(),
+                }
+            }
+            self.as_mut().rust_mut().count = count;
+            match shift {
+                Shift::Remove { .. } => self.as_mut().end_remove_rows(),
+                Shift::Insert { .. } => self.as_mut().end_insert_rows(),
+                Shift::Move { .. } => self.as_mut().end_move_rows(),
+                Shift::Replace(_) => self.as_mut().end_reset_model(),
+            }
+        }
     }
 
     /// Shows what is known, with the rows that are selected now.
     fn draw(mut self: Pin<&mut Self>) {
+        if self.count > 0 {
+            // A view reads only the rows that it has made.
+            let root = QModelIndex::default();
+            let (first, last) = (self.index(0, 0, &root), self.index(number(self.count - 1), 0, &root));
+            self.as_mut().data_changed(&first, &last, &QVector::default());
+        }
         let Some((repo, changes)) = open::repo().zip(self.changes.clone()) else {
-            self.as_mut().show_rows(&[]);
             diff::show(Spot::Changes, None);
             self.show_around(Around { current: -1, ..Around::default() });
             return;
         };
-        let all: Vec<RepoPath> = changes.paths(0..changes.count());
-        self.as_mut().rust_mut().marked.keep(&all);
-        let rows: Vec<_> = changes
-            .window(0, changes.count())
-            .into_iter()
-            .map(|change| Row { is_selected: self.marked.has(&change.path), change })
-            .collect();
-        self.as_mut().show_rows(&rows);
         let status = repo.status();
-        let wanted = self.marked.only(&all).and_then(|path| status.as_ref()?.changes.iter().find(|change| change.path == *path));
+        let wanted = self.marked.only().and_then(|path| status.as_ref()?.changes.iter().find(|change| change.path == *path));
         let target = wanted.map(|change| Target { repo, compared: Compared::WorkingTree, file: Wanted::from(change) });
         diff::show(Spot::Changes, target);
-        self.show_around(around(&rows, &changes));
+        let around = around(&changes, &self.of_all, &self.marked.places(&self.listed));
+        self.show_around(around);
+    }
+
+    fn data(&self, index: &QModelIndex, role: i32) -> QVariant {
+        let role = usize::try_from(role - FIRST_ROLE).ok().and_then(|role| ROLES.get(role));
+        let change = self.row(index.row());
+        role.zip(change).map(|(role, change)| cell(&change, self.marked.has(&change.path), role)).unwrap_or_default()
+    }
+
+    fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {
+        role_names(&ROLES)
+    }
+
+    fn row_count(&self, parent: &QModelIndex) -> i32 {
+        if parent.is_valid() { 0 } else { number(self.count) }
     }
 
     fn show_around(mut self: Pin<&mut Self>, next: Around) {
@@ -342,41 +432,37 @@ impl qobject::ChangeList {
         self.look_again();
     }
 
-    fn paths(&self) -> Vec<RepoPath> {
-        self.rows.iter().map(|row| row.change.path.clone()).collect()
-    }
-
     fn marked_paths(&self) -> Vec<RepoPath> {
-        self.rows.iter().filter(|row| row.is_selected).map(|row| row.change.path.clone()).collect()
+        self.marked.places(&self.listed).into_iter().map(|place| self.listed[place].clone()).collect()
     }
 
-    fn row(&self, row: i32) -> Option<&Row> {
-        self.rows.get(usize::try_from(row).ok()?)
+    fn row(&self, row: i32) -> Option<ChangeRow> {
+        self.changes.as_ref()?.window(usize::try_from(row).ok()?, 1).pop()
     }
 
     fn choose(mut self: Pin<&mut Self>, row: i32, choice: i32) {
         let Ok(row) = usize::try_from(row) else { return };
-        let all = self.paths();
+        let all = Arc::clone(&self.listed);
         self.as_mut().rust_mut().marked.choose(&all, row, Choice::numbered(choice));
         self.draw();
     }
 
     fn choose_all(mut self: Pin<&mut Self>) {
-        let all = self.paths();
+        let all = Arc::clone(&self.listed);
         self.as_mut().rust_mut().marked.choose_all(&all);
         self.draw();
     }
 
     fn include(&self, row: i32, is_included: bool) {
         if let (Some(repo), Some(row)) = (open::repo(), self.row(row)) {
-            repo.choose(&[row.change.path.clone()], is_included);
+            repo.choose(&[row.path], is_included);
         }
     }
 
     fn toggle(&self, row: i32) {
         let (Some(repo), Some(row)) = (open::repo(), self.row(row)) else { return };
-        let is_included = row.change.tick != Tick::All;
-        let paths = if row.is_selected { self.marked_paths() } else { vec![row.change.path.clone()] };
+        let is_included = row.tick != Tick::All;
+        let paths = if self.marked.has(&row.path) { self.marked_paths() } else { vec![row.path] };
         repo.choose(&paths, is_included);
     }
 
@@ -431,10 +517,9 @@ impl cxx_qt::Initialize for qobject::ChangeList {
                 {
                     let mut object = object.as_mut().rust_mut();
                     (object.marked, object.of) = (Selected::default(), of());
-                    // Those of the one before are not for this one.
-                    object.changes = None;
                 }
-                object.as_mut().draw();
+                // Those of the one before are not for this one.
+                object.as_mut().take(None);
                 object.look_again();
             }
         });

@@ -275,3 +275,20 @@ fn a_place_is_found_again_in_other_rows() {
     assert_eq!((sheet.anchor(0), sheet.anchor(4), sheet.anchor(7)), (Some((0, 0)), Some((1, 0)), None));
     assert_eq!(sheet.source().row_of(1, 0), Some(5));
 }
+
+#[test]
+fn what_is_discarded_is_the_line_or_the_hunk_of_the_row() {
+    let lines = |choice: Option<(Vec<(usize, Vec<usize>)>, bool)>| crate::changing::by_hunk(2, choice.unwrap().0);
+    let mut sheet = unified();
+    // Whether they are in the commit counts for nothing.
+    for chosen in [vec![vec![1, 2], vec![0]], vec![vec![], vec![]]] {
+        sheet.set_chosen(Some(chosen));
+        assert_eq!(lines(sheet.toggle_row(2)), [vec![1], vec![]]);
+        assert_eq!(lines(sheet.toggle_row(5)), [vec![], vec![0]]);
+        assert_eq!(lines(sheet.toggle_hunk(3)), [vec![1, 2], vec![]]);
+        assert!(sheet.toggle_row(1).is_none() && sheet.toggle_row(4).is_none());
+    }
+    let mut sheet = side_by_side();
+    sheet.set_chosen(Some(vec![vec![]]));
+    assert_eq!(lines(sheet.toggle_row(2)), [vec![1, 2], vec![]], "both sides of a row are its line");
+}

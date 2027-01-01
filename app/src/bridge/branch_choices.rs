@@ -3,6 +3,7 @@
 use core::pin::Pin;
 
 use asya_for_git_core::{Event, Part};
+use asya_for_git_model::ObjectId;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QVariant};
 
@@ -13,7 +14,7 @@ use super::{
 use crate::{
     asking::Asking,
     desk::{self, News},
-    history::{self, BranchChoice, Other, Told},
+    history::{self, BranchChoice, Other, Told, rewriting},
     open,
 };
 
@@ -46,6 +47,7 @@ pub mod qobject {
         #[qobject]
         #[base = QAbstractListModel]
         #[qml_element]
+        #[qproperty(bool, local_only)]
         type BranchChoices = super::BranchChoicesRust;
 
         /// Those with this text in their names.
@@ -55,6 +57,10 @@ pub mod qobject {
         /// Compares with the branch of a row.
         #[qinvokable]
         fn choose(self: &BranchChoices, row: i32);
+
+        /// Cherry-picks commits to the branch of a row: their ids, one a line, the oldest first.
+        #[qinvokable]
+        fn cherry_pick(self: &BranchChoices, row: i32, commits: &QString);
     }
 
     unsafe extern "RustQt" {
@@ -133,6 +139,8 @@ const ROLES: [&str; 3] = ["group", "name", "when"];
 pub struct BranchChoicesRust {
     rows: Vec<BranchChoice>,
     wanted: String,
+    /// Without those that are only at a remote.
+    local_only: bool,
     asking: Asking,
 }
 
@@ -148,6 +156,14 @@ fn cell(row: &BranchChoice, role: &str) -> QVariant {
 }
 
 impl qobject::BranchChoices {
+    fn cherry_pick(&self, row: i32, commits: &QString) {
+        let branch = usize::try_from(row).ok().and_then(|row| self.rows.get(row)).and_then(|row| row.branch.local.clone());
+        let commits: Option<Vec<_>> = commits.to_string().lines().map(|id| ObjectId::parse(id).ok()).collect();
+        if let (Some(branch), Some(commits), Some(repo)) = (branch, commits, open::repo()) {
+            rewriting::cherry_pick_to(repo, commits, branch);
+        }
+    }
+
     fn read(mut self: Pin<&mut Self>) {
         let Some(repo) = open::repo() else {
             self.as_mut().rust_mut().asking.forget();
@@ -156,7 +172,11 @@ impl qobject::BranchChoices {
         };
         let (thread, wanted) = (self.qt_thread(), self.wanted.clone());
         self.as_mut().rust_mut().asking.ask(thread, async move { repo.branches(&wanted).await }, |object, answer| match answer {
-            Ok(list) => object.show_rows(&history::choices(list)),
+            Ok(list) => {
+                let mut rows = history::choices(list);
+                rows.retain(|row| row.branch.local.is_some() || !object.local_only);
+                object.show_rows(&rows);
+            }
             Err(failure) => tracing::warn!(?failure.kind, "the branches could not be read"),
         });
     }

@@ -18,6 +18,8 @@ FocusScope {
     property bool readOnly: false
     // How many lines it is high. It fills a height that is set.
     property int lines: Theme.fieldLines
+    // Who gets the keys before the field does, such as a list of suggestions.
+    property list<Item> keysFirst
 
     property alias text: area.text
     property alias input: area
@@ -82,6 +84,7 @@ FocusScope {
             selectByKeyboard: true
             persistentSelection: edit.open
             // These keys take words away here. Elsewhere they remove the repository from the list, or discard all changes.
+            Keys.forwardTo: field.keysFirst
             Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Backspace && (event.modifiers & Qt.ControlModifier) !== 0
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap

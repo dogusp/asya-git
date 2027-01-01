@@ -23,6 +23,8 @@ FocusScope {
     property bool searches: false
     // Room at the end for a button of whoever builds on this.
     property real endSpace: 0
+    // Who gets the keys before the field does, such as a list of suggestions.
+    property list<Item> keysFirst
 
     property alias text: line.text
     property alias input: line
@@ -73,6 +75,7 @@ FocusScope {
         // The words stay marked while the menu about them is open.
         persistentSelection: edit.open
         // These keys take words away here. Elsewhere they remove the repository from the list, or discard all changes.
+        Keys.forwardTo: field.keysFirst
         Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Backspace && (event.modifiers & Qt.ControlModifier) !== 0
         font.family: field.mono || field.secret ? Theme.monoFontFamily : Theme.fontFamily
         font.pixelSize: field.mono ? Theme.mono : Theme.textBase

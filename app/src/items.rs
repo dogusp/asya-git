@@ -1,0 +1,643 @@
+//! The short lists of the open repository: branches, pull requests and worktrees in the foldouts, and the files that have a conflict. Each row
+//! carries what it stands for, and [`act`] does what its menu or a click says.
+
+use std::path::{Path, PathBuf};
+
+use asya_for_git_core::{BranchList, BranchRow, Carry, Command, Delete, HistoryOf, Leaving, Repo, Side, Switch};
+use asya_for_git_model::{
+    BranchName, Change, CheckState, ConflictSide, Failure, FailureKind, ObjectId, PullRequest, PullRequestState, RemoteName, Revision,
+    Worktree, WorktreeState,
+};
+
+use crate::{
+    desk, doing, notices, open,
+    questions::{self, Question},
+    rows, signing,
+};
+
+/// So many pages of pull requests are asked for. More nobody looks through here.
+const PAGES: usize = 10;
+
+/// The group of the branch everything goes into. That one is not deleted.
+const DEFAULT: &str = "Default branch";
+
+/// Which list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Of {
+    #[default]
+    Branches,
+    Pulls,
+    Worktrees,
+    Conflicts,
+}
+
+impl Of {
+    /// As QML names it.
+    pub(crate) fn named(name: &str) -> Self {
+        match name {
+            "pulls" => Self::Pulls,
+            "worktrees" => Self::Worktrees,
+            "conflicts" => Self::Conflicts,
+            _ => Self::Branches,
+        }
+    }
+
+    /// What one and several are called.
+    const fn words(self) -> [&'static str; 2] {
+        match self {
+            Self::Branches => ["branch", "branches"],
+            Self::Pulls => ["pull request", "pull requests"],
+            Self::Worktrees => ["worktree", "worktrees"],
+            Self::Conflicts => ["file", "files"],
+        }
+    }
+
+    /// How many there are, for a screen reader.
+    pub(crate) fn count(self, number: usize) -> String {
+        let [one, several] = self.words();
+        match number {
+            0 => format!("No {several}"),
+            1 => format!("1 {one}"),
+            _ => format!("{number} {several}"),
+        }
+    }
+}
+
+/// What a row stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Thing {
+    Branch(BranchRow),
+    Pull(Box<PullRequest>),
+    Worktree(Worktree),
+    Conflict(Box<Change>),
+}
+
+/// What no two rows have in common.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Key {
+    Bytes(Vec<u8>),
+    Number(u64),
+    Folder(PathBuf),
+}
+
+/// A row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Item {
+    pub(crate) group: &'static str,
+    pub(crate) name: String,
+    /// The second line.
+    pub(crate) note: String,
+    pub(crate) glyph: &'static str,
+    /// It is where the user is.
+    pub(crate) is_current: bool,
+    pub(crate) ahead: u32,
+    pub(crate) behind: u32,
+    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "missing", "locked", "main", "here", "lines".
+    pub(crate) traits: Vec<&'static str>,
+    pub(crate) thing: Thing,
+}
+
+impl rows::Row for Item {
+    type Key = Key;
+
+    fn key(&self) -> Key {
+        match &self.thing {
+            Thing::Branch(row) => Key::Bytes(row.reference.as_bytes().to_vec()),
+            Thing::Pull(request) => Key::Number(request.number),
+            Thing::Worktree(worktree) => Key::Folder(worktree.folder.clone()),
+            Thing::Conflict(change) => Key::Bytes(change.path.as_bytes().to_vec()),
+        }
+    }
+}
+
+impl Item {
+    /// By what QML names it. Names that are no Unicode can look alike there; [`find`] takes none of them then.
+    pub(crate) fn id(&self) -> String {
+        match &self.thing {
+            Thing::Branch(row) => row.reference.to_string(),
+            Thing::Pull(request) => request.number.to_string(),
+            Thing::Worktree(worktree) => worktree.folder.display().to_string(),
+            Thing::Conflict(change) => change.path.to_string(),
+        }
+    }
+
+    /// What a screen reader says of it.
+    pub(crate) fn spoken(&self) -> String {
+        let commits = |number: u32, words: &str| (number > 0).then(|| format!("{} {words}", doing::commits(number as usize)));
+        let parts = [
+            Some(self.name.clone()),
+            self.is_current.then(|| "checked out now".to_owned()),
+            commits(self.ahead, "to push"),
+            commits(self.behind, "to pull"),
+            Some(self.note.clone()).filter(|note| !note.is_empty()),
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// The one row that QML names.
+pub(crate) fn find<'a>(rows: &'a [Item], id: &str) -> Option<&'a Item> {
+    let mut found = rows.iter().filter(|row| row.id() == id);
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// Those with `text` in the name, and pull requests also by number and author.
+pub(crate) fn filtered(all: &[Item], text: &str) -> Vec<Item> {
+    let text = text.trim().to_lowercase();
+    let is_wanted = |item: &&Item| {
+        text.is_empty()
+            || item.name.to_lowercase().contains(&text)
+            || matches!(item.thing, Thing::Pull(_)) && item.note.to_lowercase().contains(&text)
+    };
+    all.iter().filter(is_wanted).cloned().collect()
+}
+
+fn folder_name(folder: &Path) -> String {
+    folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned()
+}
+
+fn of_branches(BranchList { default, recent, other }: BranchList) -> Vec<Item> {
+    let rows = |group: &'static str, rows: Vec<BranchRow>| rows.into_iter().map(move |row| of_branch(group, row));
+    let default = rows(DEFAULT, default.into_iter().collect());
+    default.chain(rows("Recent branches", recent)).chain(rows("Other branches", other)).collect()
+}
+
+fn of_branch(group: &'static str, row: BranchRow) -> Item {
+    let age = std::time::SystemTime::now().duration_since(row.committed).unwrap_or_default();
+    let mut notes = vec![doing::ago(age)];
+    notes.extend(row.elsewhere.as_deref().map(|folder| format!("in the worktree {}", folder_name(folder))));
+    notes.extend(row.has_stash.then(|| "changes put aside".to_owned()));
+    let gone = row.upstream.as_ref().is_some_and(|upstream| !upstream.exists);
+    notes.extend(gone.then(|| "deleted at the remote".to_owned()));
+    let (ahead, behind) = row.upstream.as_ref().filter(|upstream| upstream.exists).map_or((0, 0), |up| (up.ahead, up.behind));
+    let mut traits = vec![if row.local.is_some() { "local" } else { "remote" }];
+    traits.extend(row.elsewhere.is_some().then_some("elsewhere"));
+    traits.extend((group == DEFAULT).then_some("default"));
+    let glyph = match (row.is_current, &row.local) {
+        (true, _) => "check",
+        (false, Some(_)) => "branch",
+        (false, None) => "web",
+    };
+    Item {
+        group,
+        name: row.name.clone(),
+        note: notes.join(" · "),
+        glyph,
+        is_current: row.is_current,
+        ahead,
+        behind,
+        traits,
+        thing: Thing::Branch(row),
+    }
+}
+
+const fn checks(state: CheckState) -> &'static str {
+    match state {
+        CheckState::Passed => "checks passed",
+        CheckState::Skipped => "checks left out",
+        CheckState::Running => "checks are running",
+        CheckState::ActionNeeded => "a check waits for somebody",
+        CheckState::Cancelled => "checks were stopped",
+        CheckState::Failed => "checks failed",
+    }
+}
+
+fn of_pull(request: PullRequest, mark: char, here: Option<&BranchName>) -> Item {
+    let parts = [
+        Some(format!("{mark}{} by {}", request.number, request.author)),
+        (request.state == PullRequestState::Draft).then(|| "draft".to_owned()),
+        request.checks.map(|state| checks(state).to_owned()),
+        Some(format!("into {}", request.into)),
+    ];
+    let glyph = match request.checks {
+        Some(CheckState::Passed) => "check",
+        Some(CheckState::Failed | CheckState::ActionNeeded) => "warning",
+        Some(CheckState::Running) => "sync",
+        _ => "pull-request",
+    };
+    Item {
+        group: "",
+        name: request.title.clone(),
+        note: parts.into_iter().flatten().collect::<Vec<_>>().join(" · "),
+        glyph,
+        is_current: !request.from_fork && here == Some(&request.from),
+        ahead: 0,
+        behind: 0,
+        traits: Vec::new(),
+        thing: Thing::Pull(Box::new(request)),
+    }
+}
+
+fn of_worktree(worktree: Worktree, open: &Path) -> Item {
+    let head = worktree.head.as_ref().map(|head| match (head.branch(), head.commit()) {
+        (Some(branch), _) => branch.to_string(),
+        (None, Some(commit)) => format!("commit {}", commit.short()),
+        (None, None) => "nothing".to_owned(),
+    });
+    let (glyph, state, kind) = match &worktree.state {
+        WorktreeState::Ready => ("folder", None, None),
+        WorktreeState::Missing => ("warning", Some("its folder is missing".to_owned()), Some("missing")),
+        WorktreeState::Locked(why) => {
+            let why = why.as_deref().map(str::trim).filter(|why| !why.is_empty());
+            ("lock", Some(why.map_or_else(|| "locked".to_owned(), |why| format!("locked: {why}"))), Some("locked"))
+        }
+    };
+    let is_current = worktree.folder == open;
+    Item {
+        group: if worktree.main { "Main worktree" } else { "Linked worktrees" },
+        name: folder_name(&worktree.folder),
+        note: head.into_iter().chain(state).chain([worktree.folder.display().to_string()]).collect::<Vec<_>>().join(" · "),
+        glyph: if is_current { "check" } else { glyph },
+        is_current,
+        ahead: 0,
+        behind: 0,
+        traits: kind.into_iter().chain(worktree.main.then_some("main")).chain(is_current.then_some("here")).collect(),
+        thing: Thing::Worktree(worktree),
+    }
+}
+
+fn of_conflict(change: &Change) -> Option<Item> {
+    let conflict = change.conflict.as_ref()?;
+    let did = |side: &ConflictSide| match side {
+        ConflictSide::Modified => "changed",
+        ConflictSide::Added => "added",
+        ConflictSide::Deleted => "deleted",
+    };
+    let note = match conflict.marks {
+        Some(0) => "No marks are left".to_owned(),
+        Some(1) => "1 place to solve".to_owned(),
+        Some(number) => format!("{number} places to solve"),
+        None => format!("Here {}, there {}: choose one", did(&conflict.ours), did(&conflict.theirs)),
+    };
+    Some(Item {
+        group: "",
+        name: change.path.to_string(),
+        note,
+        glyph: if conflict.marks == Some(0) { "check" } else { "state-conflicted" },
+        is_current: false,
+        ahead: 0,
+        behind: 0,
+        traits: conflict.marks.map(|_| "lines").into_iter().collect(),
+        thing: Thing::Conflict(Box::new(change.clone())),
+    })
+}
+
+fn conflicts(repo: &Repo) -> Vec<Item> {
+    repo.status().map(|status| status.changes.iter().filter_map(of_conflict).collect()).unwrap_or_default()
+}
+
+/// What is known without asking anybody, so that a foldout is not empty for a moment.
+pub(crate) fn known(of: Of, repo: &Repo) -> Option<Vec<Item>> {
+    match of {
+        Of::Branches => repo.known_branches().map(|branches| of_branches(branches.matching(""))),
+        Of::Conflicts => Some(conflicts(repo)),
+        Of::Pulls | Of::Worktrees => None,
+    }
+}
+
+/// Reads a list, and whether there are more rows than those.
+pub(crate) async fn read(of: Of, repo: Repo) -> Result<(Vec<Item>, bool), Failure> {
+    match of {
+        Of::Branches => Ok((of_branches(repo.all_branches().await?.matching("")), false)),
+        Of::Conflicts => Ok((conflicts(&repo), false)),
+        Of::Worktrees => {
+            let open = repo.folder();
+            Ok((repo.worktrees().await?.into_iter().map(|worktree| of_worktree(worktree, &open)).collect(), false))
+        }
+        Of::Pulls => {
+            let here = repo.branch();
+            let (mut rows, mut mark, mut is_partial) = (Vec::new(), None, false);
+            for _ in 0..PAGES {
+                let page = repo.pull_requests(mark.as_ref()).await?;
+                let words = repo.account().and_then(|account| open::core()?.abilities(&account).ok());
+                let sign = words.map_or('#', |(_, words)| words.number);
+                rows.extend(page.items.into_iter().map(|request| of_pull(request, sign, here.as_ref())));
+                is_partial |= page.left_out > 0;
+                mark = page.next;
+                if mark.is_none() {
+                    break;
+                }
+            }
+            // One that moved between two pages came twice.
+            let mut seen = std::collections::HashSet::new();
+            rows.retain(|row| seen.insert(rows::Row::key(row)));
+            Ok((rows, is_partial || mark.is_some()))
+        }
+    }
+}
+
+/// Does with a row what its menu says: "open" is also what Enter and a click do.
+pub(crate) fn act(item: &Item, verb: &str) {
+    let Some(repo) = open::repo() else { return };
+    match &item.thing {
+        Thing::Branch(row) => act_on_branch(repo, row, verb),
+        Thing::Pull(request) => act_on_pull(repo, (**request).clone(), verb),
+        Thing::Worktree(worktree) => act_on_worktree(repo, worktree, verb),
+        Thing::Conflict(change) => act_on_conflict(repo, change, verb),
+    }
+}
+
+/// The remote and the name there of a branch that is only at a remote.
+fn there(repo: &Repo, row: &BranchRow) -> Option<(RemoteName, BranchName)> {
+    repo.remotes().into_iter().find_map(|remote| row.reference.branch_at(&remote.name).map(|branch| (remote.name, branch)))
+}
+
+fn act_on_branch(repo: Repo, row: &BranchRow, verb: &str) {
+    match verb {
+        "open" if row.is_current => {}
+        "open" => match (&row.elsewhere, &row.local) {
+            (Some(folder), _) => open::open_worktree(repo.id(), folder.clone()),
+            (None, Some(name)) => doing::run_in(repo, Command::Switch { to: Switch::Branch(name.clone()), carry: None }),
+            (None, None) => {
+                let Some((_, name)) = there(&repo, row) else { return };
+                let from = Some(Revision::Ref(row.reference.clone()));
+                let create = Command::CreateBranch { name: name.clone(), from, follow: true, switch: None };
+                doing::run_all(repo, vec![create, Command::Switch { to: Switch::Branch(name), carry: None }], |_| {});
+            }
+        },
+        "delete" => delete(repo, row.clone()),
+        _ => {}
+    }
+}
+
+/// Asks, and deletes a branch. The one that is checked out is left for the default one first.
+pub(crate) fn delete(repo: Repo, row: BranchRow) {
+    notices::action_begins();
+    let Some(name) = row.local.clone() else {
+        let Some((remote, name)) = there(&repo, &row) else { return };
+        let text = format!("It is deleted at {remote}, for everybody. Right afterwards that can be taken back.");
+        let (id, command) = (repo.id(), Command::DeleteRemoteBranch(remote, name, row.tip));
+        let question = Question::new(format!("Delete {}?", row.name), text);
+        questions::ask(question.deleting("Delete", move || doing::run_in(repo.clone(), command.clone())).of(id));
+        return;
+    };
+    let default = repo.known_branches().and_then(|branches| branches.matching("").default).and_then(|row| row.local);
+    let leave = match (row.is_current, default.filter(|default| *default != name)) {
+        (false, _) => None,
+        (true, Some(default)) => Some(default),
+        (true, None) => {
+            let why = "It is checked out, and there is no default branch to go to. Switch to another one first.";
+            notices::trouble("The branch can't be deleted.", why);
+            return;
+        }
+    };
+    desk::spawn(async move {
+        let at_remote = match row.upstream.filter(|upstream| upstream.exists) {
+            Some(upstream) => {
+                let of = HistoryOf::Of(Revision::Ref(upstream.branch.to_ref_at(&upstream.remote)));
+                let tip = repo.history(&of).await.ok().and_then(|history| history.id(0).cloned());
+                tip.map(|tip| (upstream.remote, upstream.branch, tip))
+            }
+            None => None,
+        };
+        questions::ask(delete_question(&repo, &name, leave.as_ref(), at_remote));
+    });
+}
+
+fn delete_question(
+    repo: &Repo,
+    name: &BranchName,
+    leave: Option<&BranchName>,
+    at_remote: Option<(RemoteName, BranchName, ObjectId)>,
+) -> Question {
+    let back = "Right afterwards that can be taken back.";
+    let text = leave.map_or_else(|| back.to_owned(), |default| format!("You go to {default} first, and open changes come along. {back}"));
+    let runs = |at_remote| {
+        let delete = Command::DeleteBranch(Delete { name: name.clone(), not_merged: false, at_remote });
+        let leave = leave.map(|default| Command::Switch { to: Switch::Branch(default.clone()), carry: Some(Carry::Bring) });
+        let commands: Vec<_> = leave.into_iter().chain([delete]).collect();
+        let repo = repo.clone();
+        move || doing::run_all(repo.clone(), commands.clone(), |_| {})
+    };
+    let question = Question::new(format!("Delete {name}?"), text).deleting("Delete", runs(None));
+    let question = match at_remote {
+        Some(there) => question.deleting(format!("Delete at {} too", there.0), runs(Some(there))),
+        None => question,
+    };
+    question.of(repo.id())
+}
+
+fn act_on_pull(repo: Repo, request: PullRequest, verb: &str) {
+    match verb {
+        "browser" => {
+            let Some(core) = open::core() else { return };
+            desk::spawn(async move {
+                if let Err(failure) = core.open_page(&request.page, None).await {
+                    notices::failed("The page could not be opened.", &failure, &[]);
+                }
+            });
+        }
+        "open" => {
+            notices::action_begins();
+            desk::spawn(check_out(repo, request));
+        }
+        _ => {}
+    }
+}
+
+async fn check_out(repo: Repo, request: PullRequest) {
+    let branch = match repo.branch_of(&request).await {
+        Ok(branch) => branch,
+        Err(failure) => return notices::failed("The branch of the pull request can't be reached.", &failure, &[]),
+    };
+    let way = |carry: Carry| {
+        let (repo, branch) = (repo.clone(), branch.clone());
+        move || doing::run_in(repo.clone(), Command::CheckOutPullRequest(branch.clone(), carry))
+    };
+    if repo.status().is_some_and(|status| status.is_clean()) {
+        way(Carry::Bring)();
+        return;
+    }
+    let text = "You have changes that are not committed. They can come along, or be put aside on this branch until you are back.";
+    let question = Question::new("Take your changes with you?", text)
+        .way("Put them aside", way(Carry::Stash { replace: false }))
+        .way("Bring them along", way(Carry::Bring));
+    questions::ask(question.of(repo.id()));
+}
+
+fn act_on_worktree(repo: Repo, worktree: &Worktree, verb: &str) {
+    let folder = worktree.folder.clone();
+    let is_here = folder == repo.folder();
+    let is_missing = worktree.state == WorktreeState::Missing;
+    match verb {
+        "open" if !is_here && !is_missing => open::open_worktree(repo.id(), folder),
+        "lock" => doing::run_in(repo, Command::LockWorktree(folder, Some(String::new()))),
+        "unlock" => doing::run_in(repo, Command::LockWorktree(folder, None)),
+        "delete" if !worktree.main && !is_here => remove(repo, folder, is_missing),
+        "terminal" | "files" | "editor" => {
+            let Some(core) = open::core() else { return };
+            let verb = verb.to_owned();
+            desk::spawn(async move {
+                let answer = match verb.as_str() {
+                    "terminal" => core.open_in_terminal(&folder).await,
+                    "editor" => core.open_in_editor(&folder, None).await,
+                    _ => core.show_in_folder(&folder, None).await,
+                };
+                if let Err(failure) = answer {
+                    notices::failed("The folder could not be opened.", &failure, &[]);
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+/// What goes with a worktree, in sentences.
+fn lost(told: Leaving, is_missing: bool) -> String {
+    let mut text = if is_missing {
+        "Its folder is gone already; only its entry is taken away. Its branch and commits stay.".to_owned()
+    } else {
+        "Its folder goes to the trash. Its branch and commits stay.".to_owned()
+    };
+    if told.uncommitted > 0 {
+        let are = if told.uncommitted == 1 { "is" } else { "are" };
+        text.push_str(&format!(" {} in it {are} not committed.", doing::files(told.uncommitted)));
+    }
+    if told.ignored > 0 {
+        let go = if told.ignored == 1 { "goes" } else { "go" };
+        text.push_str(&format!(" {} that Git ignores {go} with it.", doing::files(told.ignored)));
+    }
+    if told.submodules {
+        text.push_str(" It has submodules: commits in them that were never pushed are nowhere else.");
+    }
+    text
+}
+
+fn remove(repo: Repo, folder: PathBuf, is_missing: bool) {
+    notices::action_begins();
+    desk::spawn(async move {
+        let told = match repo.leaving(&folder).await {
+            Ok(told) => told,
+            Err(failure) => return notices::failed("The worktree was not deleted.", &failure, &[]),
+        };
+        let question = Question::new(format!("Delete the worktree {}?", folder_name(&folder)), lost(told, is_missing));
+        let (id, command) = (repo.id(), Command::RemoveWorktree { folder, told, for_good: false });
+        questions::ask(question.deleting("Delete", move || doing::run_in(repo.clone(), command.clone())).of(id));
+    });
+}
+
+fn act_on_conflict(repo: Repo, change: &Change, verb: &str) {
+    let path = change.path.clone();
+    match verb {
+        "ours" => doing::run_in(repo, Command::SolveWith(path, Side::Ours)),
+        "theirs" => doing::run_in(repo, Command::SolveWith(path, Side::Theirs)),
+        "solved" => doing::run_in(repo, Command::MarkSolved { files: vec![path], anyway: false }),
+        "open" => {
+            let (Some(core), Some(file)) = (open::core(), repo.path_of(&path)) else { return };
+            desk::spawn(async move {
+                if let Err(failure) = core.open_in_editor(&file, None).await {
+                    notices::failed("The editor could not be opened.", &failure, &[]);
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Whether this failure is mended by signing in.
+pub(crate) const fn needs_sign_in(failure: &Failure) -> bool {
+    matches!(failure.kind, FailureKind::SignIn(_))
+}
+
+/// Opens the sign-in for the server of this repository.
+pub(crate) fn sign_in() {
+    match open::repo().and_then(|repo| repo.account()) {
+        Some(account) => open::want("sign-in-again", signing::account_key(&account)),
+        None => open::want("sign-in", ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asya_for_git_model::{ChangeKind, Conflict, Head, RefName, RepoPath, Tracking, Upstream};
+
+    use super::*;
+
+    fn branch(reference: &str) -> BranchRow {
+        let name = reference.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/").to_owned();
+        let reference = RefName::new(reference).unwrap();
+        BranchRow {
+            name,
+            local: reference.branch(),
+            tip: ObjectId::parse(&"a".repeat(40)).unwrap(),
+            committed: std::time::SystemTime::now(),
+            upstream: None,
+            is_current: false,
+            elsewhere: None,
+            has_stash: false,
+            reference,
+        }
+    }
+
+    #[test]
+    fn a_branch_says_all_that_its_marks_show() {
+        let bow = BranchName::new("bow").unwrap();
+        let upstream = Upstream { remote: RemoteName::origin(), branch: bow, exists: true, ahead: 2, behind: 1 };
+        let row = BranchRow { is_current: true, has_stash: true, upstream: Some(upstream.clone()), ..branch("refs/heads/bow") };
+        let item = of_branch("Recent branches", row);
+        assert_eq!(item.spoken(), "bow, checked out now, 2 commits to push, 1 commit to pull, just now · changes put aside");
+        let gone = of_branch("", BranchRow { upstream: Some(Upstream { exists: false, ..upstream }), ..branch("refs/heads/bow") });
+        assert_eq!((gone.ahead, gone.note.as_str()), (0, "just now · deleted at the remote"));
+    }
+
+    #[test]
+    fn the_groups_come_in_their_order_and_the_filter_holds_for_all() {
+        let list = BranchList {
+            default: Some(branch("refs/heads/main")),
+            recent: vec![branch("refs/heads/bow")],
+            other: vec![branch("refs/heads/mast"), branch("refs/remotes/origin/sail")],
+        };
+        let all = of_branches(list);
+        let groups: Vec<_> = all.iter().map(|item| item.group).collect();
+        assert_eq!(groups, ["Default branch", "Recent branches", "Other branches", "Other branches"]);
+        assert_eq!(all[3].traits, ["remote"]);
+        let found = filtered(&all, " MA ");
+        assert_eq!(found.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["main", "mast"]);
+        assert_eq!(find(&all, "refs/heads/bow").map(|item| item.name.as_str()), Some("bow"));
+        let twice = [all[1].clone(), all[1].clone()];
+        assert_eq!(find(&twice, "refs/heads/bow"), None, "nobody knows which one is meant");
+    }
+
+    #[test]
+    fn a_worktree_says_where_it_is_and_what_is_wrong() {
+        let commit = ObjectId::parse(&"b".repeat(40)).unwrap();
+        let worktree = |state, main| Worktree { folder: "/boats/lamp".into(), head: Some(Head::Detached(commit.clone())), main, state };
+        let item = of_worktree(worktree(WorktreeState::Missing, false), Path::new("/boats"));
+        assert_eq!((item.note.as_str(), item.traits), ("commit bbbbbbb · its folder is missing · /boats/lamp", vec!["missing"]));
+        let item = of_worktree(worktree(WorktreeState::Locked(Some(" ".into())), true), Path::new("/boats/lamp"));
+        assert!(item.is_current && item.note.contains(" · locked · ") && item.traits == ["locked", "main", "here"]);
+    }
+
+    #[test]
+    fn what_goes_with_a_worktree_is_said() {
+        assert!(!lost(Leaving::default(), false).contains("not committed"));
+        let text = lost(Leaving { uncommitted: 1, ignored: 3, submodules: true }, false);
+        assert!(text.contains("1 file in it is not committed.") && text.contains("3 files that Git ignores go with it."), "{text}");
+        assert!(text.contains("never pushed"));
+        assert!(lost(Leaving::default(), true).contains("gone already"));
+    }
+
+    #[test]
+    fn a_conflict_without_lines_has_to_be_chosen() {
+        let change = |marks| Change {
+            path: RepoPath::new("hull.txt").unwrap(),
+            from: None,
+            kind: ChangeKind::Conflicted,
+            tracking: Tracking::Tracked,
+            conflict: Some(Conflict { ours: ConflictSide::Modified, theirs: ConflictSide::Deleted, marks }),
+            submodule: None,
+            staged: false,
+        };
+        let item = of_conflict(&change(None)).unwrap();
+        assert_eq!((item.note.as_str(), item.traits.len()), ("Here changed, there deleted: choose one", 0));
+        assert_eq!(of_conflict(&change(Some(1))).unwrap().note, "1 place to solve");
+        assert_eq!(of_conflict(&Change { conflict: None, ..change(None) }), None);
+    }
+
+    #[test]
+    fn each_list_counts_in_its_own_words() {
+        let words = [Of::Branches.count(0), Of::named("pulls").count(1), Of::Worktrees.count(3)];
+        assert_eq!(words, ["No branches", "1 pull request", "3 worktrees"]);
+    }
+}

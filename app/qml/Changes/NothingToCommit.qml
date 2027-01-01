@@ -85,9 +85,20 @@ FocusScope {
                 onChosen: Stashed.show(true)
             }
             Step {
+                id: pull
+
+                objectName: "stepPull"
+                command: "pull-request"
+                visible: entry.usable
+                wanted: !page.remoteWaits && !Stashed.there
+                title: AtService.pull.length > 0 ? "See how your " + AtService.pullWord + " stands" : "Begin a " + AtService.pullWord
+                text: AtService.pull.length > 0 ? AtService.pull : "Others can look at your commits before they go into " + (AtService.into.length > 0 ? AtService.into : "the default branch") + "."
+                action: AtService.pull.length > 0 ? "Open it" : "Begin it"
+            }
+            Step {
                 objectName: "stepEditor"
                 command: "open-editor"
-                wanted: !page.remoteWaits && !Stashed.there
+                wanted: !page.remoteWaits && !Stashed.there && !pull.visible
                 title: "Work on the files"
                 text: "What you change shows up here by itself."
                 action: "Open the editor"
@@ -98,6 +109,14 @@ FocusScope {
                 title: "Look at the files"
                 text: Repository.folder
                 action: "Show the folder"
+            }
+            Step {
+                objectName: "stepService"
+                command: "view-at-service"
+                visible: entry.usable
+                title: "See it at " + AtService.name
+                text: "The page of this repository opens in your browser."
+                action: "Open the page"
             }
         }
     }
