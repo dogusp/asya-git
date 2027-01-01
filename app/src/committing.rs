@@ -1,12 +1,18 @@
 //! The box for the next commit (docs/DESIGN.md §3): what its button says and whether it can be pressed, what it warns of, and the questions before a
 //! commit is made, changed or undone.
 
-use asya_for_git_core::{ChangeFilter, ChangeRow, Command, CommitOptions, Repo, Tick};
-use asya_for_git_model::{Account, ChangeKind, Commit, CommitText, OperationKind, Person, RepoPath, Rules, ServiceKind, Status, is_hidden};
+use std::sync::Arc;
+
+use asya_for_git_core::{ChangeFilter, ChangeRow, Changes, Command, CommitOptions, Repo, Tick};
+use asya_for_git_model::{
+    Account, ChangeKind, Commit, CommitText, ObjectId, OperationKind, Person, RepoPath, Rules, ServiceKind, is_hidden,
+};
+use asya_for_git_store::Draft;
 
 use crate::{
     doing::{self, files},
-    notices, open,
+    notices::{self, Act, Banner, Kind},
+    open::{self, Spot},
     questions::{self, Question},
     shown,
 };
@@ -25,10 +31,104 @@ pub(crate) struct Typed {
     /// `Name <address>`.
     pub(crate) co_authors: Vec<String>,
     /// The commit that is changed instead of making a new one.
-    pub(crate) amends: Option<asya_for_git_model::ObjectId>,
+    pub(crate) amends: Option<ObjectId>,
     pub(crate) without_hooks: bool,
     pub(crate) sign_off: bool,
     pub(crate) empty: bool,
+}
+
+/// `Name <address>`, as the box shows and keeps them.
+fn written(person: &Person) -> String {
+    format!("{} <{}>", person.name, person.email)
+}
+
+impl Typed {
+    /// The message, to be kept.
+    pub(crate) fn draft(&self) -> Draft {
+        Draft::new(self.summary.clone(), self.description.clone(), self.co_authors.clone())
+    }
+
+    /// Takes the kept message, and says whether it is another than what stood here. While a commit is changed its own stays.
+    pub(crate) fn take(&mut self, kept: Option<Draft>) -> bool {
+        if self.amends.is_some() {
+            return false;
+        }
+        let kept = kept.map(|draft| (draft.summary, draft.description, draft.co_authors)).unwrap_or_default();
+        if (&self.summary, &self.description, &self.co_authors) == (&kept.0, &kept.1, &kept.2) {
+            return false;
+        }
+        (self.summary, self.description, self.co_authors) = kept;
+        true
+    }
+
+    /// From now on this commit is changed, and its message stands here. The one before is the kept draft already.
+    pub(crate) fn amend(&mut self, commit: &Commit) {
+        self.summary.clone_from(&commit.summary);
+        self.description.clone_from(&commit.body);
+        self.co_authors = commit.co_authors.iter().map(written).collect();
+        self.amends = Some(commit.id.clone());
+    }
+
+    /// The commit was changed, or is not to be changed any more: the kept draft stands here again, whatever came meanwhile. What was typed for the commit
+    /// and is nowhere else is given back, so that it is not lost. `known`: what needs no keeping, because it was filled in or sent. `last`: the newest
+    /// commit, which may have been made with these words in another way.
+    pub(crate) fn end_amending(&mut self, known: &Self, kept: Option<Draft>, last: Option<&Commit>) -> Option<Draft> {
+        self.amends.take()?;
+        let now = self.draft();
+        let is_known = now == known.draft() || now.is_empty() || last.is_some_and(|last| self.is_in(last));
+        self.take(kept);
+        (!is_known).then_some(now)
+    }
+
+    /// Whether a commit says all of this. It can say more: who signs it off.
+    fn is_in(&self, commit: &Commit) -> bool {
+        let people: Vec<_> = commit.co_authors.iter().map(written).collect();
+        commit.summary.trim() == self.summary.trim()
+            && commit.body.trim().starts_with(self.description.trim())
+            && self.co_authors.iter().all(|person| people.contains(person))
+    }
+}
+
+/// Two messages as one, of which nothing is lost: the second stands below the first.
+fn joined(first: Option<Draft>, second: Draft) -> Draft {
+    let Some(mut all) = first.filter(|draft| !draft.is_empty()) else { return second };
+    let mut below = vec![second.description];
+    if all.summary.trim().is_empty() {
+        all.summary = second.summary;
+    } else {
+        below.insert(0, second.summary);
+    }
+    for text in below.into_iter().filter(|text| !text.trim().is_empty()) {
+        if !all.description.trim().is_empty() {
+            all.description.push_str("\n\n");
+        }
+        all.description.push_str(&text);
+    }
+    for person in second.co_authors {
+        if !all.co_authors.contains(&person) {
+            all.co_authors.push(person);
+        }
+    }
+    all
+}
+
+/// Offers what was typed to change a commit, now that it is not changed with it. The banner stays until the user decides. `then`: the draft is another one.
+pub(crate) fn offer(repo: Repo, of: Spot, left: Draft, then: Act) {
+    offer_with("What you typed to change the last commit was not used.".to_owned(), repo, of, left, then);
+}
+
+fn offer_with(text: String, repo: Repo, of: Spot, left: Draft, then: Act) {
+    let keep = move || {
+        // Another worktree of it has a draft of its own.
+        if Spot::of(&repo) == of {
+            repo.keep_draft(joined(repo.draft(), left.clone()));
+            then();
+        } else {
+            let text = format!("What you typed to change the last commit belongs to {}. Open that first.", of.folder.display());
+            offer_with(text, repo.clone(), of.clone(), left.clone(), Arc::clone(&then));
+        }
+    };
+    notices::show(Banner::new(Kind::Info, text).with_action("Keep it for the next commit", Arc::new(keep)));
 }
 
 /// Whether what hooks say is about the commit of this box: a push and others have hooks as well.
@@ -79,9 +179,40 @@ pub(crate) struct Known {
     /// What waits in the middle, and how many conflicts are left.
     pub(crate) waits: Option<(OperationKind, usize)>,
     pub(crate) branch: Option<String>,
-    pub(crate) has_commits: bool,
+    pub(crate) head: Option<ObjectId>,
+    /// The files themselves.
+    pub(crate) changes: Option<Arc<Changes>>,
     /// Something writes.
     pub(crate) runs: bool,
+}
+
+/// What a commit would be made of. If it is another by the time it is made, it is not the one the user wanted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen {
+    branch: Option<String>,
+    head: Option<ObjectId>,
+    waits: Option<OperationKind>,
+    /// Those that are chosen.
+    files: Vec<(RepoPath, Tick)>,
+}
+
+impl Known {
+    /// There can be very many files: not on Qt's thread.
+    pub(crate) fn seen(&self) -> Seen {
+        let files = self.changes.iter().flat_map(|changes| chosen(changes)).map(|change| (change.path, change.tick)).collect();
+        Seen { branch: self.branch.clone(), head: self.head.clone(), waits: self.waits.map(|(kind, _)| kind), files }
+    }
+}
+
+fn chosen(changes: &Changes) -> impl Iterator<Item = ChangeRow> + use<> {
+    changes.window(0, changes.count()).into_iter().filter(|change| change.tick != Tick::Nothing)
+}
+
+/// The button was pressed: what was typed and seen then, which is what the commit is to be made of.
+#[derive(Debug, Clone)]
+pub(crate) struct Pressed {
+    pub(crate) held: Typed,
+    pub(crate) known: Known,
 }
 
 /// The button.
@@ -94,21 +225,20 @@ pub(crate) struct Button {
     pub(crate) reason: String,
 }
 
-/// What is known now.
-pub(crate) fn known(repo: &Repo, status: &Status) -> Known {
+/// What is known now. It goes over all files: not on Qt's thread.
+pub(crate) fn known(repo: &Repo) -> Known {
+    let Some(status) = repo.status() else { return Known { runs: repo.running().is_some(), ..Known::default() } };
     let changes = repo.changes(&ChangeFilter::default());
-    let chosen = changes.as_ref().map_or(0, asya_for_git_core::Changes::chosen);
-    let only = changes.filter(|_| chosen == 1).and_then(|changes| {
-        let mut all = changes.window(0, changes.count()).into_iter();
-        all.find(|change| change.tick != Tick::Nothing)
-    });
+    let count = changes.as_ref().map_or(0, Changes::chosen);
+    let only = changes.as_ref().filter(|_| count == 1).and_then(|changes| chosen(changes).next());
     let waits = status.operation.as_ref().filter(|operation| is_ours(operation.kind));
     Known {
-        chosen,
+        chosen: count,
         only,
         waits: waits.map(|operation| (operation.kind, status.conflicts().count())),
         branch: status.head.branch().map(ToString::to_string),
-        has_commits: status.head.commit().is_some(),
+        head: status.head.commit().cloned(),
+        changes: changes.map(Arc::new),
         runs: repo.running().is_some(),
     }
 }
@@ -147,6 +277,7 @@ pub(crate) fn button(known: &Known, typed: &Typed) -> Button {
     if let Some((kind, conflicts)) = known.waits {
         let reason = match (known.runs, conflicts) {
             (true, _) => "Something is running".into(),
+            (_, 0) if lacks_summary(typed, kind) => "Write a summary too, or what you typed would not be in the commit".into(),
             (_, 0) => String::new(),
             (_, 1) => "1 file still has a conflict".into(),
             (_, left) => format!("{left} files still have conflicts"),
@@ -262,16 +393,15 @@ pub(crate) fn question_of_hidden(hidden: usize, go_on: impl Fn() + Send + Sync +
 }
 
 /// The chosen files that the service would refuse for their size. It looks at the disk: not on Qt's thread.
-pub(crate) fn too_large(repo: &Repo) -> Vec<RepoPath> {
+pub(crate) fn too_large(repo: &Repo, known: &Known) -> Vec<RepoPath> {
     if repo.account().is_none_or(|account| account.service != ServiceKind::GitHub) {
         return Vec::new();
     }
-    let Some(changes) = repo.changes(&ChangeFilter::default()) else { return Vec::new() };
     let is_large = |change: &ChangeRow| {
         let size = repo.path_of(&change.path).and_then(|path| std::fs::symlink_metadata(path).ok()).map_or(0, |file| file.len());
-        change.tick != Tick::Nothing && size > GITHUB_LIMIT
+        size > GITHUB_LIMIT
     };
-    changes.window(0, changes.count()).into_iter().filter(is_large).map(|change| change.path).collect()
+    known.changes.iter().flat_map(|changes| chosen(changes)).filter(is_large).map(|change| change.path).collect()
 }
 
 pub(crate) fn question_of_large(large: &[RepoPath], go_on: impl Fn() + Send + Sync + 'static) -> Question {
@@ -302,17 +432,24 @@ pub(crate) fn undo(repo: Repo, last: &Commit) {
     );
 }
 
-/// The message for what waits, with the co-authors as the box shows them. None if nothing was typed.
-fn message(typed: &Typed) -> Option<String> {
+/// Whether something was typed for what waits that would be in no commit. In a rebase each commit has its own message, and what is typed stays the draft.
+fn lacks_summary(typed: &Typed, kind: OperationKind) -> bool {
+    kind != OperationKind::Rebase
+        && typed.summary.trim().is_empty()
+        && (!typed.description.trim().is_empty() || !typed.co_authors.is_empty())
+}
+
+/// The message for what waits, with the co-authors as the box shows them. None if nothing was typed, and in a rebase.
+fn message(typed: &Typed, kind: OperationKind) -> Option<String> {
     let co_authors = typed.co_authors.iter().filter_map(|person| self::person(person).ok()).collect();
     let text = CommitText { summary: typed.summary.clone(), description: typed.description.clone(), co_authors };
-    (!typed.summary.trim().is_empty()).then(|| text.message())
+    (kind != OperationKind::Rebase && !typed.summary.trim().is_empty()).then(|| text.message())
 }
 
 /// Goes on with what waits. The typed text is the message of its commit; without one Git's own stays.
 pub(crate) fn go_on(repo: Repo, typed: &Typed, ended: impl FnOnce(bool) + Send + 'static) {
     let Some(waiting) = repo.waiting() else { return ended(false) };
-    let message = message(typed);
+    let message = message(typed, waiting.operation.kind);
     doing::run_then(repo, Command::GoOn { waiting, message, without_hooks: typed.without_hooks }, ended);
 }
 
@@ -330,6 +467,10 @@ pub(crate) fn give_up() {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
+    use asya_for_git_model::Signature;
+
     use super::*;
 
     fn change(kind: ChangeKind) -> ChangeRow {
@@ -347,7 +488,7 @@ mod tests {
     }
 
     fn known(chosen: usize) -> Known {
-        Known { chosen, branch: Some("main".into()), has_commits: true, ..Known::default() }
+        Known { chosen, branch: Some("main".into()), ..Known::default() }
     }
 
     fn typed(summary: &str) -> Typed {
@@ -400,7 +541,7 @@ mod tests {
         assert_eq!(button(&known(0), &typed("Longer bow")).reason, "Choose at least one file first");
         let empty = Typed { empty: true, ..typed("Longer bow") };
         assert_eq!(button(&known(0), &empty).reason, "");
-        let amends = Typed { amends: asya_for_git_model::ObjectId::parse(&"a".repeat(40)).ok(), ..typed("Longer bow") };
+        let amends = Typed { amends: ObjectId::parse(&"a".repeat(40)).ok(), ..typed("Longer bow") };
         assert_eq!(button(&known(0), &amends), Button { words: "Change the last commit".into(), ..Button::default() });
         assert_eq!(button(&Known { runs: true, ..known(3) }, &typed("Longer bow")).reason, "Something is running");
     }
@@ -422,10 +563,83 @@ mod tests {
     }
 
     #[test]
+    fn nothing_typed_for_a_merge_is_left_out_without_a_word() {
+        let reason = |kind, typed: &Typed| button(&Known { waits: Some((kind, 0)), ..known(2) }, typed).reason;
+        let more = Typed { description: "Both sails stay.".into(), ..typed("") };
+        let people = Typed { co_authors: vec!["Mara Lind <mara@example.org>".into()], ..typed(" ") };
+        assert!(reason(OperationKind::Merge, &more).contains("summary") && reason(OperationKind::Merge, &people).contains("summary"));
+        assert_eq!(reason(OperationKind::Rebase, &more), "", "no message is taken there, and the draft stays");
+        assert_eq!(reason(OperationKind::Merge, &Typed { summary: "Join the sails".into(), ..more }), "");
+    }
+
+    fn commit(letter: &str, summary: &str, body: &str) -> Commit {
+        let person = Person { name: "Mara Lind".into(), email: "mara@example.org".into() };
+        let author = Signature { person: person.clone(), time: SystemTime::UNIX_EPOCH, offset: 0 };
+        Commit {
+            id: ObjectId::parse(&letter.repeat(40)).unwrap(),
+            parents: Vec::new(),
+            summary: summary.into(),
+            body: body.into(),
+            author: author.clone(),
+            committer: author,
+            co_authors: vec![person],
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_draft_of_the_next_commit_survives_an_amend() {
+        let kept = Some(Draft::new("The next one", "Not yet", Vec::new()));
+        let mut held = Typed::default();
+        assert!(held.take(kept.clone()) && !held.take(kept.clone()));
+        held.amend(&commit("a", "Longer bow", "It was short."));
+        assert_eq!(held.co_authors, ["Mara Lind <mara@example.org>"]);
+        assert!(!held.take(Some(Draft::new("", "", Vec::new()))), "its own message stays while it is changed");
+        let filled = held.clone();
+        held.summary = "A longer bow".into();
+        let sent = held.clone();
+        assert_eq!(held.clone().end_amending(&sent, kept.clone(), None), None, "what was sent is in the commit");
+        // The news of the new commit can be here before the command has ended.
+        let made = commit("b", "A longer bow", "It was short.\n\nSigned-off-by: Mara Lind <mara@example.org>");
+        assert_eq!(held.end_amending(&filled, kept.clone(), Some(&made)), None);
+        assert_eq!((held.draft(), held.amends.as_ref()), (kept.unwrap(), None));
+        assert_eq!(held.end_amending(&filled, None, None), None);
+        assert_eq!(held.summary, "The next one", "it is over only once");
+    }
+
+    #[test]
+    fn what_was_typed_for_a_commit_that_is_not_changed_is_given_back() {
+        let (last, elsewhere) = (commit("a", "Longer bow", ""), commit("b", "Paint the hull", ""));
+        let mut held = Typed::default();
+        held.amend(&last);
+        let filled = held.clone();
+        assert_eq!(held.clone().end_amending(&filled, None, Some(&elsewhere)), None, "nothing was typed");
+        held.description = "Two planks more.".into();
+        let typed = held.draft();
+        assert_eq!(held.end_amending(&filled, None, Some(&elsewhere)), Some(typed));
+        assert_eq!(held, Typed::default());
+    }
+
+    #[test]
+    fn two_messages_become_one_without_a_loss() {
+        let people = |name: &str| vec![format!("{name} <{name}@example.org>")];
+        let left = || Draft::new("Longer bow", "Two planks more.", people("mara"));
+        assert!(joined(None, left()) == left() && joined(Some(Draft::new("", "", Vec::new())), left()) == left());
+        let both = joined(Some(Draft::new("The next one", "Not yet", people("tove"))), left());
+        assert_eq!((both.summary.as_str(), both.description.as_str()), ("The next one", "Not yet\n\nLonger bow\n\nTwo planks more."));
+        assert_eq!(both.co_authors, [people("tove"), people("mara")].concat());
+        let without = joined(Some(Draft::new("", "Not yet", people("mara"))), left());
+        assert_eq!((without.summary.as_str(), without.description.as_str()), ("Longer bow", "Not yet\n\nTwo planks more."));
+        assert_eq!(without.co_authors.len(), 1);
+    }
+
+    #[test]
     fn what_goes_on_has_the_co_authors_of_the_box() {
-        assert_eq!(message(&typed("  ")), None, "the message of Git stays");
+        let merge = OperationKind::Merge;
+        assert_eq!(message(&typed("  "), merge), None, "the message of Git stays");
         let with = Typed { co_authors: vec!["Mara Lind <mara@example.org>".into()], ..typed("Longer bow") };
-        let text = message(&with).unwrap();
+        assert_eq!(message(&with, OperationKind::Rebase), None, "each commit has its own there");
+        let text = message(&with, merge).unwrap();
         assert!(text.starts_with("Longer bow") && text.contains("Mara Lind <mara@example.org>"), "{text}");
     }
 
