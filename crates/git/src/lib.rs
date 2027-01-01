@@ -24,6 +24,9 @@
 
 mod bytes;
 mod failure;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod ignored;
 mod open;
 mod operation;

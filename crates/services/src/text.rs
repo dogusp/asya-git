@@ -55,7 +55,8 @@ fn collect(value: &Value, field: Option<&str>, said: &mut Vec<String>, depth: us
 /// Words of a stranger as one short line: without anything that could be a token, control characters, or marks that turn the direction of
 /// text around. `secret` is the token that was sent.
 pub(crate) fn cleaned(words: &str, secret: Option<&str>) -> String {
-    let mut words = words.to_owned();
+    // First of all: one of them inside a token would hide it from what looks for tokens.
+    let mut words: String = words.chars().filter(|&c| !is_invisible(c)).collect();
     if let Some(secret) = secret.filter(|secret| !secret.is_empty()) {
         words = words.replace(secret, HIDDEN);
     }
@@ -64,7 +65,7 @@ pub(crate) fn cleaned(words: &str, secret: Option<&str>) -> String {
     let mut count = 0;
     for c in words.chars() {
         let c = if c.is_whitespace() || c.is_control() { ' ' } else { c };
-        if is_invisible(c) || (c == ' ' && (out.is_empty() || out.ends_with(' '))) {
+        if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
             continue;
         }
         if count == LONGEST {
@@ -169,6 +170,7 @@ mod tests {
             ("fetch https://x-token-auth:abc@bitbucket.org/a/b failed", "fetch https://[hidden]@bitbucket.org/a/b failed"),
             ("see https://git.example/a and glpat-ABCDEFGH123456", "see https://git.example/a and [hidden]"),
             ("mail a@b.example about gho_", "mail a@b.example about gho_"),
+            ("bad gh\u{200b}o_16C7e42F292c6912E7710c838347Ae178B4a and first-\u{ad}access", "bad [hidden] and [hidden]"),
         ] {
             assert_eq!(cleaned(text, Some("first-access")), wanted);
         }

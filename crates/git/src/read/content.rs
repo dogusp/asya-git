@@ -242,7 +242,7 @@ fn header(answer: &[u8]) -> Option<(&[u8], u64, &[u8])> {
     if words.next().is_some() { None } else { Some((kind, bytes::number(size)?, rest)) }
 }
 
-fn parse(answer: &[u8], limit: usize) -> Result<Option<Content>, Malformed> {
+pub(super) fn parse(answer: &[u8], limit: usize) -> Result<Option<Content>, Malformed> {
     let Some((kind, size, content)) = header(answer) else {
         let nothing = [&b" missing\n"[..], b" submodule\n", b" ambiguous\n"].iter().any(|end| answer.ends_with(end));
         return if nothing { Ok(None) } else { Err(Malformed("the answer about an object")) };

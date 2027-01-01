@@ -33,7 +33,7 @@ impl Repository {
 }
 
 /// `remote.<name>.url LF address NUL`: each name once, and whether it has an address to fetch from. Names Git itself refuses are left out.
-fn parse_names(answer: &[u8]) -> Result<Vec<(RemoteName, bool)>, Malformed> {
+pub(super) fn parse_names(answer: &[u8]) -> Result<Vec<(RemoteName, bool)>, Malformed> {
     let mut names: Vec<(RemoteName, bool)> = Vec::new();
     for record in bytes::records(answer, 1)? {
         let key = bytes::split_once(record[0], b'\n').map_or(record[0], |(key, _)| key);
@@ -53,7 +53,7 @@ fn parse_names(answer: &[u8]) -> Result<Vec<(RemoteName, bool)>, Malformed> {
 }
 
 /// The first address. None if it is one this app does not open.
-fn parse_address(answer: &[u8]) -> Option<RemoteAddress> {
+pub(super) fn parse_address(answer: &[u8]) -> Option<RemoteAddress> {
     let line = answer.split(|&byte| byte == b'\n').next()?;
     RemoteAddress::parse(std::str::from_utf8(line).ok()?).ok()
 }

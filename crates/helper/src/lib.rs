@@ -13,6 +13,9 @@
 
 mod credential;
 mod desk;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod key_file;
 pub mod program;
 mod prompt;

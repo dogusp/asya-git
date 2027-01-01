@@ -72,7 +72,7 @@ impl Argument for Below {
     }
 }
 
-fn parse_branches(answer: &[u8]) -> Result<(Vec<Branch>, Vec<RefName>), Malformed> {
+pub(super) fn parse_branches(answer: &[u8]) -> Result<(Vec<Branch>, Vec<RefName>), Malformed> {
     let (mut branches, mut defaults) = (Vec::new(), Vec::new());
     for record in bytes::records(answer, BRANCH_FIELDS)? {
         let [name, tip, committed, summary, symref, folder, upstream, remote, at_remote, track] = record[..] else {
@@ -119,7 +119,7 @@ fn followed(remote: &[u8], at_remote: &[u8], track: &[u8]) -> Result<Option<Upst
     Ok(Some(upstream))
 }
 
-fn parse_tags(answer: &[u8]) -> Result<Vec<Tag>, Malformed> {
+pub(super) fn parse_tags(answer: &[u8]) -> Result<Vec<Tag>, Malformed> {
     let mut tags = Vec::new();
     for record in bytes::records(answer, TAG_FIELDS)? {
         let [name, kind, id, target_kind, target, subject, body] = record[..] else { return Err(Malformed("a tag")) };

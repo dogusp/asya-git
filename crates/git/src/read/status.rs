@@ -159,20 +159,20 @@ fn count(mut reader: impl io::BufRead, size: usize) -> io::Result<u32> {
 }
 
 /// `path NUL conflict-marker-size NUL value NUL`
-fn parse_sizes(answer: &[u8]) -> Result<Vec<(&[u8], usize)>, Malformed> {
+pub(super) fn parse_sizes(answer: &[u8]) -> Result<Vec<(&[u8], usize)>, Malformed> {
     // The value is a number or a word such as `unspecified`, which means 7.
     let size = |value: &[u8]| bytes::number::<usize>(value).filter(|size| (1..=1000).contains(size)).unwrap_or(7);
     Ok(bytes::records(answer, 3)?.into_iter().map(|record| (record[0], size(record[2]))).collect())
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Read {
+pub(super) struct Read {
     head: Head,
     stashes: u32,
     changes: Vec<Change>,
 }
 
-fn parse(answer: &[u8]) -> Result<Read, Malformed> {
+pub(super) fn parse(answer: &[u8]) -> Result<Read, Malformed> {
     let mut records = match answer.strip_suffix(b"\0") {
         Some(answer) => answer.split(|&byte| byte == 0),
         None => return Err(Malformed("the status was cut off")),

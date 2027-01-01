@@ -52,7 +52,7 @@ impl State {
         random().map(Self)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, fuzzing))]
     pub(crate) fn of(text: &str) -> Self {
         Self(SecretString::from(text.to_owned()))
     }

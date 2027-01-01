@@ -55,6 +55,8 @@ zbus = { version = "6.6.0", default-features = false }
 unsafe_code = "forbid"
 missing_docs = "warn"
 unreachable_pub = "warn"
+# Set by cargo-fuzz: `fuzz/` reaches the parsers that are private otherwise.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

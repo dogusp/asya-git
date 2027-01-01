@@ -13,10 +13,15 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+asya-for-git-auth = { path = "../crates/auth" }
 asya-for-git-diff = { path = "../crates/diff" }
+asya-for-git-git = { path = "../crates/git" }
+asya-for-git-helper = { path = "../crates/helper" }
 asya-for-git-model = { path = "../crates/model" }
+asya-for-git-services = { path = "../crates/services" }
 asya-for-git-system = { path = "../crates/system" }
-libfuzzer-sys = "0.4"
+# (MIT or Apache-2.0) and NCSA; nothing that is shipped has it.
+libfuzzer-sys = "0.4.13"
 
 [[bin]]
 name = "diff"
@@ -35,6 +40,62 @@ bench = false
 [[bin]]
 name = "names"
 path = "fuzz_targets/names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "status"
+path = "fuzz_targets/status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "log"
+path = "fuzz_targets/log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "refs"
+path = "fuzz_targets/refs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contents"
+path = "fuzz_targets/contents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trust"
+path = "fuzz_targets/trust.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "helper"
+path = "fuzz_targets/helper.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "browser"
+path = "fuzz_targets/browser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "service"
+path = "fuzz_targets/service.rs"
 test = false
 doc = false
 bench = false

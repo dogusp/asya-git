@@ -48,9 +48,9 @@ of server below the three services and type its address, which has to begin with
 The secret at Bitbucket Data Center belongs to the application, not to you, and is the same for everybody there. Its administrator also has to
 
 - allow a callback address with `http`. It leads to your own computer and never leaves it;
-- give the application a new secret before the old one ends, which is after 90 days unless they chose longer.
+- choose how long the secret lasts: it ends after 90 days unless a longer time is chosen. After that, everybody signs in once more with the new one.
 
-Each server has a callback address of its own, so copy the one from the form.
+The form says the same to the administrator, below the address. Each server has a callback address of its own, so copy the one from the form.
 
 ### Sign out
 
@@ -103,9 +103,13 @@ After most things you do, a banner has an "Undo". It is there until your next ac
 | Undid a commit | Its changes are in your files again, its message in the box. |
 | Amended, squashed, reordered, rebased | "Undo" in the banner brings the old commits back, if the branch has not moved and nothing is uncommitted. |
 | Gave up a merge or rebase | Everything is as it was before it began. What you had solved goes. |
+| Solved a conflict | While the same merge waits it can be taken back with "Bring something back…", the last one first. |
 | Deleted a worktree | Its folder is in the trash. |
 
-For each repository the last 20 states are also kept inside of Git, where it does not clean them up. In a terminal:
+**When the banner is gone:** Repository, "Bring something back…" lists the last 20 things that were done in this repository. What nothing newer came after can be taken back. For
+all others "Look at what was kept" shows the commits and files from before: a commit comes back as a new branch, a file as a copy, and neither replaces anything.
+
+The same states can be seen in a terminal:
 
 ```
 git for-each-ref refs/asya-for-git/undo

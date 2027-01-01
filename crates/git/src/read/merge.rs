@@ -41,7 +41,7 @@ impl Repository {
 }
 
 /// `tree NUL`, then `path NUL` for each file with a conflict. Only the exit code says whether there is one: "directory rename split" has no file.
-fn parse(answer: &[u8], is_clean: bool) -> Result<MergePreview, Malformed> {
+pub(super) fn parse(answer: &[u8], is_clean: bool) -> Result<MergePreview, Malformed> {
     let (tree, files) = bytes::split_once(answer, 0).ok_or(Malformed("the preview of a merge"))?;
     let tree = bytes::id(tree).ok_or(Malformed("the tree of a merge"))?;
     let mut files = super::stashes::parse_paths(files)?;

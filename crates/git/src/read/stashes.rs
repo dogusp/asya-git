@@ -57,7 +57,7 @@ impl Repository {
 }
 
 /// Each stash and whether it has files that were new: those stand in a third parent.
-fn parse(answer: &[u8]) -> Result<Vec<(Stash, bool)>, Malformed> {
+pub(super) fn parse(answer: &[u8]) -> Result<Vec<(Stash, bool)>, Malformed> {
     bytes::records(answer, 4)?
         .into_iter()
         .map(|record| {

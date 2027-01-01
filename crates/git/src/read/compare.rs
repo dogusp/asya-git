@@ -109,7 +109,7 @@ pub(super) fn narrowed(command: Command, revisions: &[Revision], only: Option<&W
 
 /// First `:mode mode id id letter NUL path NUL`, with a second path for a renamed or copied file; then
 /// `added TAB deleted TAB path NUL`, or `added TAB deleted TAB NUL path NUL path NUL`.
-fn parse(answer: &[u8]) -> Result<Vec<FileChange>, Malformed> {
+pub(super) fn parse(answer: &[u8]) -> Result<Vec<FileChange>, Malformed> {
     let Some(answer) = answer.strip_suffix(b"\0") else {
         return if answer.is_empty() { Ok(Vec::new()) } else { Err(Malformed("a list of changes was cut off")) };
     };

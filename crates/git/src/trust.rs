@@ -392,6 +392,18 @@ fn meaning(key: &str, value: &[u8]) -> Option<Meaning> {
     }
 }
 
+/// What a fuzz target gives to what decides here.
+#[cfg(fuzzing)]
+pub(crate) fn fuzz(settings: &[Entry], list: &[u8]) {
+    let _ = hooks_are_own(settings);
+    for entry in settings {
+        let _ = (meaning(&entry.key, &entry.value), decides_certificates(&entry.key), shown(&entry.value));
+    }
+    for command in commands_in(list) {
+        let _ = files_in(command, &[]);
+    }
+}
+
 fn starts_program(section: &str, middle: Option<&str>, name: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;

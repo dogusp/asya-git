@@ -26,7 +26,7 @@ impl Repository {
 }
 
 /// Lines of `label value` that end with NUL; an empty one ends a worktree.
-fn parse(answer: &[u8]) -> Result<Vec<Worktree>, Malformed> {
+pub(super) fn parse(answer: &[u8]) -> Result<Vec<Worktree>, Malformed> {
     let mut worktrees = Vec::new();
     let mut lines = Vec::new();
     for line in answer.split(|&byte| byte == 0) {

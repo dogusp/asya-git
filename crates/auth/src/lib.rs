@@ -10,6 +10,9 @@ mod accounts;
 mod answer;
 mod device;
 mod error;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod grant;
 mod listener;
 mod oauth;

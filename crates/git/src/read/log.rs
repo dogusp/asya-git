@@ -123,7 +123,7 @@ pub(super) fn damaged(said: &[u8]) -> Failure {
     Failure::with_details(FailureKind::BranchDamaged, bytes::text(said).trim())
 }
 
-fn parse(answer: &[u8]) -> Result<Vec<Commit>, Malformed> {
+pub(super) fn parse(answer: &[u8]) -> Result<Vec<Commit>, Malformed> {
     bytes::records(answer, FIELDS)?
         .into_iter()
         .map(|record| {
@@ -183,7 +183,7 @@ fn co_author(line: &str) -> Option<Person> {
     Some(Person { name: name.trim().to_owned(), email: email.trim().to_owned() })
 }
 
-fn parse_ids(answer: &[u8]) -> Result<Vec<ObjectId>, Malformed> {
+pub(super) fn parse_ids(answer: &[u8]) -> Result<Vec<ObjectId>, Malformed> {
     let answer = bytes::one_answer(answer);
     if answer.is_empty() {
         return Ok(Vec::new());
@@ -192,7 +192,7 @@ fn parse_ids(answer: &[u8]) -> Result<Vec<ObjectId>, Malformed> {
 }
 
 /// `3 TAB 5 LF`
-fn parse_counts(answer: &[u8]) -> Result<(u32, u32), Malformed> {
+pub(super) fn parse_counts(answer: &[u8]) -> Result<(u32, u32), Malformed> {
     bytes::split_once(bytes::one_answer(answer), b'\t')
         .and_then(|(first, second)| Some((bytes::number(first)?, bytes::number(second)?)))
         .ok_or(Malformed("the number of commits"))

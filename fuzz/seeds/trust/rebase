@@ -1,0 +1,3 @@
+pick 1234567 Turn
+exec make test
+x sh ./run.sh

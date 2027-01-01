@@ -5,7 +5,14 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use asya_for_git_core::{Action, Client, Command, Event, ForkedFrom, HistoryOf, Kept, Part, Publish, RemoteButton, Server, SigningIn};
 use asya_for_git_model::{
@@ -307,6 +314,23 @@ async fn who_signed_in_is_in_the_list_and_their_token_is_not() {
     }
 }
 
+/// The browser said yes and a token came, but the service does not say whose it is. Then nobody is signed in, and the token is nowhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_is_refused_at_the_very_end_leaves_nobody() {
+    let mock = MockServer::start().await;
+    let yard = yard_with(&mock.uri(), true);
+    Mock::given(method("GET"))
+        .and(path("/api-host/user"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({ "message": "Bad credentials" })))
+        .mount(&mock)
+        .await;
+    let signing = signing_in(&mock, &yard, json!({ "access_token": "made-up-access", "token_type": "bearer" })).await;
+    let failure = signing.finish().await.unwrap_err();
+    assert!(!format!("{failure:?}").contains("made-up-access"));
+    assert_eq!(asked(&mock, "/api-host/user").await, 1, "it did get that far");
+    assert!(yard.core.accounts().is_empty() && yard.secrets.keys().is_empty() && !yard.heard(&Event::Accounts));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_that_is_stopped_leaves_nobody() {
     let mock = MockServer::start().await;
@@ -330,4 +354,108 @@ async fn without_a_sign_in_the_service_is_not_asked() {
     let other = RemoteAddress::parse("https://git.example/harbour/lamp.git").unwrap();
     done(&repo, Command::ChangeRemote(RemoteName::origin(), other)).await;
     assert!(mock.received_requests().await.unwrap().is_empty());
+}
+
+/// The end of a day: a branch with a commit is sent, and the page opens where its pull request is finished. The remote is read at the service and written to in a
+/// folder, which the user named here as a remote of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_is_sent_and_its_pull_request_begun() {
+    let (mock, yard, _) = stage().await;
+    let root = with_remote(&yard, LAMP);
+    let hub = yard.path("hub");
+    yard.git(&root, &["clone", "-q", "--bare", ".", hub.to_str().unwrap()]);
+    yard.git(&root, &["config", "remote.origin.pushurl", hub.to_str().unwrap()]);
+    let repo = yard.open(&root).await;
+    graph(&mock, |_, _| node("harbour/lamp", None)).await;
+    let folder = RemoteAddress::parse(hub.to_str().unwrap()).unwrap();
+    done(&repo, Command::AddRemote(RemoteName::new("hub").unwrap(), folder)).await;
+    let switch = Some(asya_for_git_core::Carry::Bring);
+    done(&repo, Command::CreateBranch { name: branch("bow"), from: None, follow: false, switch }).await;
+    std::fs::write(root.join("a"), "two\n").unwrap();
+    repo.refresh().await.unwrap();
+    done(&repo, common::commit("Longer bow")).await;
+    done(&repo, Command::Publish(RemoteName::origin(), branch("bow"))).await;
+    assert_eq!(yard.git(&hub, &["log", "--format=%s", "bow"]), "Longer bow\nfirst");
+    let page = repo.new_pull_request_page(&branch("main")).await.unwrap();
+    assert_eq!(page, "https://github.com/harbour/lamp/compare/main...bow?quick_pull=1");
+}
+
+/// Lets the time go by at once, for whatever waits.
+async fn later(time: Duration) {
+    // What was just answered has to begin its wait first.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::pause();
+    tokio::time::advance(time + Duration::from_millis(1)).await;
+    tokio::time::resume();
+}
+
+/// While the window is seen, the service is asked every five minutes, otherwise every fifteen. A review that comes meanwhile is told once.
+#[tokio::test]
+async fn news_come_over_time_and_each_of_them_once() {
+    let (mock, yard, _) = stage().await;
+    // Time goes by for everything here, and nobody is to fetch from the real address.
+    yard.store.change_settings(|settings| settings.advanced.background_fetch = false);
+    let is_reviewed = Arc::new(AtomicBool::new(false));
+    let pull = json!({
+        "number": 5, "title": "Turn the lamp", "body": "", "author": { "login": "mara" }, "createdAt": "2026-01-02T03:04:05Z",
+        "updatedAt": "2026-01-03T03:04:05Z", "state": "OPEN", "isDraft": false, "baseRefName": "main", "headRefName": "bow",
+        "headRefOid": "6dcb09b5b57875f334f61aebed695e2e4193db5e", "isCrossRepository": false,
+        "url": "https://github.com/harbour/lamp/pull/5", "headRepository": { "url": "https://github.com/harbour/lamp" },
+        "statusCheckRollup": { "state": "SUCCESS" }
+    });
+    let pulls = json!({ "pullRequests": { "nodes": [pull], "pageInfo": { "hasNextPage": false, "endCursor": null } } });
+    let told = Arc::clone(&is_reviewed);
+    graph(&mock, move |query, _| {
+        let none = json!({ "nodes": [], "pageInfo": { "hasPreviousPage": false, "startCursor": null } });
+        // No time is told, so it comes with every answer.
+        let review = json!({
+            "id": "review-1", "author": { "login": "sam" }, "state": "APPROVED", "body": "Good.", "submittedAt": null,
+            "url": "https://github.com/harbour/lamp/pull/5", "comments": { "nodes": [] }
+        });
+        match query {
+            query if query.contains("pullRequests") => pulls.clone(),
+            query if query.contains("pullRequest(number") => {
+                let mut reviews = none.clone();
+                if told.load(Ordering::Relaxed) {
+                    reviews["nodes"] = json!([review]);
+                }
+                json!({ "pullRequest": { "comments": none, "reviews": reviews } })
+            }
+            _ => node("harbour/lamp", None),
+        }
+    })
+    .await;
+    let repo = yard.open(&with_remote(&yard, LAMP)).await;
+    let times = async |wanted: usize| {
+        let so = async {
+            // The talk is asked for after the list, so the round is over with it.
+            while asked(&mock, "pullRequest(number").await < wanted {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), so).await.unwrap();
+    };
+    let news = || yard.events.lock().unwrap().iter().filter(|event| matches!(event, Event::News(_))).count();
+    let minutes = |count: u64| Duration::from_secs(count * 60);
+
+    times(1).await;
+    assert_eq!(news(), 0);
+    is_reviewed.store(true, Ordering::Relaxed);
+    later(minutes(5)).await;
+    yard.until(|| news() == 1).await;
+    let title =
+        yard.events.lock().unwrap().iter().find_map(|event| if let Event::News(news) = event { Some(news.title.clone()) } else { None });
+    assert_eq!(title.as_deref(), Some("sam approved"));
+
+    // The same answer again is no news. From here on nobody looks at the window.
+    repo.set_seen(false);
+    later(minutes(5)).await;
+    times(3).await;
+    later(minutes(5)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(asked(&mock, "pullRequest(number").await, 3, "five minutes are too early now");
+    later(minutes(10)).await;
+    times(4).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(news(), 1);
 }

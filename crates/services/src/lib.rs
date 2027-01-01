@@ -14,6 +14,9 @@ mod api;
 mod bitbucket;
 mod cache;
 mod data_center;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod github;
 mod gitlab;
 mod glob;

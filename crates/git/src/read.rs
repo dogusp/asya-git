@@ -4,6 +4,8 @@ mod compare;
 pub(crate) mod config;
 mod content;
 mod diff;
+#[cfg(fuzzing)]
+pub(crate) mod fuzzing;
 mod log;
 mod merge;
 mod refs;
