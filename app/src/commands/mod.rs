@@ -6,6 +6,7 @@
 
 mod frame;
 mod list;
+mod repositories;
 
 use std::sync::Arc;
 
@@ -291,27 +292,12 @@ mod tests {
         assert_eq!(
             of_the_frame().without_handler(),
             [
-                C::NewRepository,
-                C::AddRepository,
-                C::CloneRepository,
                 C::Settings,
                 C::Find,
-                C::Changes,
                 C::History,
-                C::Repositories,
                 C::Worktrees,
                 C::Branches,
-                C::GoToSummary,
-                C::StashedChanges,
-                C::FilterChanges,
-                C::Push,
-                C::Pull,
-                C::Fetch,
-                C::RemoveRepository,
                 C::ViewAtService,
-                C::OpenTerminal,
-                C::ShowInFolder,
-                C::OpenEditor,
                 C::OpenOtherEditor,
                 C::CreateIssue,
                 C::NewWorktree,
@@ -319,8 +305,6 @@ mod tests {
                 C::NewBranch,
                 C::RenameBranch,
                 C::DeleteBranch,
-                C::DiscardAll,
-                C::StashAll,
                 C::UpdateFromDefault,
                 C::CompareToBranch,
                 C::Merge,

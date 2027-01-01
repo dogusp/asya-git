@@ -9,12 +9,30 @@
 // For QML a function belongs to its object even when it needs nothing of it.
 #![allow(clippy::unused_self)]
 
+mod accounts;
+mod change_list;
+mod cloner;
+mod code_line;
 mod commands;
+mod commit_box;
+mod diff_list;
+mod folder_picker;
 pub(crate) mod frame;
+mod identity;
 mod notices;
 mod pictures;
+mod publisher;
+mod questions;
+mod remote_button;
+mod remote_list;
+mod repository;
+mod repository_finder;
+mod repository_list;
+mod repository_maker;
 mod session;
 mod shell;
 mod shortcuts;
+mod sign_in;
 pub(crate) mod start;
+mod stashed;
 pub(crate) mod values;

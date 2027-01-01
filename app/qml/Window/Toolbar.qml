@@ -65,7 +65,7 @@ Item {
             width: Math.floor(WindowFrame.repositoryWidth * toolbar.share)
             glyph: "repository"
             caption: "Current repository"
-            value: "None"
+            value: Repository.coming.length > 0 ? "Opening " + Repository.coming + "…" : Repository.shown ? Repository.name : "None"
             opens: true
             open: toolbar.opened === repositoryPart
             onUsed: (byKey) => toolbar.used(byKey)
@@ -97,17 +97,70 @@ Item {
             open: toolbar.opened === branchPart
             onUsed: (byKey) => toolbar.used(byKey)
         }
-        Part {
+        ToolbarButton {
             id: syncPart
 
             objectName: "toolbarSync"
-            command: "fetch"
-            width: Theme.toolbarSync
+            width: Theme.toolbarSync - (syncMore.visible ? syncMore.width : 0)
             glyph: "sync"
             actionFirst: true
-            value: "Fetch"
-            caption: "No repository is open"
-            onUsed: (byKey) => toolbar.used(byKey)
+            strong: RemoteButton.ahead > 0 || RemoteButton.behind > 0
+            enabled: RemoteButton.usable
+            value: RemoteButton.action
+            caption: RemoteButton.below
+            reason: RemoteButton.below
+            ahead: RemoteButton.ahead
+            behind: RemoteButton.behind
+            running: RemoteButton.running
+            progress: RemoteButton.progress
+            onClicked: {
+                toolbar.used(visualFocus)
+                RemoteButton.press()
+            }
+        }
+        IconButton {
+            id: syncMore
+
+            objectName: "toolbarSyncMore"
+            anchors.verticalCenter: parent.verticalCenter
+            visible: Repository.shown
+            glyph: "chevron-down"
+            text: RemoteButton.running ? "Stop, and other choices" : "Other choices for the remote"
+            active: (syncChoices.item as Menu)?.visible ?? false
+            onClicked: {
+                syncChoices.active = true
+                const choices = syncChoices.item as Menu
+                choices.openAt(syncMore, 0, syncMore.height + Theme.space4, visualFocus)
+            }
+        }
+    }
+    // Built when it is first wanted.
+    Loader {
+        id: syncChoices
+
+        active: false
+        sourceComponent: Menu {
+            objectName: "syncMenu"
+            title: "Remote"
+
+            MenuItem {
+                objectName: "syncStop"
+                text: "Stop"
+                enabled: RemoteButton.running
+                reason: "Nothing is running"
+                onTriggered: RemoteButton.stop()
+            }
+            MenuSeparator {}
+            CommandItem { command: "fetch" }
+            CommandItem { command: "pull" }
+            CommandItem { command: "push" }
+            MenuItem {
+                objectName: "syncForce"
+                text: "Force push…"
+                enabled: RemoteButton.canForce && !RemoteButton.running
+                reason: "Nothing at the remote would be replaced"
+                onTriggered: RemoteButton.forcePush()
+            }
         }
     }
     Edge {

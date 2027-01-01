@@ -31,6 +31,9 @@ pub(crate) fn of_the_frame() -> Table {
         table.set(id, state);
     }
     table.set(CommandId::FullScreen, State::on().marked(false));
+    super::repositories::add_to(&mut table);
+    crate::changing::add_to(&mut table);
+    crate::syncing::add_to(&mut table);
     table
 }
 

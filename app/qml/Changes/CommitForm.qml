@@ -1,0 +1,301 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Templates as T
+import AsyaForGit
+
+// The box for the next commit: message, co-authors, options, what to know before, and the button; under it the last commit with "Undo" while it is
+// nowhere but here. While a merge or the like waits, the button goes on with that. In a low window it scrolls, all but the button.
+FocusScope {
+    id: form
+
+    // How high it may get.
+    property real mostHeight: implicitHeight
+    // How many included files the filter of the list hides.
+    property int hidden: 0
+    property bool addingCoAuthor: false
+
+    function focusSummary() {
+        summary.input.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
+    function typed() {
+        CommitBox.typed(summary.text, description.text)
+    }
+    function commit() {
+        if (CommitBox.reason.length === 0)
+            CommitBox.commit(hidden)
+    }
+    function takeKey(event: var) {
+        const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+        event.accepted = enter && (event.modifiers & Qt.ControlModifier) !== 0
+        if (event.accepted && !event.isAutoRepeat)
+            commit()
+    }
+    function addCoAuthor() {
+        const problem = CommitBox.addCoAuthor(person.text)
+        person.problem = problem
+        if (problem.length === 0)
+            person.text = ""
+    }
+
+    implicitHeight: top.height + fields.height + foot.height
+    height: Math.min(implicitHeight, Math.max(foot.height, mostHeight))
+
+    Connections {
+        target: CommitBox
+
+        function onFilled(words, more) {
+            if (summary.text !== words)
+                summary.text = words
+            if (description.text !== more)
+                description.text = more
+        }
+    }
+    Component.onCompleted: CommitBox.fill()
+    Keys.onPressed: (event) => takeKey(event)
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.window
+    }
+    Rectangle {
+        id: top
+
+        width: parent.width
+        height: Theme.borderWidth
+        color: Theme.border
+    }
+    Flickable {
+        id: flick
+
+        anchors { left: parent.left; right: parent.right; top: top.bottom; bottom: foot.top }
+        contentHeight: fields.height
+        boundsBehavior: Flickable.StopAtBounds
+        acceptedButtons: Qt.NoButton
+        clip: contentHeight > height
+
+        T.ScrollBar.vertical: ScrollBar {}
+
+        Column {
+            id: fields
+
+            x: Theme.space12
+            width: flick.width - 2 * Theme.space12
+            topPadding: Theme.space10
+            bottomPadding: Theme.space10
+            spacing: Theme.space8
+
+            Item {
+                width: parent.width
+                height: summary.height
+
+                Avatar {
+                    id: face
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    person: CommitBox.author
+                }
+                TextField {
+                    id: summary
+
+                    objectName: "commitSummary"
+                    anchors { left: face.right; leftMargin: Theme.space8; right: parent.right }
+                    focus: true
+                    name: "Summary of the commit"
+                    placeholder: CommitBox.suggested.length > 0 ? CommitBox.suggested : "Summary (required)"
+                    onEdited: form.typed()
+                }
+            }
+            TextArea {
+                id: description
+
+                objectName: "commitDescription"
+                width: parent.width
+                name: "Description of the commit"
+                placeholder: "Description"
+                onEdited: form.typed()
+                onSubmitted: form.commit()
+            }
+            Repeater {
+                model: CommitBox.coAuthors
+
+                delegate: Item {
+                    id: author
+
+                    required property int index
+                    required property string modelData
+
+                    width: parent?.width ?? 0
+                    height: Theme.iconButtonTarget
+
+                    Label {
+                        anchors { left: parent.left; right: leave.left; verticalCenter: parent.verticalCenter }
+                        textStyle: Label.Sm
+                        text: "With " + author.modelData
+                        elide: Text.ElideRight
+                    }
+                    IconButton {
+                        id: leave
+
+                        objectName: "coAuthorRemove" + author.index
+                        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                        glyph: "close"
+                        text: "Take out " + author.modelData
+                        onClicked: CommitBox.removeCoAuthor(author.index)
+                    }
+                }
+            }
+            TextField {
+                id: person
+
+                objectName: "coAuthorField"
+                width: parent.width
+                visible: form.addingCoAuthor
+                name: "Co-author"
+                placeholder: "Name <address>"
+                note: "Enter adds somebody to the commit"
+                onEdited: problem = ""
+                onAccepted: form.addCoAuthor()
+            }
+            Row {
+                spacing: Theme.space4
+
+                IconButton {
+                    objectName: "coAuthorAdd"
+                    glyph: "add-person"
+                    text: form.addingCoAuthor ? "Hide the field for co-authors" : "Add co-authors"
+                    active: form.addingCoAuthor
+                    enabled: !CommitBox.waiting
+                    onClicked: {
+                        form.addingCoAuthor = !form.addingCoAuthor
+                        if (form.addingCoAuthor)
+                            person.input.forceActiveFocus(Qt.OtherFocusReason)
+                    }
+                }
+                IconButton {
+                    id: options
+
+                    objectName: "commitOptions"
+                    readonly property bool any: CommitBox.amending || CommitBox.withoutHooks || CommitBox.signOff || CommitBox.empty
+
+                    glyph: "options"
+                    text: any ? "Options of the commit: some are on" : "Options of the commit"
+                    active: any
+                    onClicked: {
+                        choices.active = true
+                        const menu = choices.item as Menu
+                        menu.openAt(options, 0, options.height, visualFocus)
+                    }
+                    Loader {
+                        id: choices
+
+                        active: false
+                        sourceComponent: Menu {
+                            title: "Options of the commit"
+
+                            MenuItem {
+                                objectName: "optionAmend"
+                                text: "Change the last commit"
+                                markable: true
+                                marked: CommitBox.amending
+                                enabled: CommitBox.canAmend
+                                reason: CommitBox.waiting ? "Something else waits to be finished first" : "There is no commit yet"
+                                onTriggered: CommitBox.setOption("amend", !CommitBox.amending)
+                            }
+                            MenuItem { text: "Leave out hooks"; markable: true; marked: CommitBox.withoutHooks; onTriggered: CommitBox.setOption("without-hooks", !CommitBox.withoutHooks) }
+                            MenuItem { text: "Sign off"; markable: true; marked: CommitBox.signOff; onTriggered: CommitBox.setOption("sign-off", !CommitBox.signOff) }
+                            MenuItem { text: "Allow an empty commit"; markable: true; marked: CommitBox.empty; onTriggered: CommitBox.setOption("empty", !CommitBox.empty) }
+                        }
+                    }
+                }
+            }
+            Repeater {
+                model: CommitBox.warnings
+
+                delegate: Note {
+                    required property string modelData
+                    required property int index
+
+                    objectName: "commitWarning" + index
+                    width: parent?.width ?? 0
+                    kind: Note.Warning
+                    text: modelData
+                }
+            }
+            Button {
+                objectName: "commitIdentity"
+                visible: CommitBox.noIdentity
+                small: true
+                text: "Set name and email…"
+                onClicked: Repository.want("set-identity", "")
+            }
+        }
+    }
+
+    Column {
+        id: foot
+
+        anchors { left: parent.left; leftMargin: Theme.space12; right: parent.right; rightMargin: Theme.space12; bottom: parent.bottom }
+        bottomPadding: Theme.space10
+        spacing: Theme.space8
+
+        Button {
+            objectName: "commitButton"
+            width: parent.width
+            kind: Button.Primary
+            text: CommitBox.words
+            subject: CommitBox.branch
+            keys: "Ctrl+Return"
+            enabled: CommitBox.reason.length === 0
+            reason: CommitBox.reason
+            onClicked: form.commit()
+        }
+        Button {
+            objectName: "commitGiveUp"
+            width: parent.width
+            visible: CommitBox.waiting
+            text: "Give it up…"
+            onClicked: CommitBox.giveUp()
+        }
+        Item {
+            objectName: "lastCommit"
+            width: parent.width
+            height: Math.max(words.height, undo.height)
+            visible: CommitBox.lastSummary.length > 0 && !CommitBox.amending
+
+            Column {
+                id: words
+
+                anchors { left: parent.left; right: undo.left; rightMargin: Theme.space8; verticalCenter: parent.verticalCenter }
+
+                Label {
+                    width: parent.width
+                    textStyle: Label.Sm
+                    tone: Label.Muted
+                    text: "Committed " + CommitBox.lastWhen
+                    elide: Text.ElideRight
+                }
+                Label {
+                    objectName: "lastSummary"
+                    width: parent.width
+                    textStyle: Label.Sm
+                    text: CommitBox.lastSummary
+                    elide: Text.ElideRight
+                }
+            }
+            Button {
+                id: undo
+
+                objectName: "commitUndo"
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                small: true
+                text: "Undo"
+                onClicked: CommitBox.undo()
+                Accessible.description: "Undoes the commit " + CommitBox.lastSummary
+            }
+        }
+    }
+
+    Accessible.role: Accessible.Grouping
+    Accessible.name: "Next commit"
+}

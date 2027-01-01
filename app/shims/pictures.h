@@ -1,4 +1,4 @@
-// The image provider "avatar": pictures of people by the name Rust gave them, cut round.
+// The image providers "avatar", pictures of people by the name Rust gave them, cut round, and "changed", the pictures of a diff.
 #pragma once
 
 #include <QtQml/QQmlApplicationEngine>

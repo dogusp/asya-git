@@ -64,6 +64,9 @@ Window {
         else
             show()
     }
+    // While nobody looks, nothing is looked at now and then. A window under others still counts: no system says that reliably.
+    readonly property bool seen: visible && visibility !== Window.Minimized
+    onSeenChanged: Repository.setSeen(seen)
     onVisibilityChanged: {
         if (visible)
             WindowFrame.dress()
@@ -113,12 +116,46 @@ Window {
     WindowBody {
         id: body
 
+        objectName: "windowBody"
         anchors.fill: parent
         corner: window.corner
         // Windows 11 draws a line of its own along the corners it rounds.
         framed: window.framed && !WindowFrame.roundedBySystem
         onCloseRequested: window.close()
+
+        // Screens of an open repository come beside these.
+        toolbarShown: Repository.page !== "welcome"
+        content: Repository.page === "welcome" ? welcomePage : Repository.page === "repository" ? null : startPage
+        foldouts: ({
+            "repositories": repositoriesFoldout
+        })
+        dialogs: ({
+            "add-repository": addDialog,
+            "clone-repository": cloneDialog,
+            "locate-repository": locateDialog,
+            "new-repository": createDialog,
+            "publish-repository": publishDialog,
+            "remove-repository": removeDialog,
+            "rename-repository": renameDialog,
+            "sign-in": signInDialog,
+            "sign-in-again": signInDialog,
+            "trust-repository": trustDialog
+        })
     }
+
+    Component { id: welcomePage; Welcome {} }
+    Component { id: startPage; GettingStarted {} }
+    Component { id: repositoriesFoldout; RepositoriesFoldout {} }
+    Component { id: addDialog; AddDialog {} }
+    Component { id: cloneDialog; CloneDialog {} }
+    Component { id: createDialog; CreateDialog {} }
+    Component { id: locateDialog; LocateDialog {} }
+    Component { id: publishDialog; PublishDialog {} }
+    Component { id: removeDialog; RemoveDialog {} }
+    Component { id: renameDialog; RenameDialog {} }
+    Component { id: signInDialog; SignInDialog {} }
+    Component { id: trustDialog; TrustDialog {} }
+
     ResizeBand {
         anchors.fill: parent
         visible: window.framed

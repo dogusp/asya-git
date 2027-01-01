@@ -20,12 +20,15 @@ test = false
 doc = false
 
 [dependencies]
+asya-for-git-core.workspace = true
 asya-for-git-model.workspace = true
 asya-for-git-store.workspace = true
 asya-for-git-system.workspace = true
 cxx.workspace = true
 cxx-qt.workspace = true
 cxx-qt-lib = { workspace = true, features = ["qt_gui", "qt_qml"] }
+# The application secret of an own Bitbucket Data Center on its way from the form.
+secrecy.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
 # How what writes is told to stop, as crates/git takes it.
@@ -38,8 +41,9 @@ tracing-subscriber = { workspace = true, features = ["fmt", "registry", "std"] }
 tokio = { workspace = true, features = ["signal"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The order of the window's buttons, which the settings portal knows.
+# The order of the window's buttons, which the settings portal knows, and the desktop's dialog for folders with its `file://` addresses.
 futures-util.workspace = true
+url.workspace = true
 zbus = { workspace = true, features = ["proxy", "tokio"] }
 
 [dev-dependencies]

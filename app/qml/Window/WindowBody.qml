@@ -104,6 +104,15 @@ FocusScope {
             body.closeRequested()
         }
     }
+    Connections {
+        target: Repository
+
+        // `dialogs` has it; its property `start` is what it begins with.
+        function onWanted(dialog, text) {
+            if (dialog in body.dialogs)
+                dialogsHere.open(body.dialogs[dialog], { start: text }, false)
+        }
+    }
 
     // The grounds have the round corners. A screen that paints its own over one of the lower corners has to round it as well: `corner`.
     Rectangle {
@@ -205,6 +214,7 @@ FocusScope {
         }
     }
     FailureDialog { objectName: "failureDialog" }
+    QuestionDialog { objectName: "questionDialog" }
 
     CommandShortcuts {
         objectName: "commandShortcuts"

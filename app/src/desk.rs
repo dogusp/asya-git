@@ -33,6 +33,8 @@ pub enum News {
     Asked(CommandId),
     /// The banner or the dialog for something that went wrong.
     Notices,
+    /// The question that is asked: [`crate::questions`].
+    Questions,
     /// The window's own buttons, or the room for those of the system.
     Frame,
     /// A screen reader should say this; true if it can't wait.
@@ -41,6 +43,10 @@ pub enum News {
     Front(Option<String>),
     /// Something that writes began or ended.
     Running,
+    /// Another repository is open or on its way, or none, or something has to be agreed to first: [`crate::open`].
+    Repository,
+    /// A dialog was asked for: [`crate::open::want`].
+    Wanted,
     /// Close the window and end.
     Quit,
 }

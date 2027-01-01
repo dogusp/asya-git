@@ -9,6 +9,14 @@ const QML_URI: &str = "AsyaForGit";
 #[allow(dead_code)]
 const QML_FILES: &[(&str, bool)] = &[
     ("qml/Theme.qml", true),
+    ("qml/Changes/ChangeRow.qml", false),
+    ("qml/Changes/ChangesPage.qml", false),
+    ("qml/Changes/ChangesPane.qml", false),
+    ("qml/Changes/CommitForm.qml", false),
+    ("qml/Changes/IdentityDialog.qml", false),
+    ("qml/Changes/NextStep.qml", false),
+    ("qml/Changes/NothingToCommit.qml", false),
+    ("qml/Changes/StashPage.qml", false),
     ("qml/Controls/Announcer.qml", false),
     ("qml/Controls/Avatar.qml", false),
     ("qml/Controls/Banner.qml", false),
@@ -59,6 +67,29 @@ const QML_FILES: &[(&str, bool)] = &[
     ("qml/Controls/ToolTip.qml", false),
     ("qml/Controls/ToolbarButton.qml", false),
     ("qml/Controls/WindowButton.qml", false),
+    ("qml/Diff/DiffColumn.qml", false),
+    ("qml/Diff/DiffHeader.qml", false),
+    ("qml/Diff/DiffLayout.qml", false),
+    ("qml/Diff/DiffPictures.qml", false),
+    ("qml/Diff/DiffRow.qml", false),
+    ("qml/Diff/DiffSearch.qml", false),
+    ("qml/Diff/DiffView.qml", false),
+    ("qml/Repositories/AddDialog.qml", false),
+    ("qml/Repositories/CloneDialog.qml", false),
+    ("qml/Repositories/CloneProgress.qml", false),
+    ("qml/Repositories/CreateDialog.qml", false),
+    ("qml/Repositories/FolderField.qml", false),
+    ("qml/Repositories/LocateDialog.qml", false),
+    ("qml/Repositories/PublishDialog.qml", false),
+    ("qml/Repositories/RemoveDialog.qml", false),
+    ("qml/Repositories/RenameDialog.qml", false),
+    ("qml/Repositories/RepositoriesFoldout.qml", false),
+    ("qml/Repositories/TrustDialog.qml", false),
+    ("qml/Start/GettingStarted.qml", false),
+    ("qml/Start/SignInDialog.qml", false),
+    ("qml/Start/SignInSteps.qml", false),
+    ("qml/Start/StartPage.qml", false),
+    ("qml/Start/Welcome.qml", false),
     ("qml/Window/BannerPlace.qml", false),
     ("qml/Window/CloseDialog.qml", false),
     ("qml/Window/CommandItem.qml", false),
@@ -70,6 +101,7 @@ const QML_FILES: &[(&str, bool)] = &[
     ("qml/Window/FoldoutPlace.qml", false),
     ("qml/Window/Main.qml", false),
     ("qml/Window/MainMenu.qml", false),
+    ("qml/Window/QuestionDialog.qml", false),
     ("qml/Window/ResizeBand.qml", false),
     ("qml/Window/StartProblem.qml", false),
     ("qml/Window/Toolbar.qml", false),
@@ -79,19 +111,37 @@ const QML_FILES: &[(&str, bool)] = &[
 /// The Rust files with a bridge to Qt.
 #[allow(dead_code)]
 const BRIDGE_FILES: &[&str] = &[
+    "src/bridge/code_line.rs",
+    "src/bridge/diff_list.rs",
+    "src/bridge/accounts.rs",
+    "src/bridge/cloner.rs",
+    "src/bridge/change_list.rs",
     "src/bridge/commands.rs",
+    "src/bridge/commit_box.rs",
+    "src/bridge/folder_picker.rs",
     "src/bridge/frame.rs",
+    "src/bridge/identity.rs",
     "src/bridge/notices.rs",
     "src/bridge/pictures.rs",
+    "src/bridge/publisher.rs",
+    "src/bridge/questions.rs",
+    "src/bridge/remote_button.rs",
+    "src/bridge/remote_list.rs",
+    "src/bridge/repository.rs",
+    "src/bridge/repository_finder.rs",
+    "src/bridge/repository_list.rs",
+    "src/bridge/repository_maker.rs",
     "src/bridge/session.rs",
     "src/bridge/shell.rs",
     "src/bridge/shortcuts.rs",
+    "src/bridge/sign_in.rs",
     "src/bridge/start.rs",
+    "src/bridge/stashed.rs",
 ];
 
 /// C++ for what Qt gives no other way to: the application and its closed engine, the desktop, pictures by a name.
 #[allow(dead_code)]
-const SHIM_FILES: &[&str] = &["shims/desktop.cpp", "shims/pictures.cpp", "shims/start.cpp"];
+const SHIM_FILES: &[&str] = &["shims/code_line.cpp", "shims/desktop.cpp", "shims/pictures.cpp", "shims/start.cpp"];
 
 /// The part of the window's frame that each system has of its own.
 #[allow(dead_code)]

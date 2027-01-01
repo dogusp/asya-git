@@ -20,6 +20,7 @@ TestCase {
         WindowFrame.reset()
         Commands.reset()
         Notices.reset()
+        Repository.reset()
         Shell.reset()
     }
 

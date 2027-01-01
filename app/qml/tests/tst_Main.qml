@@ -20,6 +20,7 @@ TestCase {
         WindowFrame.opensFullScreen = false
         WindowFrame.blends = true
         Commands.reset()
+        Repository.reset()
         Shell.reset()
     }
 
@@ -90,5 +91,27 @@ TestCase {
         window.close()
         verify(WindowFrame.calls.includes("remember 1100 800 false false"))
         verify(!window.visible)
+    }
+    function test_the_page_follows_what_is_open() {
+        const window = make()
+        verify(findChild(window.contentItem, "toolbar").visible)
+        Repository.page = "welcome"
+        verify(findChild(window.contentItem, "signInSteps") && !findChild(window.contentItem, "toolbar").visible)
+        Repository.page = "begin"
+        verify(findChild(window.contentItem, "startClone") && findChild(window.contentItem, "toolbar").visible)
+        Repository.page = "repository"
+        verify(!findChild(window.contentItem, "startClone"))
+    }
+    function test_what_rust_wants_opens() {
+        const window = make()
+        const place = findChild(window.contentItem, "windowBody").dialogPlace
+        for (const dialog of ["add-repository", "clone-repository", "locate-repository", "new-repository", "publish-repository", "remove-repository", "rename-repository", "sign-in",
+                              "sign-in-again", "trust-repository"]) {
+            Repository.want(dialog, "1")
+            tryVerify(() => place.current?.opened ?? false, 5000, dialog)
+            compare(place.current.start, "1", dialog)
+            place.current.close()
+            tryVerify(() => !place.current, 5000, dialog)
+        }
     }
 }

@@ -67,11 +67,67 @@ private:
     }
 };
 
+// The pictures of a diff, whole: "changed/3" is one of them, "changed/3/4" what differs between two.
+class Changed final : public QQuickImageProvider {
+public:
+    Changed()
+        : QQuickImageProvider(QQuickImageProvider::Image)
+    {
+    }
+
+    QImage requestImage(const QString& id, QSize* size, const QSize&) override
+    {
+        const QStringList names = id.split(u'/');
+        QImage picture = decoded(changedBytes(names.first()));
+        if (names.size() == 2)
+            picture = difference(picture, decoded(changedBytes(names.last())));
+        if (size != nullptr)
+            *size = picture.size();
+        return picture;
+    }
+
+private:
+    static constexpr int LARGEST = 8192;
+    static constexpr int MEGABYTES = 256;
+
+    static QImage decoded(QByteArray bytes)
+    {
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::ReadOnly);
+        const QByteArray format = QImageReader::imageFormat(&buffer);
+        static const QList<QByteArray> known{"png", "jpeg", "gif", "webp", "bmp", "ico"};
+        if (!known.contains(format))
+            return {};
+        QImageReader reader(&buffer, format);
+        reader.setAutoTransform(true);
+        const QSize size = reader.size();
+        if (!size.isValid() || size.width() > LARGEST || size.height() > LARGEST
+            || qint64(size.width()) * size.height() * 4 > qint64(MEGABYTES) * 1024 * 1024)
+            return {};
+        return reader.read().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+
+    // Black where both are the same.
+    static QImage difference(const QImage& before, const QImage& after)
+    {
+        if (before.isNull() || after.isNull())
+            return {};
+        QImage result(before.size().expandedTo(after.size()), QImage::Format_ARGB32_Premultiplied);
+        result.fill(Qt::black);
+        QPainter painter(&result);
+        painter.drawImage(0, 0, before);
+        painter.setCompositionMode(QPainter::CompositionMode_Difference);
+        painter.drawImage(0, 0, after);
+        return result;
+    }
+};
+
 } // namespace
 
 void addPictures(QQmlApplicationEngine& engine)
 {
     engine.addImageProvider(QStringLiteral("avatar"), new Pictures);
+    engine.addImageProvider(QStringLiteral("changed"), new Changed);
 }
 
 } // namespace asyaforgit

@@ -4,7 +4,11 @@
 //! | --- | --- |
 //! | [`desk`] | what there is once: settings, state, commands, news for the window |
 //! | [`commands`] | what can be done from menus and by keys |
+//! | [`open`] | the core, and the repository that is open: where every screen begins |
+//! | [`doing`] | what changes the open repository, and how it ended |
+//! | [`questions`] | the dialog for what the user has to decide |
 //! | [`notices`] | the banner and the dialog for something that went wrong |
+//! | [`diff`] | the diff view: which file it shows, its rows, what is chosen, selected and found |
 //! | [`asking`], [`hub`], [`rows`] | what the objects behind the screens are made of: questions, events, lists |
 //! | [`arrivals`], [`ending`] | what the app was started for, and what is waited for at its end |
 //! | [`running`] | what writes at the moment, which the window does not close over |
@@ -12,21 +16,33 @@
 //! | [`pictures`] | pictures of people |
 //! | `bridge` | the objects QML sees |
 
+mod adding;
 pub mod arrivals;
 pub mod asking;
 mod bridge;
+mod changing;
 pub mod commands;
+mod committing;
 pub mod desk;
+pub mod doing;
+pub mod diff;
 pub mod ending;
 pub mod environment;
 pub mod hub;
+mod listed;
 mod log;
 mod look;
 pub mod notices;
+pub mod open;
+mod picking;
 pub mod pictures;
+pub mod questions;
 pub mod rows;
 pub mod running;
+mod signing;
 mod start;
+mod stashing;
+mod syncing;
 pub mod system;
 mod window;
 

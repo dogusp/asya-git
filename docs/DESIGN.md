@@ -159,6 +159,8 @@ files and diff. Several chosen: their joint diff with "3 commits chosen". Compar
 
 While a foldout is open the toolbar still works: one click goes to the next one. Typing filters at once, arrows move, `Enter` opens, right click or the menu key opens the row's menu.
 
+**The repository list** is looked through at the start and each time it opens. After the open repository was removed from it, none is open; "Undo" adds it again.
+
 ## 5. Dialogs
 
 One at a time, in the window, over the scrim. Title, content, buttons right with the wanted one last; on macOS the same. `Enter` presses it unless it deletes: then the focus starts on
@@ -192,6 +194,11 @@ The others, in the same form:
 **No dialog has a field for a token, password or key of a user at a service.** Two secrets can be typed: the passphrase of the user's own SSH key, and for an own Bitbucket
 Data Center the application secret its administrator hands out, beside the application id.
 
+**Decided while these were written** (2027-01-01):
+- Clone: `owner/name` typed as an address means GitHub. Submodules come along. Esc stops a clone that runs.
+- Create: always with `.gitattributes` and a first commit. Publish: private unless the user chooses otherwise.
+- Trust: the focus starts on Cancel, and a yes counts only for exactly the programs listed.
+
 ## 6. Settings
 
 Accounts (15), Integrations (editor, terminal, own commands), Git (name, email, default branch, which Git), Appearance (system, light, dark; accent; text size; tab size; date
@@ -203,6 +210,8 @@ Repository settings: remote, ignored files, name and email here, account, fork.
 
 Welcome (8): the three services, or "Continue without signing in". Then name and email for commits, filled from Git if it knows them. Then "Let's get started" (10).
 GitHub's sign-in shows its 8-character code large, already copied, with "Open the browser": the user confirms it there. Beside the code stands for which server it is, and that it belongs nowhere else.
+
+The welcome comes once and ends with name and email or "Not now".
 
 ## 8. Banners, errors, offline
 

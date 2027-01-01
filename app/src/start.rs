@@ -23,6 +23,7 @@ use crate::{
     bridge::start as qt,
     desk, ending, environment, log,
     notices::{self, Banner, Kind},
+    open,
 };
 
 /// How often it is looked whether a file that was held came free. The store itself tries once a minute.
@@ -41,6 +42,8 @@ enum StartError {
     Store(#[from] asya_for_git_store::OpenError),
     #[error("the system gives it no threads: {0}")]
     Runtime(io::Error),
+    #[error("the system lets it make no secure connection: {0}")]
+    Connections(String),
     #[error("{0}")]
     Qt(#[from] qt::QtError),
 }
@@ -53,6 +56,7 @@ impl StartError {
             Self::Folders(_) => "Look whether the disk is full, and whether you may write in your home folder.",
             Self::Single(SingleError::NotAnswering) => "Close the one that is running, or sign out and in again.",
             Self::Single(SingleError::Other(_)) => "Look whether you may write in your home folder.",
+            Self::Connections(_) => "Look whether the certificates of your system are installed.",
             Self::Qt(_) => "Install it again: a part of it may be missing. Your repositories and settings stay as they are.",
             Self::Store(_) | Self::Runtime(_) => "Close other programs, or start your computer again.",
         }
@@ -160,6 +164,11 @@ async fn prepare(folders: &Folders, request: &Request) -> Result<Option<Ready>, 
 fn show(program: &OsStr, runtime: &Runtime, ready: Ready, request: Result<Request, BadRequest>) -> (ExitCode, Option<Instance>) {
     let Ready { instance, opened: Opened { store, notices }, following } = ready;
     desk::open(store, runtime.handle().clone(), following.now());
+    if let Err(failure) = open::begin() {
+        // Its own sentence ends with a full stop.
+        let reason = if failure.details.is_empty() { failure.to_string() } else { failure.details };
+        return (refuse(program, &StartError::Connections(reason.trim_end_matches('.').to_owned())), Some(instance));
+    }
     let (held, others): (Vec<_>, Vec<_>) = notices.iter().partition(|notice| may_come_free(notice));
     for (notices, about) in [(others, None), (held, Some("held"))] {
         if !notices.is_empty() {
@@ -323,6 +332,7 @@ mod tests {
             StartError::Single(SingleError::NotAnswering),
             StartError::Single(SingleError::Other(io())),
             StartError::Runtime(io()),
+            StartError::Connections("no certificates".into()),
             StartError::Qt(qt::QtError::Window),
         ] {
             assert!(error.advice().ends_with('.') && !error.to_string().ends_with('.'), "{error}");

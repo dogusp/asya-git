@@ -1,0 +1,311 @@
+import QtQuick
+import QtTest
+import AsyaForGit
+
+// The list of repositories, and the dialogs that add, clone, create, find, rename and remove one, or ask whether it is trusted.
+TestCase {
+    id: testCase
+
+    name: "Repositories"
+    width: 1000
+    height: 760
+    visible: true
+    when: windowShown
+
+    property var wanted: []
+
+    function init() {
+        mouseMove(testCase, width - 1, height - 1)
+        wanted = []
+    }
+    function cleanup() {
+        Session.reset()
+        Commands.reset()
+        Repository.reset()
+        Accounts.reset()
+        Shell.reset()
+    }
+
+    Connections {
+        target: Repository
+
+        function onWanted(dialog, text) { testCase.wanted.push(dialog + " " + text) }
+    }
+    Item { id: button; width: 280; height: 52 }
+    Component { id: foldoutMaker; RepositoriesFoldout { button: button } }
+    Component { id: addMaker; AddDialog {} }
+    Component { id: createMaker; CreateDialog {} }
+    Component { id: cloneMaker; CloneDialog {} }
+    Component { id: locateMaker; LocateDialog {} }
+    Component { id: publishMaker; PublishDialog {} }
+    Component { id: removeMaker; RemoveDialog {} }
+    Component { id: renameMaker; RenameDialog {} }
+    Component { id: trustMaker; TrustDialog {} }
+
+    function open(maker, properties) {
+        const made = createTemporaryObject(maker, testCase, properties ?? {})
+        verify(made)
+        made.show(true)
+        tryVerify(() => made.opened)
+        return made
+    }
+    // Popups lie in the overlay, so what is in them is looked for from there.
+    function part(popup, name) {
+        const found = findChild(popup.contentItem, name) ?? findChild(popup.footer, name)
+        verify(found, name)
+        return found
+    }
+    function press(popup, name) { part(popup, name).click() }
+    function type(popup, name, text) {
+        const field = part(popup, name)
+        field.text = text
+        field.edited()
+    }
+
+    // --- The list ---
+
+    function test_the_keyboard_opens_what_is_marked() {
+        const foldout = open(foldoutMaker)
+        const list = part(foldout, "repositoryList")
+        compare(list.currentIndex, 1, "it starts on the open one")
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["open 2"])
+        tryVerify(() => !foldout.visible)
+    }
+    function test_typing_filters_and_enter_takes_the_first() {
+        const foldout = open(foldoutMaker)
+        keyClick("b")
+        const list = part(foldout, "repositoryList")
+        compare([list.count, list.currentIndex], [1, 0])
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["open 2"])
+    }
+    function test_nothing_found_is_said() {
+        const foldout = open(foldoutMaker)
+        keyClick("x")
+        compare(part(foldout, "repositoryList").emptyText, "No repository has this in its name")
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, [])
+        verify(foldout.visible)
+    }
+    function test_a_missing_one_leads_to_the_ways_out() {
+        open(foldoutMaker)
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Return)
+        compare([Repository.calls.length, wanted[0]], [0, "locate-repository 3"])
+    }
+    function test_a_row_tells_everything_to_a_screen_reader() {
+        const list = part(open(foldoutMaker), "repositoryList")
+        compare(list.view.itemAtIndex(0).Accessible.name, "anchor, its folder is missing")
+    }
+    function test_the_menu_of_a_row_is_about_that_row() {
+        const foldout = open(foldoutMaker)
+        const list = part(foldout, "repositoryList")
+        list.view.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_End)
+        keyClick(Qt.Key_Menu)
+        // The first entry has the keyboard: the letter goes to "Remove…".
+        keyClick("r")
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["remove asking 2"])
+    }
+
+    // --- Add and create ---
+
+    function test_a_repository_is_added_by_its_folder() {
+        const dialog = open(addMaker)
+        type(dialog, "addFolder", "/boats/lamp")
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["add /boats/lamp"])
+        tryVerify(() => !dialog.visible)
+    }
+    function test_where_none_is_one_can_be_created() {
+        const dialog = open(addMaker, { start: "/boats/raft" })
+        compare(Repository.calls, ["add /boats/raft"])
+        verify(dialog.problem.length > 0 && !part(dialog, "addAdd").visible)
+        press(dialog, "addCreate")
+        compare(wanted, ["new-repository /boats/raft"])
+    }
+    function test_a_chosen_folder_is_filled_in() {
+        const dialog = open(addMaker, { start: "/boats/raft" })
+        press(dialog, "folderChoose")
+        compare(part(dialog, "addFolder").text, "/boats/chosen")
+        compare(dialog.problem, "", "what was wrong with the other one is over")
+    }
+    function test_a_folder_becomes_name_and_place() {
+        for (const [start, name, place] of [["/boats/raft/", "raft", "/boats"], ["/raft", "raft", "/"], ["C:\\raft", "raft", "C:\\"], ["", "", "/boats"]]) {
+            const dialog = open(createMaker, { start: start })
+            compare([part(dialog, "createName").text, part(dialog, "createFolder").text], [name, place])
+            dialog.close()
+        }
+    }
+    function test_a_repository_is_created_as_it_was_chosen() {
+        const dialog = open(createMaker)
+        type(dialog, "createName", "raft")
+        type(dialog, "createAbout", "Wood")
+        press(dialog, "createReadme")
+        part(dialog, "createIgnore").asked(1)
+        part(dialog, "createLicence").asked(1)
+        verify(part(dialog, "createTarget").text.includes("/boats/raft"))
+        press(dialog, "createCreate")
+        compare(Repository.calls, ["create raft Wood /boats true 1 1"])
+        tryVerify(() => !dialog.visible)
+    }
+    function test_one_that_is_there_is_offered_to_be_added() {
+        const dialog = open(createMaker, { start: "/boats/lamp" })
+        press(dialog, "createCreate")
+        verify(dialog.visible && dialog.problem.length > 0)
+        press(dialog, "createExisting")
+        compare(wanted, ["add-repository /boats/lamp"])
+    }
+
+    // --- Clone ---
+
+    function test_an_address_that_was_handed_over_waits_for_the_user() {
+        Accounts.signIn("mara", "git.example")
+        const dialog = open(cloneMaker, { start: "https://git.example/harbour/lamp" })
+        compare(part(dialog, "cloneAddress").text, "https://git.example/harbour/lamp")
+        compare(Repository.calls, [], "nothing runs by itself")
+        press(dialog, "cloneGo")
+        compare(Repository.calls[0].trim(), "clone https://git.example/harbour/lamp /boats")
+    }
+    function test_without_an_account_there_is_only_the_address() {
+        const dialog = open(cloneMaker)
+        verify(!part(dialog, "cloneTabs").visible && part(dialog, "cloneAddress").visible)
+        verify(!part(dialog, "cloneGo").enabled)
+        press(dialog, "cloneSignIn")
+        compare(wanted, ["sign-in "])
+        Accounts.signIn("mara", "git.example")
+        verify(part(dialog, "cloneTabs").visible && part(dialog, "cloneList").visible, "the list is there at once")
+    }
+    function test_one_of_the_list_is_cloned_with_its_account() {
+        Accounts.signIn("mara", "git.example")
+        const dialog = open(cloneMaker)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["load mara@git.example", "clone https://git.example/mara/oar /boats mara@git.example"])
+        verify(part(dialog, "cloneProgress").visible && !part(dialog, "cloneList").visible)
+    }
+    function test_a_clone_is_stopped_by_its_button() {
+        const dialog = open(cloneMaker, { start: "harbour/lamp" })
+        press(dialog, "cloneGo")
+        press(dialog, "cloneCancel")
+        compare(Repository.calls[1], "stop")
+        verify(dialog.visible && !part(dialog, "cloneCancel").enabled)
+        compare(part(dialog, "cloneWords").text, "Stopping…")
+    }
+    function test_what_went_wrong_has_its_ways_out() {
+        const dialog = open(cloneMaker, { start: "harbour/lamp" })
+        dialog.cloner.problem = "Sign in to git.example to go on."
+        dialog.cloner.needsSignIn = true
+        press(dialog, "cloneNeedsSignIn")
+        compare(wanted, ["sign-in "])
+        compare(part(dialog, "cloneAddress").text, "harbour/lamp", "what was typed stays")
+    }
+    function test_a_list_that_is_not_whole_says_so() {
+        Accounts.signIn("mara", "git.example")
+        const dialog = open(cloneMaker)
+        dialog.remotes.leftOut = 3
+        dialog.remotes.problem = "The server can't be reached."
+        verify(part(dialog, "cloneLeftOut").visible && part(dialog, "cloneListProblem").visible)
+        press(dialog, "cloneListAgain")
+        compare(Repository.calls, ["load mara@git.example", "load mara@git.example"])
+    }
+
+    // --- Publish ---
+
+    function test_it_is_published_privately_unless_the_user_wants_otherwise() {
+        Accounts.signIn("mara", "git.example")
+        const dialog = open(publishMaker)
+        compare(part(dialog, "publishName").text, "lamp")
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["owners mara@git.example", "publish 0 lamp  private false"])
+        verify(part(dialog, "publishBusy").visible)
+        press(dialog, "publishCancel")
+        compare(Repository.calls[2], "stop")
+        dialog.publisher.finished()
+        tryVerify(() => !dialog.visible)
+    }
+    function test_who_sees_it_is_chosen_or_said() {
+        Accounts.signIn("mara", "git.example")
+        const dialog = open(publishMaker)
+        const visibility = part(dialog, "publishVisibility")
+        compare(visibility.choices.length, 2)
+        dialog.publisher.hasInternal = true
+        compare([visibility.choices.length, visibility.currentIndex], [3, 0])
+        visibility.asked(2)
+        compare(dialog.visibility, "public")
+        part(dialog, "publishOwner").asked(1)
+        verify(!visibility.visible && part(dialog, "publishAlwaysPublic").visible)
+    }
+    function test_publishing_needs_a_sign_in() {
+        const dialog = open(publishMaker)
+        verify(!part(dialog, "publishPublish").visible && !part(dialog, "publishName").visible)
+        keyClick(Qt.Key_Return)
+        compare(wanted, ["sign-in "])
+        Accounts.signIn("mara", "git.example")
+        verify(part(dialog, "publishPublish").enabled)
+    }
+
+    // --- One of the list ---
+
+    function test_a_missing_one_is_found_cloned_or_removed() {
+        let dialog = open(locateMaker, { start: "1" })
+        compare(dialog.title, "Find lamp")
+        type(dialog, "locateFolder", "/lake/lamp")
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["locate 1 /lake/lamp"])
+        dialog = open(locateMaker, { start: "1" })
+        press(dialog, "locateClone")
+        compare(Repository.calls[1], "clone again 1")
+        verify(part(dialog, "locateProgress").visible && !part(dialog, "locateFind").visible)
+        press(dialog, "locateStop")
+        compare(Repository.calls[2], "stop")
+        dialog.close()
+        dialog = open(locateMaker, { start: "2" })
+        verify(!part(dialog, "locateClone").visible, "nobody knows from where")
+        press(dialog, "locateRemove")
+        compare(Repository.calls[3], "remove 2 false")
+    }
+    function test_removing_says_what_becomes_of_the_folder() {
+        const dialog = open(removeMaker, { start: "1" })
+        verify(part(dialog, "removeText").text.includes("stays where it is") && !dialog.trashes)
+        press(dialog, "removeTrash")
+        verify(part(dialog, "removeText").text.includes("trash") && dialog.trashes)
+        press(dialog, "removeRemove")
+        compare(Repository.calls, ["remove 1 true"])
+    }
+    function test_enter_removes_from_the_list_alone() {
+        open(removeMaker, { start: "1" })
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["remove 1 false"])
+    }
+    function test_another_name() {
+        const dialog = open(renameMaker, { start: "1" })
+        compare(part(dialog, "renameName").text, "lamp")
+        type(dialog, "renameName", "Lighthouse")
+        keyClick(Qt.Key_Return)
+        compare(Repository.calls, ["rename 1 Lighthouse"])
+    }
+
+    // --- Trust ---
+
+    function test_trust_is_given_only_by_its_own_button() {
+        Repository.questionFolder = "/boats/<b>lamp</b>"
+        Repository.questionPrograms = ["The hook /boats/lamp/.git/hooks/pre-commit"]
+        let dialog = open(trustMaker)
+        compare(part(dialog, "trustFolder").textFormat, Text.PlainText)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => !dialog.visible)
+        compare(Repository.calls, ["answer false"], "Enter is Cancel here")
+        dialog = open(trustMaker)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !dialog.visible)
+        dialog = open(trustMaker)
+        press(dialog, "trustTrust")
+        tryVerify(() => !dialog.visible)
+        compare(Repository.calls, ["answer false", "answer false", "answer true"])
+    }
+}

@@ -19,8 +19,29 @@ use std::{
 include!("../qml_module.rs");
 
 /// The objects of the bridge that have a stand-in, and whether there is one of each.
-const STAND_INS: [(&str, bool); 6] =
-    [("Commands", true), ("Notices", true), ("Session", true), ("Shell", true), ("ShortcutList", false), ("WindowFrame", true)];
+const STAND_INS: [(&str, bool); 21] = [
+    ("Accounts", true),
+    ("Cloner", false),
+    ("CodeLine", false),
+    ("Commands", true),
+    ("DiffList", false),
+    ("FolderPicker", false),
+    ("Identity", false),
+    ("Notices", true),
+    ("Publisher", false),
+    ("Questions", true),
+    ("RemoteButton", true),
+    ("RemoteList", false),
+    ("Repository", true),
+    ("RepositoryFinder", false),
+    ("RepositoryList", false),
+    ("RepositoryMaker", false),
+    ("Session", true),
+    ("Shell", true),
+    ("ShortcutList", false),
+    ("SignIn", false),
+    ("WindowFrame", true),
+];
 
 macro_rules! qml_tests {
     ($($name:ident $file:literal)*) => {
@@ -37,6 +58,7 @@ qml_tests! {
     basics "tst_Basics.qml"
     buttons "tst_Buttons.qml"
     choices "tst_Choices.qml"
+    diff "tst_Diff.qml"
     failure "tst_Failure.qml"
     fields "tst_Fields.qml"
     list_pane "tst_ListPane.qml"
@@ -44,6 +66,9 @@ qml_tests! {
     menus "tst_Menus.qml"
     parts "tst_Parts.qml"
     popups "tst_Popups.qml"
+    remote "tst_Remote.qml"
+    repositories "tst_Repositories.qml"
+    start "tst_Start.qml"
     theme "tst_Theme.qml"
     window_body "tst_Window.qml"
 }
@@ -304,12 +329,14 @@ fn stand_in(name: &str) -> Members {
 #[test]
 fn the_stand_ins_are_what_the_bridge_is() {
     let mut real = real_objects();
-    for (name, is_singleton) in STAND_INS {
-        if is_singleton {
+    for (name, _) in STAND_INS {
+        if name != "ShortcutList" {
             let real = real.remove(name).unwrap_or_else(|| panic!("the bridge has no {name}"));
             // A signal that a stand-in has no use for is the notice of a property: QML's own do that there.
             let of_properties = |(name, kind): &(String, String)| kind == "signal()" && name.ends_with("Changed");
-            let real: Members = real.into_iter().filter(|member| !of_properties(member)).collect();
+            // What every list model has of Qt's.
+            let of_models = |name: &str| ["data", "roleNames", "rowCount"].contains(&name);
+            let real: Members = real.into_iter().filter(|member| !of_properties(member) && !of_models(&member.0)).collect();
             let ours: Members = stand_in(name).into_iter().filter(|member| !of_properties(member)).collect();
             assert_eq!(ours, real, "{name}");
         }

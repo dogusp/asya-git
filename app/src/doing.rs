@@ -1,0 +1,430 @@
+//! Carrying out what changes the open repository, for every screen: [`run`] gives a command to the core and shows what came of it. Nothing that the
+//! core answers is lost: its sentence becomes the banner with "Undo", its notes stand there too, its questions are asked ([`crate::questions`]), and a
+//! failure is told with the ways out that can be gone from here.
+
+use std::{
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::{Duration, SystemTime},
+};
+
+use asya_for_git_core::{Ask, Carry, Command, Done, LockFile, Note, Outcome, Pull, Repo, Side, Switch};
+use asya_for_git_model::{Failure, FailureKind, RepoPath, RepositoryId, WayOut};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    desk,
+    notices::{self, Act, Banner, Kind},
+    open,
+    questions::{self, Question},
+    running, signing,
+};
+
+/// What runs, in the order in which it was asked for, so that the toolbar can stop it.
+static STOPS: Mutex<Vec<(RepositoryId, CancellationToken)>> = Mutex::new(Vec::new());
+
+/// Gives a command to the repository that is open.
+pub fn run(command: Command) {
+    if let Some(repo) = open::repo() {
+        run_in(repo, command);
+    }
+}
+
+/// Gives a command to this repository: the one that was open when the user was asked.
+pub fn run_in(repo: Repo, command: Command) {
+    run_all(repo, vec![command], |_| {});
+}
+
+/// The same, and says at the end whether it was done. `ended` is called on a thread of Tokio's.
+pub fn run_then(repo: Repo, command: Command, ended: impl FnOnce(bool) + Send + 'static) {
+    run_all(repo, vec![command], ended);
+}
+
+/// One after the other, until one is not done.
+fn run_all(repo: Repo, commands: Vec<Command>, ended: impl FnOnce(bool) + Send + 'static) {
+    let Some(words) = commands.first().map(Command::words) else { return };
+    notices::action_begins();
+    let running = running::begin(words);
+    let stop = running.stop();
+    STOPS.lock().unwrap_or_else(PoisonError::into_inner).push((repo.id(), stop.clone()));
+    desk::spawn(async move {
+        let mut is_done = true;
+        for command in commands {
+            let answer = repo.run(command.clone(), stop.clone()).await;
+            is_done = matches!(answer, Ok(Outcome::Done(_)));
+            tell(&repo, &command, answer);
+            if !is_done {
+                break;
+            }
+        }
+        ended(is_done);
+        // A clone of the token is equal to none, so those that ended are known by being cancelled now.
+        stop.cancel();
+        STOPS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(_, stop)| !stop.is_cancelled());
+        // Not before all is told: the window would close over it.
+        drop(running);
+    });
+}
+
+/// Asks what runs in this repository to stop. It ends in its own orderly way.
+pub(crate) fn stop(id: RepositoryId) {
+    let stops = STOPS.lock().unwrap_or_else(PoisonError::into_inner);
+    let first = stops.iter().find(|(of, stop)| *of == id && !stop.is_cancelled()).map(|(_, stop)| stop.clone());
+    drop(stops);
+    if let Some(stop) = first {
+        stop.cancel();
+    }
+}
+
+fn tell(repo: &Repo, command: &Command, answer: Result<Outcome, Failure>) {
+    match answer {
+        Ok(Outcome::Done(done)) => tell_done(repo, command, done),
+        Ok(Outcome::Ask(ask)) => decide(repo, command, ask),
+        Err(failure) => notices::failed(not_done(command), &failure, &ways(repo, command, &failure)),
+    }
+}
+
+fn tell_done(repo: &Repo, command: &Command, done: Done) {
+    // What can be taken back is always told, or nobody would find the way.
+    let own = if done.words.is_empty() && done.undo.is_some() { was_done(command) } else { "" };
+    let (words, warns) = sentences(if own.is_empty() { &done.words } else { own }, &done.notes);
+    if !words.is_empty() {
+        let mut banner = Banner::new(if warns { Kind::Warning } else { Kind::Done }, words);
+        if let Some(number) = done.undo {
+            banner = banner.with_action("Undo", again(repo, Command::TakeBack(number)));
+        }
+        notices::show(banner);
+    }
+    // The text of Git or the service has its place in the dialog.
+    for Note { text, failure } in &done.notes {
+        if let Some(failure) = failure.as_ref().filter(|failure| !failure.details.is_empty()) {
+            notices::failed(text, failure, &[]);
+        }
+    }
+    if let Some(ask) = done.ask {
+        decide(repo, &left_of(command), ask);
+    }
+}
+
+/// What is still to be done of a command that was done in part. A branch that was made is not made again, only gone to.
+fn left_of(command: &Command) -> Command {
+    match command {
+        Command::CreateBranch { name, .. } => Command::Switch { to: Switch::Branch(name.clone()), carry: None },
+        other => other.clone(),
+    }
+}
+
+/// What can be taken back and the core has no words for. A new commit stands under the box for the next one, with its own "Undo".
+const fn was_done(command: &Command) -> &'static str {
+    match command {
+        Command::Commit(_, options) if options.amend.is_some() => "The last commit was changed.",
+        Command::Discard(_) | Command::DiscardForGood(_) | Command::DiscardLines { .. } => "The changes were discarded.",
+        _ => "",
+    }
+}
+
+/// What the banner says, and whether something in it has to be looked after.
+fn sentences(words: &str, notes: &[Note]) -> (String, bool) {
+    let mut all = Vec::new();
+    if !words.is_empty() {
+        all.push(words.to_owned());
+    }
+    for note in notes {
+        all.push(note.text.clone());
+        all.extend(note.failure.as_ref().map(ToString::to_string));
+    }
+    (all.join(" "), !notes.is_empty())
+}
+
+/// The command once more, or another one, in the same repository.
+fn again(repo: &Repo, command: Command) -> Act {
+    let repo = repo.clone();
+    std::sync::Arc::new(move || run_in(repo.clone(), command.clone()))
+}
+
+/// What did not happen, and what became of the work.
+const fn not_done(command: &Command) -> &'static str {
+    match command {
+        Command::Commit(..) => "The commit was not made. Your message and changes are still here.",
+        Command::UndoCommit(_) => "The commit was not undone.",
+        Command::Discard(_) | Command::DiscardForGood(_) | Command::DiscardLines { .. } => "The changes were not discarded.",
+        Command::Switch { .. } => "The branch was not switched.",
+        Command::CreateBranch { .. } => "The branch was not created.",
+        Command::RenameBranch { .. } => "The branch was not renamed.",
+        Command::DeleteBranch(_) | Command::DeleteRemoteBranch(..) => "The branch was not deleted.",
+        Command::CheckOutPullRequest(..) => "The pull request was not checked out.",
+        Command::Stash { .. } => "The changes were not put aside.",
+        Command::Unstash(_) => "The stashed changes were not brought back. They are still put aside.",
+        Command::DropStash(_) => "The stashed changes were not discarded.",
+        Command::Fetch(_) => "Nothing was fetched.",
+        Command::Pull(_) => "The branch was not pulled.",
+        Command::Push { .. } | Command::ForcePush { .. } => "The branch was not pushed. Your commits are still here.",
+        Command::Publish(..) => "The branch was not published. Your commits are still here.",
+        Command::PushTags(..) => "The tags were not pushed.",
+        Command::Merge { .. } => "The branch was not merged.",
+        Command::Rebase(_) => "The branch was not rebased.",
+        Command::CherryPick(..) => "The commits were not copied.",
+        Command::Revert(_) => "The commits were not reverted.",
+        Command::Rewrite { .. } => "The commits were not changed.",
+        Command::Reset { .. } => "The branch was not reset.",
+        Command::GoOn { .. } | Command::Skip(_) => "It did not go on, and still waits.",
+        Command::GiveUp(_) => "It was not given up, and still waits.",
+        Command::Ignore(_) => "The files are not ignored.",
+        Command::TakeBack(_) => "It was not taken back.",
+        Command::RemoveLock(_) => "The lock was not removed.",
+        _ => "That did not work.",
+    }
+}
+
+/// The same without the hooks, for those that have a way to leave them out.
+fn without_hooks(command: &Command) -> Option<Command> {
+    match command {
+        Command::Commit(text, options) => {
+            Some(Command::Commit(text.clone(), asya_for_git_core::CommitOptions { without_hooks: true, ..options.clone() }))
+        }
+        Command::Push { branch, .. } => Some(Command::Push { branch: branch.clone(), without_hooks: true }),
+        Command::GoOn { waiting, message, .. } => {
+            Some(Command::GoOn { waiting: waiting.clone(), message: message.clone(), without_hooks: true })
+        }
+        _ => None,
+    }
+}
+
+/// The ways out that can be gone from here. Whoever shows them takes those that the failure has.
+fn ways(repo: &Repo, command: &Command, failure: &Failure) -> Vec<(WayOut, Act)> {
+    let mut ways = vec![
+        (WayOut::Pull, again(repo, Command::Pull(None))),
+        (WayOut::Fetch, again(repo, Command::Fetch(None))),
+        (WayOut::Stash, again(repo, Command::Stash { replace: false })),
+    ];
+    // What the user saw is over; the same again would only fail again.
+    if failure.kind != FailureKind::ChangedMeanwhile {
+        ways.push((WayOut::Retry, again(repo, command.clone())));
+    }
+    if let Some(command) = without_hooks(command) {
+        ways.push((WayOut::WithoutHooks, again(repo, command)));
+    }
+    let account = repo.account().map(|id| signing::account_key(&id));
+    ways.push(match account {
+        Some(key) => (WayOut::SignIn, std::sync::Arc::new(move || open::want("sign-in-again", key.clone()))),
+        None => (WayOut::SignIn, std::sync::Arc::new(|| open::want("sign-in", ""))),
+    });
+    match &failure.kind {
+        FailureKind::BranchElsewhere(folder) => {
+            let (id, folder) = (repo.id(), folder.clone());
+            ways.push((WayOut::OpenWorktree, std::sync::Arc::new(move || open::open_worktree(id, folder.clone()))));
+        }
+        FailureKind::RepositoryGone(_) => {
+            let id = repo.id();
+            ways.push((WayOut::Locate, std::sync::Arc::new(move || open::want("locate-repository", id.0.to_string()))));
+        }
+        FailureKind::Locked(path) => {
+            let (repo, path) = (repo.clone(), path.clone());
+            ways.push((WayOut::RemoveLock, std::sync::Arc::new(move || look_at_lock(&repo, path.clone()))));
+        }
+        FailureKind::NoIdentity => ways.push((WayOut::SetIdentity, std::sync::Arc::new(|| open::want("set-identity", "")))),
+        _ => {}
+    }
+    ways
+}
+
+/// Asks before a lock is removed: it may belong to a program that is still at work.
+fn look_at_lock(repo: &Repo, path: PathBuf) {
+    let repo = repo.clone();
+    desk::spawn(async move {
+        match repo.lock(path).await {
+            Ok(Some(lock)) => questions::ask(lock_question(&repo, lock)),
+            Ok(None) => notices::show(Banner::new(Kind::Done, "The lock is gone already. Try it again.")),
+            Err(failure) => notices::failed("The lock could not be looked at.", &failure, &[]),
+        }
+    });
+}
+
+fn lock_question(repo: &Repo, lock: LockFile) -> Question {
+    let age = SystemTime::now().duration_since(lock.written).unwrap_or_default();
+    let text = format!(
+        "{} is from {}. Another program may still be working in this repository. Remove the lock only if none is.",
+        lock.path.display(),
+        ago(age)
+    );
+    let act = again(repo, Command::RemoveLock(lock));
+    Question::new("Remove the lock?", text).deleting("Remove the lock", move || act()).of(repo.id())
+}
+
+/// How long something is ago: "4 minutes ago".
+pub(crate) fn ago(age: Duration) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    let of = |number: u64, one: &str| format!("{number} {one}{} ago", if number == 1 { "" } else { "s" });
+    match age.as_secs() {
+        0..MINUTE => "just now".to_owned(),
+        seconds @ MINUTE..HOUR => of(seconds / MINUTE, "minute"),
+        seconds @ HOUR..DAY => of(seconds / HOUR, "hour"),
+        seconds => of(seconds / DAY, "day"),
+    }
+}
+
+/// "1 file", "3 files".
+pub(crate) fn files(number: usize) -> String {
+    format!("{number} {}", if number == 1 { "file" } else { "files" })
+}
+
+/// "1 commit", "3 commits".
+pub(crate) fn commits(number: usize) -> String {
+    format!("{number} {}", if number == 1 { "commit" } else { "commits" })
+}
+
+fn names(paths: &[RepoPath]) -> Vec<String> {
+    paths.iter().map(ToString::to_string).collect()
+}
+
+/// Asks what the core wants to know. Every answer runs in the repository that was asked about.
+fn decide(repo: &Repo, command: &Command, ask: Ask) {
+    questions::ask(question(repo, command, ask).of(repo.id()));
+}
+
+/// What one answer runs.
+fn runs(repo: &Repo, commands: Vec<Command>) -> impl Fn() + Send + Sync + 'static {
+    let repo = repo.clone();
+    move || run_all(repo.clone(), commands.clone(), |_| {})
+}
+
+fn with_carry(command: &Command, carry: Carry) -> Command {
+    match command.clone() {
+        Command::Switch { to, .. } => Command::Switch { to, carry: Some(carry) },
+        other => other,
+    }
+}
+
+fn question(repo: &Repo, command: &Command, ask: Ask) -> Question {
+    match ask {
+        Ask::Changes => Question::new("Take your changes with you?", "You have changes that are not committed. They can come along, or be put aside on this branch until you are back.")
+            .way("Put them aside", runs(repo, vec![with_carry(command, Carry::Stash { replace: false })]))
+            .way("Bring them along", runs(repo, vec![with_carry(command, Carry::Bring)])),
+        Ask::ReplaceStash(then) => Question::new(
+            "Replace the stashed changes?",
+            "This branch has changes put aside already, and keeps one set of them. The older ones go; right afterwards that can be taken back.",
+        )
+        .deleting("Replace", runs(repo, vec![*then])),
+        Ask::NoTrash { files: left, then } => Question::new(
+            format!("Discard {} for good?", files(left.len())),
+            "There is no trash for them here, so nobody can bring them back.",
+        )
+        .about(names(&left))
+        .deleting("Discard for good", runs(repo, vec![*then])),
+        Ask::NoTrashForWorktree => {
+            let then = match command.clone() {
+                Command::RemoveWorktree { folder, told, .. } => Command::RemoveWorktree { folder, told, for_good: true },
+                other => other,
+            };
+            Question::new("Delete the worktree for good?", "There is no trash for its folder, so nobody can bring it back.")
+                .deleting("Delete for good", runs(repo, vec![then]))
+        }
+        Ask::WorktreeLocked(reason) => {
+            let why = reason.filter(|reason| !reason.trim().is_empty()).map(|reason| format!(" The reason: {reason}")).unwrap_or_default();
+            let question = Question::new("Unlock the worktree?", format!("Somebody locked it so that it stays.{why}"));
+            match command {
+                Command::RemoveWorktree { folder, .. } | Command::MoveWorktree { from: folder, .. } => {
+                    question.way("Unlock and go on", runs(repo, vec![Command::LockWorktree(folder.clone(), None), command.clone()]))
+                }
+                _ => question.leaving("Close"),
+            }
+        }
+        Ask::Diverged { ahead, behind } => Question::new(
+            "Merge or rebase?",
+            format!(
+                "You have {} that are not at the remote, and it has {} that are not here. A merge joins both with one more commit; a rebase makes yours again after the others.",
+                commits(ahead as usize),
+                commits(behind as usize)
+            ),
+        )
+        .way("Merge", runs(repo, vec![Command::Pull(Some(Pull::Merge))]))
+        .way("Rebase", runs(repo, vec![Command::Pull(Some(Pull::Rebase))])),
+        Ask::Solve { conflicts, why } => solve(repo, &conflicts, why.as_ref()),
+        Ask::Marks(left) => Question::new(
+            format!("Take {} with marks of a conflict?", files(left.len())),
+            "They still have lines like <<<<<<< in them. Taken as they are, these lines go into the commit.",
+        )
+        .about(names(&left))
+        .deleting("Take them anyway", runs(repo, vec![Command::MarkSolved { files: left, anyway: true }]))
+        .leaving("Look again"),
+        Ask::ChooseSide(left) => {
+            let all = |side: Side| left.iter().map(|path| Command::SolveWith(path.clone(), side)).collect::<Vec<_>>();
+            Question::new("Which side?", "These submodules are not checked out here, so one side has to be taken.")
+                .about(names(&left))
+                .way("That of this branch", runs(repo, all(Side::Ours)))
+                .way("That of the other one", runs(repo, all(Side::Theirs)))
+        }
+    }
+}
+
+fn solve(repo: &Repo, conflicts: &[RepoPath], why: Option<&Failure>) -> Question {
+    let (title, text) = if conflicts.is_empty() {
+        let why = why.map(ToString::to_string).unwrap_or_default();
+        ("It waits for you".to_owned(), format!("{why} Nothing is lost: it goes on from here, or can be given up."))
+    } else {
+        let what =
+            if conflicts.len() == 1 { "1 file has a conflict".to_owned() } else { format!("{} have conflicts", files(conflicts.len())) };
+        (what, "Both sides changed the same lines. They are marked in the list of changes; until they are solved it waits.".to_owned())
+    };
+    let question = Question::new(title, text).about(names(conflicts)).leaving("Solve it");
+    match repo.waiting() {
+        Some(waiting) => question.deleting("Give it up", runs(repo, vec![Command::GiveUp(waiting)])),
+        None => question,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asya_for_git_core::CommitOptions;
+    use asya_for_git_model::{BranchName, CommitText};
+
+    use super::*;
+
+    fn note(text: &str, failure: Option<Failure>) -> Note {
+        Note { text: text.into(), failure }
+    }
+
+    #[test]
+    fn notes_always_stand_in_the_banner() {
+        assert_eq!(sentences("", &[]), (String::new(), false));
+        assert_eq!(sentences("Pushed to origin.", &[]), ("Pushed to origin.".into(), false));
+        let left = [note("A file stayed.", None), note("The tag was not pushed.", Some(Failure::new(FailureKind::Cancelled)))];
+        let (words, warns) = sentences("", &left);
+        assert!(warns && words.starts_with("A file stayed. The tag was not pushed. "), "{words}");
+    }
+
+    #[test]
+    fn hooks_are_left_out_only_where_that_is_possible() {
+        let commit = Command::Commit(CommitText::default(), CommitOptions { sign_off: true, ..CommitOptions::default() });
+        let Some(Command::Commit(_, options)) = without_hooks(&commit) else { panic!("a commit has hooks") };
+        assert!(options.without_hooks && options.sign_off, "what else was chosen stays");
+        let push = Command::Push { branch: BranchName::new("main").unwrap(), without_hooks: false };
+        assert!(matches!(without_hooks(&push), Some(Command::Push { without_hooks: true, .. })));
+        assert_eq!(without_hooks(&Command::Fetch(None)), None);
+    }
+
+    #[test]
+    fn a_branch_that_was_made_is_only_gone_to() {
+        let name = BranchName::new("longer-bow").unwrap();
+        let create = Command::CreateBranch { name: name.clone(), from: None, follow: false, switch: None };
+        assert_eq!(left_of(&create), Command::Switch { to: Switch::Branch(name), carry: None });
+    }
+
+    #[test]
+    fn the_answer_about_open_changes_goes_into_the_switch() {
+        let to = Switch::Branch(BranchName::new("longer-bow").unwrap());
+        let switch = Command::Switch { to: to.clone(), carry: None };
+        assert_eq!(with_carry(&switch, Carry::Bring), Command::Switch { to, carry: Some(Carry::Bring) });
+    }
+
+    #[test]
+    fn time_is_told_in_words() {
+        let ago = |seconds| ago(Duration::from_secs(seconds));
+        assert_eq!(
+            [ago(59), ago(60), ago(240), ago(7200), ago(86_400)],
+            ["just now", "1 minute ago", "4 minutes ago", "2 hours ago", "1 day ago"]
+        );
+    }
+}

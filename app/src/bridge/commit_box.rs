@@ -1,0 +1,479 @@
+//! `CommitBox`: the box for the next commit, and the last one under it. What is decided is in `committing.rs`.
+
+use core::pin::Pin;
+use std::{path::PathBuf, time::SystemTime};
+
+use asya_for_git_core::{CommitRow, Event, HistoryOf, Part, Repo};
+use asya_for_git_model::{Failure, ObjectId, RepositoryId, Rules};
+use asya_for_git_store::Draft;
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::{QString, QStringList};
+
+use super::values::texts;
+use crate::{
+    asking::Asking,
+    committing::{self, Known, Typed},
+    desk::{self, News},
+    doing, open,
+    questions::{self, Question},
+};
+
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        /// Text.
+        type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qstringlist.h");
+        /// Texts.
+        type QStringList = cxx_qt_lib::QStringList;
+    }
+
+    #[auto_cxx_name]
+    extern "RustQt" {
+        #[qobject]
+        #[qml_element]
+        #[qml_singleton]
+        #[qproperty(QString, words, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, branch, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, reason, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, suggested, READ, NOTIFY = shown_changed)]
+        #[qproperty(QStringList, warnings, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, no_identity, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, author, READ, NOTIFY = shown_changed)]
+        #[qproperty(QStringList, co_authors, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, waiting, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, can_amend, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, amending, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, without_hooks, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, sign_off, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, empty, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, last_summary, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, last_when, READ, NOTIFY = shown_changed)]
+        type CommitBox = super::CommitBoxRust;
+
+        /// Something of it is another than before.
+        #[qsignal]
+        fn shown_changed(self: Pin<&mut CommitBox>);
+
+        /// The fields get another text than what was typed: of another repository, of a commit that was undone or is changed, or none after a commit.
+        #[qsignal]
+        fn filled(self: Pin<&mut CommitBox>, summary: &QString, description: &QString);
+
+        /// Has `filled` told again, for fields that are made now.
+        #[qinvokable]
+        fn fill(self: Pin<&mut CommitBox>);
+
+        /// What stands in the fields now.
+        #[qinvokable]
+        fn typed(self: Pin<&mut CommitBox>, summary: &QString, description: &QString);
+
+        /// Adds somebody written as `Name <address>`. What is wrong with it, or nothing.
+        #[qinvokable]
+        fn add_co_author(self: Pin<&mut CommitBox>, person: &QString) -> QString;
+        #[qinvokable]
+        fn remove_co_author(self: Pin<&mut CommitBox>, place: i32);
+
+        /// Turns one of these on or off: "amend", "without-hooks", "sign-off", "empty".
+        #[qinvokable]
+        fn set_option(self: Pin<&mut CommitBox>, name: &QString, is_on: bool);
+
+        /// Makes the commit, or goes on with what waits. `hidden`: how many chosen files the filter hides.
+        #[qinvokable]
+        fn commit(self: Pin<&mut CommitBox>, hidden: i32);
+
+        /// Gives up what waits, after a question.
+        #[qinvokable]
+        fn give_up(self: &CommitBox);
+
+        /// Undoes the last commit, after a question.
+        #[qinvokable]
+        fn undo(self: &CommitBox);
+    }
+
+    impl cxx_qt::Threading for CommitBox {}
+    impl cxx_qt::Initialize for CommitBox {}
+}
+
+/// Behind [`qobject::CommitBox`].
+#[derive(Default)]
+pub struct CommitBoxRust {
+    words: QString,
+    branch: QString,
+    /// Why the button can't be pressed. Empty if it can.
+    reason: QString,
+    suggested: QString,
+    warnings: QStringList,
+    no_identity: bool,
+    author: QString,
+    co_authors: QStringList,
+    waiting: bool,
+    can_amend: bool,
+    amending: bool,
+    without_hooks: bool,
+    sign_off: bool,
+    empty: bool,
+    /// Of the last commit if it can be undone; empty otherwise.
+    last_summary: QString,
+    last_when: QString,
+
+    of: Option<(RepositoryId, PathBuf)>,
+    held: Typed,
+    known: Known,
+    last: Option<CommitRow>,
+    rules: Option<Rules>,
+    /// The branch the rules are of.
+    ruled: Option<String>,
+    identity: Option<(String, String)>,
+    asked_identity: bool,
+    asking_last: Asking,
+    asking_rules: Asking,
+    asking_identity: Asking,
+}
+
+/// The newest commit of what is checked out.
+async fn newest(repo: Repo) -> Result<Option<CommitRow>, Failure> {
+    let history = repo.history(&HistoryOf::Here).await?;
+    Ok(repo.commits(&history, 0, 1).await?.pop())
+}
+
+fn draft(held: &Typed) -> Draft {
+    Draft::new(held.summary.clone(), held.description.clone(), held.co_authors.clone())
+}
+
+impl qobject::CommitBox {
+    /// Another repository or worktree, or none.
+    fn go(mut self: Pin<&mut Self>) {
+        let repo = open::repo();
+        let of = repo.as_ref().map(|repo| (repo.id(), repo.folder()));
+        if self.of == of {
+            return;
+        }
+        {
+            let mut object = self.as_mut().rust_mut();
+            (object.of, object.held, object.last) = (of, Typed::default(), None);
+            (object.rules, object.ruled, object.identity, object.asked_identity) = (None, None, None, false);
+            object.asking_last.forget();
+            object.asking_rules.forget();
+            object.asking_identity.forget();
+        }
+        self.as_mut().take_draft();
+        self.as_mut().fill();
+        self.as_mut().ask_last();
+        self.as_mut().ask_identity();
+        self.look_again();
+    }
+
+    /// The kept message, if it is another than what is held.
+    fn take_draft(mut self: Pin<&mut Self>) -> bool {
+        let kept = open::repo().and_then(|repo| repo.draft());
+        let (summary, description, co_authors) = kept.map(|draft| (draft.summary, draft.description, draft.co_authors)).unwrap_or_default();
+        let held = &self.held;
+        if (&held.summary, &held.description, &held.co_authors) == (&summary, &description, &co_authors) {
+            return false;
+        }
+        let mut object = self.as_mut().rust_mut();
+        (object.held.summary, object.held.description, object.held.co_authors) = (summary, description, co_authors);
+        true
+    }
+
+    fn fill(self: Pin<&mut Self>) {
+        let (summary, description) = (QString::from(&self.held.summary), QString::from(&self.held.description));
+        self.filled(&summary, &description);
+    }
+
+    fn ask_last(mut self: Pin<&mut Self>) {
+        let Some(repo) = open::repo() else { return };
+        let thread = self.qt_thread();
+        self.as_mut().rust_mut().asking_last.ask(thread, newest(repo), |mut object, last| {
+            // Without commits there is none, and what can't be read can't be undone.
+            object.as_mut().rust_mut().last = last.ok().flatten();
+            object.look_again();
+        });
+    }
+
+    fn ask_identity(mut self: Pin<&mut Self>) {
+        let Some(repo) = open::repo() else { return };
+        let thread = self.qt_thread();
+        self.as_mut().rust_mut().asking_identity.ask(thread, async move { repo.identity().await }, |mut object, identity| {
+            if let Ok(identity) = identity {
+                let mut object = object.as_mut().rust_mut();
+                object.identity = identity.name.zip(identity.email).map(|(name, email)| (name.value, email.value));
+                object.asked_identity = true;
+            }
+            object.look_again();
+        });
+    }
+
+    /// The rules of a branch are asked for once it is checked out.
+    fn ask_rules(mut self: Pin<&mut Self>) {
+        let Some(repo) = open::repo() else { return };
+        if self.ruled == self.known.branch {
+            return;
+        }
+        {
+            let mut object = self.as_mut().rust_mut();
+            (object.ruled, object.rules) = (object.known.branch.clone(), None);
+        }
+        let thread = self.qt_thread();
+        self.as_mut().rust_mut().asking_rules.ask(thread, async move { repo.rules().await }, |mut object, rules| {
+            // Without a sign-in, or offline, there is nothing to warn of.
+            object.as_mut().rust_mut().rules = rules.ok();
+            object.look_again();
+        });
+    }
+
+    fn look_again(mut self: Pin<&mut Self>) {
+        let repo = open::repo();
+        let status = repo.as_ref().and_then(Repo::status);
+        let known = repo.as_ref().zip(status.as_deref()).map(|(repo, status)| committing::known(repo, status)).unwrap_or_default();
+        self.as_mut().rust_mut().known = known;
+        if status.is_some() {
+            self.as_mut().ask_rules();
+        }
+        {
+            let mut object = self.as_mut().rust_mut();
+            let button = committing::button(&object.known, &object.held);
+            let has_identity = !object.asked_identity || object.identity.is_some();
+            let warnings = committing::warnings(&object.held, object.known.branch.as_deref(), object.rules.as_ref(), has_identity);
+            object.words = QString::from(&button.words);
+            object.branch = QString::from(&button.branch);
+            object.reason = QString::from(&button.reason);
+            object.suggested = QString::from(&committing::suggested(object.known.only.as_ref().filter(|_| object.held.amends.is_none())));
+            object.warnings = texts(warnings.iter().map(String::as_str));
+            object.no_identity = !has_identity;
+            object.author = QString::from(object.identity.as_ref().map(|(name, _)| name.as_str()).unwrap_or_default());
+            object.co_authors = texts(object.held.co_authors.iter().map(String::as_str));
+            object.waiting = object.known.waits.is_some();
+            object.can_amend = object.last.is_some() && object.known.waits.is_none();
+            object.amending = object.held.amends.is_some();
+            (object.without_hooks, object.sign_off, object.empty) = (object.held.without_hooks, object.held.sign_off, object.held.empty);
+            let last = object.last.as_ref().filter(|last| last.is_not_pushed && object.known.waits.is_none());
+            let (summary, when) = last
+                .map(|last| {
+                    let age = SystemTime::now().duration_since(last.commit.committer.time).unwrap_or_default();
+                    (last.commit.summary.clone(), doing::ago(age))
+                })
+                .unwrap_or_default();
+            object.last_summary = QString::from(&summary);
+            object.last_when = QString::from(&when);
+        }
+        self.shown_changed();
+    }
+
+    /// Keeps what is typed. While a commit is changed its own text stands in the fields, and the draft of the next one stays as it is.
+    fn keep(&self) {
+        if let Some(repo) = open::repo().filter(|_| self.held.amends.is_none()) {
+            repo.keep_draft(draft(&self.held));
+        }
+    }
+
+    fn typed(mut self: Pin<&mut Self>, summary: &QString, description: &QString) {
+        {
+            let mut object = self.as_mut().rust_mut();
+            (object.held.summary, object.held.description) = (summary.to_string(), description.to_string());
+        }
+        self.keep();
+        self.look_again();
+    }
+
+    fn add_co_author(mut self: Pin<&mut Self>, person: &QString) -> QString {
+        let person = match committing::person(&person.to_string()) {
+            Ok(person) => format!("{} <{}>", person.name, person.email),
+            Err(problem) => return QString::from(problem),
+        };
+        if !self.held.co_authors.contains(&person) {
+            self.as_mut().rust_mut().held.co_authors.push(person);
+            self.keep();
+            self.look_again();
+        }
+        QString::default()
+    }
+
+    fn remove_co_author(mut self: Pin<&mut Self>, place: i32) {
+        let Some(place) = usize::try_from(place).ok().filter(|place| *place < self.held.co_authors.len()) else { return };
+        self.as_mut().rust_mut().held.co_authors.remove(place);
+        self.keep();
+        self.look_again();
+    }
+
+    fn set_option(mut self: Pin<&mut Self>, name: &QString, is_on: bool) {
+        match name.to_string().as_str() {
+            "amend" => return self.amend(is_on),
+            "without-hooks" => self.as_mut().rust_mut().held.without_hooks = is_on,
+            "sign-off" => self.as_mut().rust_mut().held.sign_off = is_on,
+            "empty" => self.as_mut().rust_mut().held.empty = is_on,
+            _ => return,
+        }
+        self.look_again();
+    }
+
+    fn amend(mut self: Pin<&mut Self>, is_on: bool) {
+        if !is_on {
+            self.end_amending();
+            return;
+        }
+        let Some(last) = self.last.clone() else { return };
+        if last.is_not_pushed {
+            self.begin_amending(&last.commit.id);
+            return;
+        }
+        let (thread, commit) = (self.qt_thread(), last.commit.id);
+        let text = "It is at the remote already, and others may have it. Afterwards the branch has to be force pushed.";
+        let begin = move || {
+            let commit = commit.clone();
+            let _ = thread.queue(move |object| object.begin_amending(&commit));
+        };
+        let question = Question::new("Change a commit that was pushed?", text).way("Change it", begin);
+        if let Some((id, _)) = &self.of {
+            questions::ask(question.of(*id));
+        }
+        // The box of the option shows again what is so.
+        self.as_mut().shown_changed();
+    }
+
+    /// Fills the fields from the last commit, if it is still that one. The draft stays on the disk until it comes back.
+    fn begin_amending(mut self: Pin<&mut Self>, commit: &ObjectId) {
+        let Some(last) = self.last.clone().filter(|last| last.commit.id == *commit) else { return };
+        {
+            let mut object = self.as_mut().rust_mut();
+            let held = &mut object.held;
+            held.summary = last.commit.summary;
+            held.description = last.commit.body;
+            held.co_authors = last.commit.co_authors.iter().map(|person| format!("{} <{}>", person.name, person.email)).collect();
+            held.amends = Some(last.commit.id);
+        }
+        self.as_mut().fill();
+        self.look_again();
+    }
+
+    fn end_amending(mut self: Pin<&mut Self>) {
+        if self.as_mut().rust_mut().held.amends.take().is_some() && self.as_mut().take_draft() {
+            self.as_mut().fill();
+        }
+        self.look_again();
+    }
+
+    fn commit(self: Pin<&mut Self>, hidden: i32) {
+        if !self.reason.is_empty() {
+            return;
+        }
+        let Some(repo) = open::repo().filter(|repo| repo.running().is_none()) else { return };
+        if self.known.waits.is_some() {
+            committing::go_on(&self.held);
+            return;
+        }
+        let hidden = usize::try_from(hidden).unwrap_or_default();
+        if hidden == 0 || !desk::settings().prompts.commit_hidden_files {
+            self.look_at_sizes();
+            return;
+        }
+        let thread = self.qt_thread();
+        let go_on = move || {
+            let _ = thread.queue(|object| object.look_at_sizes());
+        };
+        questions::ask(committing::question_of_hidden(hidden, go_on).of(repo.id()));
+    }
+
+    /// Asks about files that the service would refuse, which are looked at beside Qt's thread, and then commits.
+    fn look_at_sizes(self: Pin<&mut Self>) {
+        let Some(repo) = open::repo() else { return };
+        let thread = self.qt_thread();
+        desk::spawn(async move {
+            let id = repo.id();
+            let large = tokio::task::spawn_blocking(move || committing::too_large(&repo)).await.unwrap_or_default();
+            let go_on = move || {
+                let _ = thread.queue(move |object| {
+                    if open::is_open(id) {
+                        object.commit_now();
+                    }
+                });
+            };
+            if large.is_empty() {
+                go_on();
+            } else {
+                questions::ask(committing::question_of_large(&large, go_on).of(id));
+            }
+        });
+    }
+
+    fn commit_now(self: Pin<&mut Self>) {
+        let Some(repo) = open::repo().filter(|repo| repo.running().is_none()) else { return };
+        // The core forgets the draft that it finds now once the commit is there; what is typed meanwhile stays.
+        self.keep();
+        let command = committing::command(&self.held, self.known.only.as_ref());
+        let (thread, amends) = (self.qt_thread(), self.held.amends.is_some());
+        let (sent, kept) = (self.held.clone(), repo.draft());
+        doing::run_then(repo.clone(), command, move |is_done| {
+            if !is_done {
+                return;
+            }
+            if let Some(kept) = kept.filter(|_| amends) {
+                // The draft was for the next commit, not for this one.
+                repo.keep_draft(kept);
+            }
+            let _ = thread.queue(move |object| object.committed(&sent));
+        });
+    }
+
+    /// It is there. The fields are emptied, but not of what was typed since, and the next commit runs its hooks again.
+    fn committed(mut self: Pin<&mut Self>, sent: &Typed) {
+        let is_same = self.held == *sent;
+        {
+            let mut object = self.as_mut().rust_mut();
+            let held = &mut object.held;
+            (held.without_hooks, held.empty, held.amends) = (false, false, None);
+        }
+        if is_same {
+            self.as_mut().take_draft();
+            self.as_mut().fill();
+        } else {
+            self.keep();
+        }
+        self.look_again();
+    }
+
+    fn give_up(&self) {
+        committing::give_up();
+    }
+
+    fn undo(&self) {
+        if let (Some(repo), Some(last)) = (open::repo(), self.last.as_ref().filter(|last| last.is_not_pushed)) {
+            committing::undo(repo, &last.commit);
+        }
+    }
+
+    /// The commit that is changed is not the last one any more: a commit from elsewhere, or a switch.
+    fn heard_refs(mut self: Pin<&mut Self>) {
+        let newest = open::repo().and_then(|repo| repo.status()).and_then(|status| status.head.commit().cloned());
+        if self.held.amends.is_some() && self.held.amends != newest {
+            self.as_mut().end_amending();
+        }
+        self.ask_last();
+    }
+}
+
+impl cxx_qt::Initialize for qobject::CommitBox {
+    fn initialize(self: Pin<&mut Self>) {
+        desk::news().listen(self.qt_thread(), |object, news| {
+            if news == News::Repository {
+                object.go();
+            }
+        });
+        open::events().listen(self.qt_thread(), |mut object, event| match event {
+            Event::Changed(id, Part::Status) if open::is_open(id) => object.look_again(),
+            Event::Changed(id, Part::Refs) if open::is_open(id) => object.heard_refs(),
+            Event::Changed(id, Part::Settings) if open::is_open(id) => object.ask_identity(),
+            Event::Running(id) if open::is_open(id) => {
+                // An undone commit gives its message back as the draft.
+                let is_idle = open::repo().is_some_and(|repo| repo.running().is_none());
+                if is_idle && object.held.amends.is_none() && object.as_mut().take_draft() {
+                    object.as_mut().fill();
+                }
+                object.look_again();
+            }
+            _ => {}
+        });
+        self.go();
+    }
+}
