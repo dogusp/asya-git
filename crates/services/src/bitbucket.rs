@@ -16,7 +16,7 @@ mod pulls;
 mod rules;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
@@ -34,7 +34,7 @@ use crate::{
     Answer, Checks, Mark, Page, Picture, Place, Service, Source, Talk,
     api::{Api, Ask, Refusal, if_told, until_ready, when_made},
     links::{encoded, own},
-    page::{Place as Next, Writable},
+    page::{Place as Next, Pushable, Writable},
     picture,
     reading::{Each, Whole, branch, found, https_address, unexpected},
 };
@@ -187,7 +187,7 @@ impl Bitbucket {
         format!("{}/{}{rest}", self.api.web(), encoded(key.as_bytes(), true))
     }
 
-    fn read_repository(&self, repository: Repository, writable: Option<&HashSet<String>>) -> Option<RemoteRepository> {
+    fn read_repository(&self, repository: Repository, writable: Option<&Pushable>) -> Option<RemoteRepository> {
         let host = &self.api.account.id.host;
         let (owner, name) = repository.full_name.split_once('/')?;
         let links = repository.links.unwrap_or_default();
@@ -203,7 +203,7 @@ impl Bitbucket {
             ssh: self.api.ssh(links.clone_address("ssh")),
             page: own(host, links.page()).unwrap_or_else(|| self.page_of(&repository.full_name, "")),
             parent: repository.parent.map(|parent| parent.full_name),
-            can_push: writable.is_some_and(|all| all.contains(&repository.full_name)),
+            can_push: writable.and_then(|all| all.has(&repository.full_name)),
             archived: false,
             key: repository.full_name,
         })
@@ -219,8 +219,10 @@ impl Bitbucket {
         let mut query = vec![("role", "contributor"), ("pagelen", "100"), ("fields", "values.full_name,next")];
         query.extend(filter.as_deref().map(|filter| ("q", filter)));
         let names = if_told(self.all::<Parent>(self.api.url(&["repositories", workspace], &query), 10).await)?;
-        let names: HashSet<String> = names.unwrap_or_default().items.into_iter().map(|it| it.full_name).collect();
-        Ok(Some(Arc::new(names)))
+        // A refusal says nothing of who may push.
+        let is_whole = names.as_ref().is_some_and(|names| !names.is_partial);
+        let keys = names.unwrap_or_default().items.into_iter().map(|it| it.full_name).collect();
+        Ok(Some(Arc::new(Pushable { keys, is_whole })))
     }
 
     async fn list(&self, after: Option<&Mark>) -> Result<Page<RemoteRepository>, Failure> {
@@ -299,7 +301,7 @@ impl Bitbucket {
     /// Who made a repository may push to it.
     fn made(&self, repository: Repository) -> Result<RemoteRepository, Failure> {
         let made = self.read_repository(repository, None).ok_or_else(|| unexpected("the new repository has no name"))?;
-        Ok(RemoteRepository { can_push: true, ..made })
+        Ok(RemoteRepository { can_push: Some(true), ..made })
     }
 
     async fn copy(&self, repository: &RemoteRepository, to: Option<&Owner>) -> Result<RemoteRepository, Failure> {

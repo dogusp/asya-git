@@ -46,8 +46,23 @@ pub(crate) enum Place {
     Workspaces { left: Vec<String>, at: Option<Url>, writable: Writable },
 }
 
-/// The keys of the repositories the account may push to, where the list itself doesn't say. None: not asked yet.
-pub(crate) type Writable = Option<Arc<HashSet<String>>>;
+/// The repositories the account may push to, where the list itself doesn't say. None: not asked yet.
+pub(crate) type Writable = Option<Arc<Pushable>>;
+
+/// The keys of the repositories the account may push to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pushable {
+    pub(crate) keys: HashSet<String>,
+    /// All of them are here, so one that isn't may not be pushed to.
+    pub(crate) is_whole: bool,
+}
+
+impl Pushable {
+    /// None if it isn't told.
+    pub(crate) fn has(&self, key: &str) -> Option<bool> {
+        if self.keys.contains(key) { Some(true) } else { self.is_whole.then_some(false) }
+    }
+}
 
 impl Mark {
     pub(crate) fn cursor(&self) -> Option<&str> {
@@ -56,5 +71,18 @@ impl Mark {
 
     pub(crate) fn url(&self) -> Option<&Url> {
         if let Place::At(url) = &self.0 { Some(url) } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_missing_in_a_part_of_the_list_is_not_forbidden() {
+        let mut may = Pushable { keys: HashSet::from(["a/b".to_owned()]), is_whole: true };
+        assert_eq!((may.has("a/b"), may.has("a/c")), (Some(true), Some(false)));
+        may.is_whole = false;
+        assert_eq!((may.has("a/b"), may.has("a/c")), (Some(true), None));
     }
 }

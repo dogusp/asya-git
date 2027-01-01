@@ -74,9 +74,9 @@ async fn repositories_come_page_by_page() {
     list("REPO_READ").respond_with(ok(&page(json!([other, open])))).mount(&stage.mock).await;
     let (all, pages) = all_repositories(&*stage.service).await.unwrap();
     assert_eq!((all.len(), pages), (3, 2));
-    assert_eq!((all[0].key.as_str(), all[0].can_push, all[0].visibility), ("PRJ/lighthouse", true, Visibility::Private));
+    assert_eq!((all[0].key.as_str(), all[0].can_push, all[0].visibility), ("PRJ/lighthouse", Some(true), Visibility::Private));
     assert_eq!(all[0].ssh, Some(address("ssh://git@git.example:7999/prj/lighthouse.git")));
-    assert_eq!((all[1].key.as_str(), all[1].can_push, all[1].visibility), ("~sam/buoy", false, Visibility::Public));
+    assert_eq!((all[1].key.as_str(), all[1].can_push, all[1].visibility), ("~sam/buoy", Some(false), Visibility::Public));
     assert_eq!(all[1].https, address("https://git.example/scm/~sam/buoy.git"));
     assert_eq!((all[1].parent.as_deref(), &all[1].default_branch), (Some("PRJ/buoy"), &Some(branch("trunk"))));
     assert_eq!(all[1].page, "https://git.example/projects/~sam/repos/buoy");
@@ -124,7 +124,7 @@ async fn a_repository_is_created() {
         visibility: Visibility::Public,
     };
     let made = stage.service.create(&new).await.unwrap();
-    assert_eq!((made.can_push, made.is_empty), (true, Some(true)));
+    assert_eq!((made.can_push, made.is_empty), (Some(true), Some(true)));
     assert_eq!(stage.service.create(&new).await.unwrap_err().kind, FailureKind::Exists("Lighthouse".to_owned()));
     assert_eq!(stage.bodies(at).await[0], json!({ "name": "Lighthouse", "scmId": "git", "description": "A lamp", "public": true }));
 }
@@ -141,7 +141,7 @@ async fn a_remote_finds_its_repository() {
     // Without commits.
     stage.on("GET", &default, ResponseTemplate::new(204)).await;
     let found = stage.service.repository(&address("https://git.example/scm/prj/lighthouse.git")).await.unwrap();
-    assert_eq!((found.key.as_str(), found.can_push, found.default_branch), ("PRJ/lighthouse", true, Some(branch("main"))));
+    assert_eq!((found.key.as_str(), found.can_push, found.default_branch), ("PRJ/lighthouse", Some(true), Some(branch("main"))));
     assert_eq!(found.is_empty, Some(false));
     let found = stage.service.repository(&address("ssh://git@git.example:7999/prj/lighthouse.git")).await.unwrap();
     assert_eq!((found.key.as_str(), found.default_branch, found.is_empty), ("PRJ/lighthouse", None, Some(true)));
@@ -176,7 +176,7 @@ async fn a_fork_is_waited_for() {
     stage.get(fork, state("INITIALISATION_FAILED")).await;
     let here = repository(ServiceKind::BitbucketDataCenter);
     let made = stage.service.fork(&here, None).await.unwrap();
-    assert_eq!((made.key.as_str(), made.can_push, made.default_branch), ("~alexmoreau/lighthouse", true, Some(branch("main"))));
+    assert_eq!((made.key.as_str(), made.can_push, made.default_branch), ("~alexmoreau/lighthouse", Some(true), Some(branch("main"))));
     let to = Owner { key: "PIER".to_owned(), name: "Pier".to_owned(), kind: OwnerKind::Group, is_public: false };
     assert_eq!(stage.service.fork(&here, Some(&to)).await.unwrap_err().details, "The disk is full");
     assert_eq!(stage.bodies(HERE).await, [json!({}), json!({ "project": { "key": "PIER" } })]);

@@ -8,10 +8,11 @@ use std::{
 
 use asya_for_git_diff::{Limits, WholeFile};
 use asya_for_git_git::{
-    Ahead, Compared, ConfigKey, Content, DiffOptions, FileChange, Identity, Leaving, LockFile, ReadDiff, Repository, Setting, Undo, Wanted,
+    Ahead, Compared, ConfigKey, Content, DiffOptions, FileChange, Identity, Leaving, LockFile, Repository, Setting, Undo, Wanted,
 };
 use asya_for_git_model::{
-    Commit, DiffContent, Failure, FailureKind, ObjectId, RefName, Remote, RepoPath, Revision, SignatureState, Stash, Status, Tag, Worktree,
+    BranchName, Commit, DiffContent, Failure, FailureKind, ObjectId, RefName, Remote, RepoPath, Revision, SignatureState, Stash, Status,
+    Tag, Worktree,
 };
 use asya_for_git_store::Draft;
 
@@ -101,6 +102,8 @@ impl History {
 /// What a forced push would replace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replaced {
+    /// The branch that is checked out, for the same command.
+    pub branch: BranchName,
     /// Where the branch at the remote stands, as far as is known: for [`Command::ForcePush`](crate::Command::ForcePush).
     pub seen: ObjectId,
     /// The commits that are only there, the newest first: how many, and by whom.
@@ -170,10 +173,6 @@ impl Repo {
         selection.chosen(view.diff())
     }
 
-    pub(crate) fn shown_diff(&self, file: &RepoPath) -> Option<Arc<ReadDiff>> {
-        lock(&self.0.now).shown.clone().filter(|diff| diff.file().path == *file)
-    }
-
     /// The diff of a file: mostly one; two for a file that became something else; none if nothing differs, as when whitespace is hidden.
     ///
     /// # Errors
@@ -197,10 +196,8 @@ impl Repo {
         if *compared == Compared::WorkingTree
             && let [one] = diffs.as_slice()
         {
-            let mut now = lock(&self.0.now);
-            now.shown = Some(Arc::clone(one));
             if one.lines_can_be_chosen() {
-                Arc::make_mut(&mut now.selection).follow_diff(&file.path, Some(one));
+                Arc::make_mut(&mut lock(&self.0.now).selection).follow_diff(&file.path, Some(one));
             }
         }
         let made = tokio::task::spawn_blocking(move || {
@@ -382,13 +379,15 @@ impl Repo {
     /// `NotFound` if the branch follows nothing.
     pub async fn force_push(&self) -> Result<Replaced, Failure> {
         let missing = || Failure::new(FailureKind::NotFound);
-        let upstream = self.status().and_then(|status| status.upstream.clone()).filter(|upstream| upstream.exists).ok_or_else(missing)?;
+        let status = self.status().ok_or_else(missing)?;
+        let branch = status.head.branch().cloned().ok_or_else(missing)?;
+        let upstream = status.upstream.clone().filter(|upstream| upstream.exists).ok_or_else(missing)?;
         let there: RefName = upstream.branch.to_ref_at(&upstream.remote);
         let refs = self.read(|repository| async move { repository.refs().await }).await?;
         let seen = refs.branches.into_iter().find(|branch| branch.reference == there).map(|branch| branch.tip).ok_or_else(missing)?;
         let only_there = &Revision::Range(Box::new(Revision::Head), Box::new(Revision::Object(seen.clone())));
         let commits = self.read(|repository| async move { repository.log(only_there, 0, REPLACED).await }).await?;
-        Ok(Replaced { seen, commits })
+        Ok(Replaced { branch, seen, commits })
     }
 
     /// Name and address of the next commit, and where they stand.

@@ -143,7 +143,7 @@ impl GitHub {
             // An error beside them means that something in them is kept back.
             checks.is_partial |= answer.failure.is_some() || rollup.contexts.nodes.1 > 0;
             for context in rollup.contexts.nodes.0 {
-                let check = read_context(context, repository.can_push);
+                let check = read_context(context, repository.can_push != Some(false));
                 checks.is_partial |= check.is_none();
                 checks.all.extend(check);
             }
@@ -169,16 +169,17 @@ impl GitHub {
 }
 
 /// None for one that can't be read, or of a kind that comes one day.
-fn read_context(value: Value, can_push: bool) -> Option<Check> {
+fn read_context(value: Value, may_try: bool) -> Option<Check> {
     let read = match value.get("__typename").and_then(Value::as_str) {
-        Some("CheckRun") => serde_json::from_value(value).map(|run| read_run(run, can_push)),
+        Some("CheckRun") => serde_json::from_value(value).map(|run| read_run(run, may_try)),
         Some("StatusContext") => serde_json::from_value(value).map(read_status),
         _ => return None,
     };
     read.inspect_err(unread).ok()
 }
 
-fn read_run(run: Run, can_push: bool) -> Check {
+/// `may_try`: nobody told that this account may not push.
+fn read_run(run: Run, may_try: bool) -> Check {
     let (app, workflow) = run.check_suite.map(|suite| (suite.app, suite.workflow_run)).unwrap_or_default();
     let is_action = app.as_ref().is_some_and(|app| app.slug == ACTIONS);
     let workflow = workflow.and_then(|run| run.workflow).map(|workflow| workflow.name);
@@ -202,7 +203,7 @@ fn read_run(run: Run, can_push: bool) -> Check {
         page: safe(run.details_url.as_deref()).or_else(|| safe(run.url.as_deref())),
         steps: run.steps.map(|steps| steps.nodes.0.into_iter().map(step).collect()).unwrap_or_default(),
         // docs.github.com/en/actions, "Re-running workflows and jobs": "People with write permissions".
-        can_run_again: can_push && is_action && run.database_id.is_some() && run.status == "COMPLETED",
+        can_run_again: may_try && is_action && run.database_id.is_some() && run.status == "COMPLETED",
     }
 }
 

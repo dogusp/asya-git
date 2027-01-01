@@ -69,10 +69,18 @@ struct Parent {
     full_name: String,
 }
 
+/// What `RepositoryPermission` says of a push. None for nothing, and for a word this version does not know.
+fn may_push(permission: Option<&str>) -> Option<bool> {
+    match permission? {
+        "WRITE" | "MAINTAIN" | "ADMIN" => Some(true),
+        "READ" | "TRIAGE" => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Deserialize)]
 struct Permissions {
-    #[serde(default)]
-    push: bool,
+    push: Option<bool>,
 }
 
 /// A repository in GraphQL.
@@ -216,7 +224,7 @@ impl GitHub {
             ssh: self.api.ssh(node.ssh_url.as_deref()),
             page: self.page_of(&node.name_with_owner, ""),
             parent: node.parent.map(|parent| parent.name_with_owner),
-            can_push: matches!(node.viewer_permission.as_deref(), Some("WRITE" | "MAINTAIN" | "ADMIN")),
+            can_push: may_push(node.viewer_permission.as_deref()),
             archived: node.is_archived,
             key: node.name_with_owner,
         })
@@ -236,7 +244,7 @@ impl GitHub {
             ssh: self.api.ssh(repo.ssh_url.as_deref()),
             page: own(host, repo.html_url.as_deref()).unwrap_or_else(|| self.page_of(&repo.full_name, "")),
             parent: repo.parent.map(|parent| parent.full_name),
-            can_push: repo.permissions.is_some_and(|may| may.push),
+            can_push: repo.permissions.and_then(|may| may.push),
             archived: repo.archived,
             key: repo.full_name,
         })
@@ -311,7 +319,7 @@ impl GitHub {
         let made: Repo = self.api.json(Ask::post(url, &body)).await.map_err(|refusal| when_made(refusal, &new.name))?;
         // It has a default branch in its settings, but no commits.
         let made = self.read_repo(made).ok_or_else(|| unexpected("the new repository has no name"))?;
-        Ok(RemoteRepository { default_branch: None, is_empty: Some(true), can_push: true, ..made })
+        Ok(RemoteRepository { default_branch: None, is_empty: Some(true), can_push: Some(true), ..made })
     }
 
     async fn copy(&self, repository: &RemoteRepository, to: Option<&Owner>) -> Result<RemoteRepository, Failure> {
@@ -325,7 +333,7 @@ impl GitHub {
         let made: Repo = self.api.json(Ask::post(url, &body)).await.map_err(|refusal| when_made(refusal, name))?;
         let made = self.read_repo(made).ok_or_else(|| unexpected("the fork has no name"))?;
         if repository.is_empty == Some(true) || repository.default_branch.is_none() {
-            return Ok(RemoteRepository { can_push: true, is_empty: repository.is_empty, ..made });
+            return Ok(RemoteRepository { can_push: Some(true), is_empty: repository.is_empty, ..made });
         }
         // "You may have to wait a short period of time before you can access the git objects." Its default branch is there when they are.
         let (owner, name) = Self::names(&made)?;

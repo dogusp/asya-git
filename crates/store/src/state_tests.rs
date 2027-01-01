@@ -1,4 +1,4 @@
-use asya_for_git_model::{BranchName, Host, ServiceKind};
+use asya_for_git_model::{BranchName, Host, RemoteAddress, ServiceKind};
 use serde_json::json;
 
 use super::*;
@@ -38,6 +38,8 @@ fn all_that_is_remembered_comes_back() {
     repository.last_worktree = Some("/home/mara/Git/harbour-fix".into());
     repository.give_trust("abc", Moment::now());
     repository.fetched = Some(Moment::now());
+    repository.remote = Some(RemoteAddress::parse("git@git.harbour.example:mara/harbour.git").unwrap());
+    repository.folder_remotes = true;
     repository.missing = true;
     repository.set_fork_use(Some(ForkUse::Own));
     repository.use_branch(BranchName::new(b"old/\xff".to_vec()).unwrap());
@@ -77,6 +79,31 @@ fn the_highest_number_is_followed_by_one_that_can_be_read() {
     assert_eq!(state.add_repository(Path::new("/c")), RepositoryId(3));
     assert_eq!(state.add_repository(Path::new("/d")), RepositoryId(4));
     assert_eq!(again(&state).repositories().len(), 4);
+}
+
+#[test]
+fn the_address_of_a_remote_is_kept_without_what_opens_it() {
+    let mut state = State::default();
+    let id = state.add_repository(Path::new("/a"));
+    state.repository_mut(id).unwrap().remote =
+        Some(RemoteAddress::parse("https://mara:hunter2@git.harbour.example/mara/harbour.git").unwrap());
+    let text = serde_json::to_string(&state).unwrap();
+    assert!(text.contains("https://git.harbour.example/mara/harbour.git") && !text.contains("hunter2"), "{text}");
+}
+
+#[test]
+fn a_repository_of_an_older_file_has_no_address_and_reaches_no_folder() {
+    // Nor does one whose address can't be read, and it stays in the list.
+    for entry in [
+        json!({ "id": 1, "folder": "/a" }),
+        json!({ "id": 1, "folder": "/a", "remote": "ext::sh -c x" }),
+        json!({ "id": 1, "folder": "/a", "remote": 7 }),
+    ] {
+        let (state, strange) = read(json!({ "repositories": [entry] })).unwrap();
+        assert!(strange.is_empty());
+        let repository = state.repository(RepositoryId(1)).unwrap();
+        assert_eq!((&repository.remote, repository.folder_remotes), (&None, false));
+    }
 }
 
 #[test]

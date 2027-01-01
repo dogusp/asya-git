@@ -5,6 +5,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -26,6 +27,33 @@ pub const PLACEHOLDER: &str = "%TARGET_PATH%";
 
 /// A program that ends this fast with an error did not start for the user.
 const SETTLING: Duration = Duration::from_millis(700);
+
+/// What this program changed in its own environment: each variable as the user has it, or none if they don't have it.
+pub(crate) type Changed = [(OsString, Option<OsString>)];
+
+static CHANGED: OnceLock<Vec<(OsString, Option<OsString>)>> = OnceLock::new();
+
+/// Tells what this program changed in its own environment, so that every program it starts gets the user's: a value, or none for a variable they don't
+/// have. Once, before the first is started; what comes later is passed over.
+pub fn use_environment_of_the_user<N: Into<OsString>>(changed: impl IntoIterator<Item = (N, Option<OsString>)>) {
+    if CHANGED.set(changed.into_iter().map(|(name, value)| (name.into(), value)).collect()).is_err() {
+        tracing::debug!("the environment of the user is known already");
+    }
+}
+
+pub(crate) fn changed() -> &'static Changed {
+    CHANGED.get().map_or(&[], Vec::as_slice)
+}
+
+/// Gives `command` the user's environment in place of ours. What it needs of its own is set after this.
+pub(crate) fn as_the_user_has_it(command: &mut Command, changed: &Changed) {
+    for (name, value) in changed {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+}
 
 /// Why a program was not started.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -282,6 +310,15 @@ mod tests {
         assert_eq!(is_folder(folder.path()).await, Ok(true));
         assert!(matches!(is_folder(Path::new("--help")).await, Err(StartError::NotWhole(_))));
         assert!(matches!(is_folder(&folder.path().join("b")).await, Err(StartError::NoTarget(_))));
+    }
+
+    #[test]
+    fn what_we_changed_is_put_back_for_others() {
+        let mut command = Command::new("x");
+        as_the_user_has_it(&mut command, &[("QT_PLUGIN_PATH".into(), Some("/theirs".into())), ("OURS".into(), None)]);
+        let environment: Vec<_> = command.get_envs().collect();
+        assert!(environment.contains(&(OsStr::new("QT_PLUGIN_PATH"), Some(OsStr::new("/theirs")))));
+        assert!(environment.contains(&(OsStr::new("OURS"), None)));
     }
 
     #[test]

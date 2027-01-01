@@ -436,7 +436,8 @@ impl Repo {
                 ..crate::Done::default()
             }));
         }
-        self.run(Command::Publish(origin), stop).await
+        let branch = self.branch().ok_or_else(|| Failure::new(FailureKind::NotFound))?;
+        self.run(Command::Publish(origin, branch), stop).await
     }
 
     /// Makes a fork and goes on there: `origin` leads to it then, and `upstream` to where it came from.

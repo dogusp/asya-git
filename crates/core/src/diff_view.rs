@@ -128,6 +128,12 @@ impl DiffView {
         self.diff.lines_can_be_chosen()
     }
 
+    /// The command that discards lines of exactly this diff, for each hunk their places.
+    #[must_use]
+    pub fn discard(&self, lines: Vec<Vec<usize>>) -> crate::Command {
+        crate::Command::DiscardLines { diff: Arc::clone(&self.diff), lines, for_good: false }
+    }
+
     /// How many rows there are.
     #[must_use]
     pub fn count(&self) -> usize {

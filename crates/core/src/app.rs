@@ -1,16 +1,17 @@
 //! The app as a whole: the list of repositories, opening one, which `git` runs, and the end.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 use asya_for_git_auth::Accounts;
-use asya_for_git_git::{CloneRequest, Control, Found, Git, Install, NewRepository, Program, Programs, Repository, Starts};
+use asya_for_git_git::{CloneRequest, Control, Found, Git, Install, Layout, NewRepository, Program, Programs, Repository, Starts};
 use asya_for_git_helper::{Desk, Ssh};
-use asya_for_git_model::{AccountId, Failure, FailureKind, RepositoryId, Transport};
+use asya_for_git_model::{AccountId, Failure, FailureKind, RemoteAddress, RepositoryId, Transport};
 use asya_for_git_services::Service;
 use asya_for_git_store::{Moment, SavedRepository};
 use tokio::{
@@ -41,14 +42,31 @@ pub(crate) struct Inner {
     pub(crate) questions: Mutex<Questions>,
     pub(crate) facts: Mutex<HashMap<RepositoryId, Facts>>,
     pub(crate) services: Mutex<HashMap<AccountId, Arc<dyn Service>>>,
-    /// Repositories for which the user named a folder of this computer as the remote.
-    pub(crate) folders: Mutex<HashSet<RepositoryId>>,
     /// What writes. It is waited for at the end.
     pub(crate) writes: TaskTracker,
     pub(crate) repos: Mutex<HashMap<RepositoryId, Repo>>,
+    turns: Mutex<HashMap<RepositoryId, Turns>>,
     /// The choice of the settings it was found for, and what was found.
     git: tokio::sync::Mutex<Option<(Option<PathBuf>, Git)>>,
     desk: OnceLock<Option<Desk>>,
+}
+
+/// Who may do something to a repository, one after the other. They outlast a [`Repo`], as it can be opened again while a command still runs.
+#[derive(Clone, Default)]
+pub(crate) struct Turns {
+    pub(crate) writes: Arc<tokio::sync::Mutex<()>>,
+    opens: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// Stops a [`Repo`] whose opening was given up.
+struct Unfinished(Option<Repo>);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(repo) = &self.0 {
+            repo.stop();
+        }
+    }
 }
 
 /// What opening a repository gave.
@@ -65,7 +83,7 @@ pub enum Opening {
 pub struct TrustQuestion {
     /// The repository.
     pub repository: RepositoryId,
-    /// Its folder.
+    /// The folder that was to be opened: that of the repository or of a worktree.
     pub folder: PathBuf,
     /// Each of them.
     pub programs: Vec<Program>,
@@ -86,8 +104,23 @@ pub struct Added {
 #[derive(Clone)]
 pub(crate) struct Engine {
     pub(crate) repository: Repository,
+    /// The `.git` in its folder. Without it git would find the repository around that folder, if there is one.
+    mark: Option<PathBuf>,
     /// Then our sign-in is not given to it, whatever the user agreed to (docs/ARCHITECTURE.md §6).
     pub(crate) loosens: bool,
+}
+
+impl Engine {
+    /// Whether its folder still is the one that was opened.
+    pub(crate) async fn is_there(&self) -> Result<(), Failure> {
+        let Some(mark) = &self.mark else { return Ok(()) };
+        match tokio::fs::symlink_metadata(mark).await {
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Err(Failure::new(FailureKind::RepositoryGone(mark.parent().unwrap_or(mark).to_owned())))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 pub(crate) enum Way {
@@ -106,9 +139,9 @@ impl Core {
             questions: Mutex::default(),
             facts: Mutex::default(),
             services: Mutex::default(),
-            folders: Mutex::default(),
             writes: TaskTracker::new(),
             repos: Mutex::default(),
+            turns: Mutex::default(),
             git: tokio::sync::Mutex::default(),
             desk: OnceLock::new(),
         }))
@@ -205,7 +238,8 @@ impl Core {
             asking: attended.as_ref().map(|attended| attended.asking.clone()),
             folders: false,
         };
-        let is_folder = request.address.transport() == Transport::Local;
+        let address = request.address.clone();
+        let is_folder = address.transport() == Transport::Local;
         let tell = Arc::clone(&self.0.parts.tell);
         let folder = self
             .written(async move {
@@ -226,16 +260,13 @@ impl Core {
             })
             .await?;
         let id = self.add(&folder).await?;
-        if is_folder {
-            lock(&self.0.folders).insert(id);
-        }
-        if let Some(account) = account {
-            self.0.parts.store.change_state(|state| {
-                if let Some(saved) = state.repository_mut(id) {
-                    saved.account = Some(account.into());
-                }
-            });
-        }
+        self.0.change_saved(id, |saved| {
+            saved.remote = Some(address);
+            saved.folder_remotes |= is_folder;
+            if let Some(account) = account {
+                saved.account = Some(account.into());
+            }
+        });
         Ok(id)
     }
 
@@ -288,7 +319,7 @@ impl Core {
     /// `RepositoryGone` if there is no repository in it.
     pub async fn locate(&self, id: RepositoryId, folder: &Path) -> Result<(), Failure> {
         let found = Found::look(&self.0.git().await?, folder).await?;
-        let root = found.layout().root.clone().unwrap_or_else(|| folder.to_owned());
+        let root = home_of(found.layout(), folder);
         self.0.change_saved(id, |saved| {
             saved.folder = root;
             saved.last_worktree = None;
@@ -299,37 +330,72 @@ impl Core {
         Ok(())
     }
 
-    /// Opens a repository, in the worktree that was chosen last. Whoever has another one open leaves that with [`Repo::leave`].
+    /// Opens a repository, in the worktree that was chosen last, or in its own folder if that worktree is gone. A [`Repo`] of it that is open already is
+    /// left then.
     ///
     /// # Errors
     /// `RepositoryGone`: it is marked as missing then. `OwnedByOther`, `GitMissing`…
     pub async fn open(&self, id: RepositoryId) -> Result<Opening, Failure> {
-        let engine = match self.0.way_to(id).await? {
-            Way::Open(engine) => engine,
-            Way::Trust(question) => return Ok(Opening::Trust(question)),
-        };
-        self.0.parts.store.change_state(|state| state.open_repository(id, Moment::now()));
-        if let Some(before) = lock(&self.0.repos).remove(&id) {
-            before.stop();
-        }
-        let repo = Repo::begin(Arc::clone(&self.0), id, engine).await;
-        lock(&self.0.repos).insert(id, repo.clone());
-        (self.0.parts.tell)(Event::List);
-        Ok(Opening::Ready(repo))
+        let opens = self.0.turns(id).opens;
+        let _one = opens.lock().await;
+        let (folder, way) = self.0.way_to(id).await?;
+        Ok(self.enter(id, folder, way).await)
     }
 
-    /// Goes to another worktree of a repository: remembers it and opens it. The `Repo` that was open before is left.
+    /// Goes to another worktree of a repository, and remembers it once it is open. The `Repo` that was open before is left then. After a question of trust
+    /// this is what is called again, not [`Core::open`].
     ///
     /// # Errors
-    /// As in [`Core::open`]. If the folder is gone, the repository's own is opened.
+    /// As in [`Core::open`]. `RepositoryGone` if this worktree is gone: what was open stays open, and no other is opened in its place.
     pub async fn open_worktree(&self, id: RepositoryId, folder: &Path) -> Result<Opening, Failure> {
-        self.0.change_saved(id, |saved| saved.last_worktree = Some(folder.to_owned()));
-        self.open(id).await
+        let opens = self.0.turns(id).opens;
+        let _one = opens.lock().await;
+        let way = self.0.way_into(id, folder).await?;
+        Ok(self.enter(id, folder.to_owned(), way).await)
     }
 
-    /// The user agrees to what a [`TrustQuestion`] listed, and to nothing else. Then it is opened again.
+    /// Goes in. If this is dropped in the middle, nothing of it stays behind.
+    async fn enter(&self, id: RepositoryId, folder: PathBuf, way: Way) -> Opening {
+        let engine = match way {
+            Way::Open(engine) => engine,
+            Way::Trust(question) => return Opening::Trust(question),
+        };
+        let repo = Repo::new(Arc::clone(&self.0), id, folder.clone(), engine);
+        let mut unfinished = Unfinished(Some(repo.clone()));
+        repo.begin().await;
+        // Nothing waits from here on.
+        unfinished.0 = None;
+        self.0.parts.store.change_state(|state| {
+            state.open_repository(id, Moment::now());
+            if let Some(saved) = state.repository_mut(id) {
+                saved.last_worktree = Some(folder);
+            }
+        });
+        let before = lock(&self.0.repos).insert(id, repo.clone());
+        if let Some(before) = before {
+            before.stop();
+        }
+        // The app ended meanwhile, or it was taken from the list.
+        if self.0.writes.is_closed() || self.0.saved(id).is_err() {
+            repo.leave();
+        }
+        (self.0.parts.tell)(Event::List);
+        Opening::Ready(repo)
+    }
+
+    /// The user agrees to what a [`TrustQuestion`] listed, and to nothing else. Then what gave the question is called again.
     pub fn trust(&self, question: &TrustQuestion) {
         self.0.change_saved(question.repository, |saved| saved.give_trust(question.hash.clone(), Moment::now()));
+    }
+
+    /// The user says that a folder of somebody else on this computer is all right: the one that `OwnedByOther` names, and no other. It is written into their
+    /// own configuration of Git, so it counts for other programs too, which the question has to say. Then what failed is done again.
+    ///
+    /// # Errors
+    /// If it can't be written; `Unknown` for what would stand for more than one folder.
+    pub async fn trust_owner(&self, folder: &Path) -> Result<(), Failure> {
+        let (git, folder) = (self.0.git().await?, folder.to_owned());
+        self.written(async move { git.trust_folder(&folder).await }).await
     }
 
     /// Looks at every repository of the list, one after the other: whether it is there, where it comes from, and what its marks are. Nothing that the
@@ -340,12 +406,13 @@ impl Core {
             if lock(&self.0.repos).contains_key(&id) {
                 continue;
             }
-            if let Ok(Way::Open(engine)) = self.0.way_to(id).await {
+            if let Ok((_, Way::Open(engine))) = self.0.way_to(id).await {
                 let remote = engine.repository.remotes().await.ok().and_then(|all| {
                     let origin = all.iter().position(|remote| remote.name.to_string() == "origin").unwrap_or(0);
                     all.into_iter().nth(origin)?.fetch
                 });
                 let marks = if self.0.parts.store.settings().advanced.state_in_list { marks(&engine.repository).await } else { None };
+                self.0.keep_remote(id, remote.as_ref());
                 lock(&self.0.facts).insert(id, Facts { remote, marks });
             }
             (self.0.parts.tell)(Event::List);
@@ -375,7 +442,8 @@ impl Core {
 
 /// A task that writes fell over: a mistake of ours. What it did is in the repository.
 pub(crate) fn fell(error: &tokio::task::JoinError) -> Failure {
-    tracing::error!(%error, "what wrote fell over");
+    // What it fell over can name a file or an address.
+    tracing::error!(is_panic = error.is_panic(), "what wrote fell over");
     Failure::with_details(FailureKind::Unknown, "Asya for Git made a mistake. Look at the repository before you go on.")
 }
 
@@ -432,33 +500,134 @@ impl Inner {
         self.parts.store.change_state(|state| state.repository_mut(id).map(change));
     }
 
-    /// Finds the repository and whether the user agreed to what it would start.
-    pub(crate) async fn way_to(&self, id: RepositoryId) -> Result<Way, Failure> {
+    /// Remembers where a repository comes from, for the list of the next start.
+    pub(crate) fn keep_remote(&self, id: RepositoryId, remote: Option<&RemoteAddress>) {
+        if self.saved(id).is_ok_and(|saved| saved.remote.as_ref() != remote) {
+            self.change_saved(id, |saved| saved.remote = remote.cloned());
+        }
+    }
+
+    /// The turns of a repository.
+    pub(crate) fn turns(&self, id: RepositoryId) -> Turns {
+        lock(&self.turns).entry(id).or_default().clone()
+    }
+
+    /// The worktree that was chosen last and the way into it. If that one is gone, and only then, it is the repository's own folder.
+    pub(crate) async fn way_to(&self, id: RepositoryId) -> Result<(PathBuf, Way), Failure> {
         let saved = self.saved(id)?;
-        let git = self.git().await?;
-        // A worktree can be gone while the repository is there.
-        let worktree = saved.last_worktree.clone().filter(|folder| *folder != saved.folder);
-        let found = match worktree {
-            Some(folder) => match Found::look(&git, &folder).await {
-                Ok(found) => Ok(found),
-                Err(_) => Found::look(&git, &saved.folder).await,
-            },
-            None => Found::look(&git, &saved.folder).await,
-        };
-        let is_missing = matches!(&found, Err(failure) if matches!(failure.kind, FailureKind::RepositoryGone(_)));
+        if let Some(folder) = saved.last_worktree.filter(|folder| *folder != saved.folder) {
+            match self.way_into(id, &folder).await {
+                Err(failure) if matches!(failure.kind, FailureKind::RepositoryGone(_)) => {}
+                way => return Ok((folder, way?)),
+            }
+        }
+        let way = self.way_into(id, &saved.folder).await;
+        let is_missing = matches!(&way, Err(failure) if matches!(failure.kind, FailureKind::RepositoryGone(_)));
         if is_missing != saved.missing {
             self.change_saved(id, |saved| saved.missing = is_missing);
             (self.parts.tell)(Event::List);
         }
-        let found = found?;
+        Ok((saved.folder, way?))
+    }
+
+    /// The way into exactly this folder, and whether the user agreed to what the repository would start there.
+    pub(crate) async fn way_into(&self, id: RepositoryId, folder: &Path) -> Result<Way, Failure> {
+        let saved = self.saved(id)?;
+        let git = self.git().await?;
+        let found = Found::look(&git, folder).await?;
+        // Git goes upwards: for a worktree that is gone it finds the repository around it.
+        if !begins_in(folder.to_owned(), found.layout().clone()).await? {
+            return Err(Failure::new(FailureKind::RepositoryGone(folder.to_owned())));
+        }
         let programs = found.programs().await?;
         if !programs.is_empty() && !saved.trusts(programs.hash()) {
-            let folder = saved.folder;
-            let hash = programs.hash().to_owned();
+            let (folder, hash) = (folder.to_owned(), programs.hash().to_owned());
             return Ok(Way::Trust(TrustQuestion { repository: id, folder, programs: programs.list().to_vec(), hash }));
         }
         let loosens = loosens(&programs);
+        let mark = match found.layout().root.as_ref().map(|root| root.join(".git")) {
+            Some(mark) => tokio::fs::symlink_metadata(&mark).await.is_ok().then_some(mark),
+            None => None,
+        };
         let repository = found.open(&programs, Some(programs.hash()))?;
-        Ok(Way::Open(Engine { repository, loosens }))
+        Ok(Way::Open(Engine { repository, mark, loosens }))
+    }
+}
+
+/// The folder under which a repository that was found in `chosen` stands in the list. If its files lie somewhere else, Git would not find it from there.
+fn home_of(layout: &Layout, chosen: &Path) -> PathBuf {
+    layout.root.clone().filter(|_| !layout.elsewhere).unwrap_or_else(|| chosen.to_owned())
+}
+
+/// Whether the repository that was found begins in this folder, and not in one above it.
+async fn begins_in(folder: PathBuf, layout: Layout) -> Result<bool, Failure> {
+    let look = tokio::task::spawn_blocking(move || {
+        let is_here =
+            |path: &Path| path == folder || path.canonicalize().is_ok_and(|path| folder.canonicalize().is_ok_and(|folder| path == folder));
+        // A bare one is its own folder. One whose files lie somewhere else, which the user is asked about, begins where its `.git` is.
+        is_here(&layout.git_dir)
+            || layout.root.as_deref().is_some_and(is_here)
+            || ((layout.elsewhere || layout.bare) && folder.join(".git").symlink_metadata().is_ok())
+    });
+    look.await.map_err(|error| fell(&error))
+}
+
+#[cfg(test)]
+mod tests {
+    use asya_for_git_git::ObjectFormat;
+
+    use super::*;
+
+    fn layout(root: Option<&Path>, git_dir: &Path, elsewhere: bool) -> Layout {
+        Layout {
+            root: root.map(Path::to_owned),
+            git_dir: git_dir.to_owned(),
+            common_dir: git_dir.to_owned(),
+            bare: root.is_none(),
+            linked: false,
+            elsewhere,
+            objects: ObjectFormat::Sha1,
+            shallow: false,
+            sparse: false,
+            partial: false,
+        }
+    }
+
+    /// Whenever it is given up, no watch and no question goes on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_opening_that_was_given_up_leaves_nothing() {
+        let yard = crate::common::yard();
+        let id = yard.core.add(&yard.boat("lamp", &[])).await.unwrap();
+        let before = Arc::strong_count(&yard.core.0);
+        for wait in [0, 5, 20, 40, 80, 160] {
+            if let Ok(opening) = timeout(Duration::from_millis(wait), yard.core.open(id)).await {
+                let Ok(Opening::Ready(repo)) = opening else { panic!("it starts nothing") };
+                repo.leave();
+            }
+        }
+        let ends = async {
+            while Arc::strong_count(&yard.core.0) > before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        assert!(timeout(Duration::from_secs(20), ends).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_repository_around_a_folder_is_not_the_one_in_it() {
+        let boats = tempfile::tempdir().unwrap();
+        let (main, tree) = (boats.path().join("lamp"), boats.path().join("lamp/trees/oar"));
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::create_dir(main.join(".git")).unwrap();
+        let found = || layout(Some(&main), &main.join(".git"), false);
+        assert_eq!(begins_in(main.clone(), found()).await, Ok(true));
+        assert_eq!(begins_in(tree.clone(), found()).await, Ok(false));
+        // Bare ones, and one whose files lie somewhere else.
+        assert_eq!(begins_in(main.clone(), layout(None, &main, false)).await, Ok(true));
+        assert_eq!(begins_in(main.clone(), layout(None, &main.join(".git"), false)).await, Ok(true));
+        assert_eq!(begins_in(main.clone(), layout(Some(&tree), &main.join(".git"), true)).await, Ok(true));
+        assert_eq!(begins_in(tree.clone(), layout(None, &main, false)).await, Ok(false));
+        assert_eq!(home_of(&layout(Some(&tree), &main.join(".git"), true), &main), main);
+        assert_eq!(home_of(&found(), &tree), main);
     }
 }

@@ -1,10 +1,7 @@
 //! News of the user's own pull requests in the open repository. There is no server of ours, so the service is asked now and then (docs/ARCHITECTURE.md
 //! §8): every 5 minutes while the window is seen, every 15 otherwise, and not while the service wants to be left alone.
 
-use std::{
-    sync::atomic::Ordering,
-    time::{Duration, SystemTime},
-};
+use std::time::{Duration, SystemTime};
 
 use asya_for_git_model::{CheckState, Failure, FailureKind, PullRequest, PullRequestState, RepositoryId, ReviewVerdict};
 use asya_for_git_services::Talk;
@@ -79,7 +76,7 @@ impl Repo {
                 // Nobody is signed in, or nobody answers: the toolbar says so, and the next time it is asked from the same moment on.
                 Err(failure) => tracing::debug!(kind = crate::repo::kind_name(&failure), "no news from the service"),
             }
-            let wait = if self.0.is_seen.load(Ordering::Acquire) { SEEN } else { UNSEEN };
+            let wait = if self.is_seen() { SEEN } else { UNSEEN };
             let rest = self.known_service().and_then(|service| service.rest()).unwrap_or_default();
             sleep(wait.max(rest)).await;
         }

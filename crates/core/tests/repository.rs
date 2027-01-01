@@ -7,10 +7,10 @@ mod common;
 use std::{fs, time::Duration};
 
 use asya_for_git_core::{
-    Ask, Carry, ChangeFilter, Command, CommitOptions, Compared, DiffLook, DiffRow, DiffView, DiffWish, HistoryOf, Outcome, RemoteButton,
-    Repo, Switch, Tick, View, Wanted,
+    Ask, Carry, ChangeFilter, Command, CommitOptions, Compared, DiffLook, DiffRow, DiffView, DiffWish, HistoryOf, MergeKind, Outcome,
+    RemoteButton, Repo, Switch, Tick, View, Waiting, Wanted,
 };
-use asya_for_git_model::{CommitText, FailureKind, LineKind, RemoteAddress, RemoteName};
+use asya_for_git_model::{CommitText, FailureKind, LineKind, ObjectId, Operation, OperationKind, RemoteAddress, RemoteName};
 use asya_for_git_store::Draft;
 use common::{branch, commit, done, path, run, yard, yard_with};
 use tokio_util::sync::CancellationToken;
@@ -126,8 +126,80 @@ async fn a_switch_with_changes_asks_and_loses_nothing() {
     assert!(list.default.unwrap().has_stash);
     done(&repo, switch("main", None)).await;
     fs::write(root.join("a"), "three\n").unwrap();
-    assert_eq!(run(&repo, switch("bow", stash)).await, Ok(Outcome::Ask(Ask::ReplaceStash)));
+    let Ok(Outcome::Ask(Ask::ReplaceStash(again))) = run(&repo, switch("bow", stash)).await else { panic!("there is one") };
     assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "three\n");
+    done(&repo, *again).await;
+    assert_eq!(repo.branch(), Some(branch("bow")));
+}
+
+/// The branch is made before the stash is in the way, so only the rest is done with the user's yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_branch_that_has_to_wait_for_an_answer_is_not_made_twice() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    fs::write(root.join("a"), "two\n").unwrap();
+    let repo = yard.open(&root).await;
+    done(&repo, Command::Stash { replace: false }).await;
+    fs::write(root.join("a"), "three\n").unwrap();
+    let switch = Some(Carry::Stash { replace: false });
+    let answer = done(&repo, Command::CreateBranch { name: branch("bow"), from: None, follow: false, switch }).await;
+    assert!(!answer.words.is_empty());
+    let Some(Ask::ReplaceStash(again)) = answer.ask else { panic!("there is a stash") };
+    assert_eq!(repo.branch(), Some(branch("main")));
+    done(&repo, *again).await;
+    assert_eq!(repo.branch(), Some(branch("bow")));
+}
+
+/// Something else was done in a terminal since the user looked.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_the_user_saw_waiting_is_given_up() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    yard.git(&root, &["branch", "bow"]);
+    let commit_of = |text: &str| {
+        fs::write(root.join("a"), text).unwrap();
+        yard.git(&root, &["commit", "-qam", text]);
+        ObjectId::parse(&yard.git(&root, &["rev-parse", "HEAD"])).unwrap()
+    };
+    commit_of("two");
+    yard.git(&root, &["switch", "-q", "bow"]);
+    let seen = commit_of("three");
+    yard.git(&root, &["switch", "-q", "main"]);
+    let repo = yard.open(&root).await;
+    let merge = Command::Merge { other: branch("bow").to_ref(), seen, kind: MergeKind::Merge };
+    assert!(matches!(run(&repo, merge).await, Ok(Outcome::Ask(Ask::Solve { .. }))));
+    let waiting = repo.waiting().unwrap();
+    let rebase = Operation { kind: OperationKind::Rebase, ..waiting.operation.clone() };
+    for other in [Waiting { head: None, ..waiting.clone() }, Waiting { operation: rebase, head: waiting.head.clone() }] {
+        let go_on = Command::GoOn { waiting: other.clone(), message: None, without_hooks: false };
+        for command in [go_on, Command::Skip(other.clone()), Command::GiveUp(other)] {
+            assert_eq!(run(&repo, command).await.unwrap_err().kind, FailureKind::ChangedMeanwhile);
+        }
+    }
+    assert_eq!(repo.waiting().as_ref(), Some(&waiting));
+    done(&repo, Command::GiveUp(waiting)).await;
+    assert!(repo.waiting().is_none());
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "two");
+}
+
+/// The user looks at another file before they discard lines of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_are_discarded_of_the_diff_they_were_chosen_in() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n"), ("b", "one\n")]);
+    fs::write(root.join("a"), "one\ntwo\n").unwrap();
+    fs::write(root.join("b"), "one\ntwo\n").unwrap();
+    let repo = yard.open(&root).await;
+    let seen = view(&repo, "a").await;
+    let _other = view(&repo, "b").await;
+    // The line around it stands at 0, the new one at 1.
+    done(&repo, seen.discard(vec![vec![1]])).await;
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "one\n");
+    assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "one\ntwo\n");
+    // Another content is not the one they were chosen in.
+    fs::write(root.join("a"), "one\nthree\n").unwrap();
+    assert_eq!(run(&repo, seen.discard(vec![vec![1]])).await.unwrap_err().kind, FailureKind::ChangedMeanwhile);
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "one\nthree\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -136,10 +208,20 @@ async fn without_a_trash_nothing_goes_unasked() {
     let root = yard.boat("lamp", &[("a", "one\n")]);
     fs::write(root.join("a"), "two\n").unwrap();
     let repo = yard.open(&root).await;
-    let discard = |for_good| Command::Discard { files: vec![path("a")], for_good };
-    assert_eq!(run(&repo, discard(false)).await, Ok(Outcome::Ask(Ask::NoTrash(vec![path("a")]))));
+    let asked = async || {
+        let answer = run(&repo, Command::Discard(vec![path("a")])).await;
+        let Ok(Outcome::Ask(Ask::NoTrash { files, then })) = answer else { panic!("there is no trash") };
+        assert_eq!(files, [path("a")]);
+        *then
+    };
+    let agreed = asked().await;
     assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "two\n");
-    done(&repo, discard(true)).await;
+    // What was written after the question is not what the user gave away.
+    fs::write(root.join("a"), "three\n").unwrap();
+    assert_eq!(run(&repo, agreed).await.unwrap_err().kind, FailureKind::ChangedMeanwhile);
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "three\n");
+    let agreed = asked().await;
+    done(&repo, agreed).await;
     assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "one\n");
 }
 
@@ -155,7 +237,9 @@ async fn the_button_follows_the_branch_to_its_remote() {
     let address = RemoteAddress::parse(yard.path("bare").to_str().unwrap()).unwrap();
     done(&repo, Command::AddRemote(origin.clone(), address)).await;
     assert_eq!(repo.remote_button(), Some(RemoteButton::PublishBranch(origin.clone())));
-    done(&repo, Command::Publish(origin.clone())).await;
+    let other = run(&repo, Command::Publish(origin.clone(), branch("bow"))).await;
+    assert_eq!(other.unwrap_err().kind, FailureKind::ChangedMeanwhile, "the user saw another branch");
+    done(&repo, Command::Publish(origin.clone(), branch("main"))).await;
     assert_eq!(repo.remote_button(), Some(RemoteButton::Fetch(origin.clone())));
 
     fs::write(root.join("a"), "two\n").unwrap();
@@ -165,15 +249,23 @@ async fn the_button_follows_the_branch_to_its_remote() {
     let history = repo.history(&HistoryOf::Here).await.unwrap();
     let rows = repo.commits(&history, 0, 10).await.unwrap();
     assert_eq!(rows.iter().map(|row| row.is_not_pushed).collect::<Vec<_>>(), [true, false]);
-    done(&repo, Command::Push { without_hooks: false }).await;
+    let push = |name: &str| Command::Push { branch: branch(name), without_hooks: false };
+    assert_eq!(run(&repo, push("bow")).await.unwrap_err().kind, FailureKind::ChangedMeanwhile);
+    done(&repo, push("main")).await;
 
     // Made anew here: all that is only at the remote was ours.
-    let options = CommitOptions { amend: true, ..CommitOptions::default() };
-    done(&repo, Command::Commit(CommitText { summary: "Second".into(), ..CommitText::default() }, options)).await;
+    let amend = |seen: &str| {
+        let options =
+            CommitOptions { amend: Some(ObjectId::parse(&yard.git(&root, &["rev-parse", seen])).unwrap()), ..CommitOptions::default() };
+        Command::Commit(CommitText { summary: "Second".into(), ..CommitText::default() }, options)
+    };
+    let older = run(&repo, amend("HEAD~1")).await;
+    assert_eq!(older.unwrap_err().kind, FailureKind::ChangedMeanwhile, "the box was filled from another commit");
+    done(&repo, amend("HEAD")).await;
     assert_eq!(repo.remote_button(), Some(RemoteButton::ForcePush { remote: origin.clone(), ahead: 1, behind: 1 }));
     let replaced = repo.force_push().await.unwrap();
     assert_eq!(replaced.commits.iter().map(|commit| commit.summary.as_str()).collect::<Vec<_>>(), ["second"]);
-    done(&repo, Command::ForcePush(replaced.seen)).await;
+    done(&repo, Command::ForcePush { branch: replaced.branch, seen: replaced.seen }).await;
     assert_eq!(repo.remote_button(), Some(RemoteButton::Fetch(origin.clone())));
     done(&repo, Command::Fetch(Some(origin))).await;
     assert!(repo.fetched().is_some());

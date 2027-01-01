@@ -83,12 +83,12 @@ async fn projects_come_page_by_page() {
         (all[0].key.as_str(), all[0].owner.as_str(), all[0].name.as_str()),
         ("harbour-team/coast/lighthouse", "harbour-team/coast", "lighthouse")
     );
-    assert_eq!((all[0].visibility, all[0].can_push), (Visibility::Internal, true));
+    assert_eq!((all[0].visibility, all[0].can_push), (Visibility::Internal, Some(true)));
     assert_eq!(all[0].parent.as_deref(), Some("somebody/lighthouse"));
     assert_eq!((all[1].visibility, &all[1].default_branch, all[1].is_empty), (Visibility::Private, &None, Some(true)));
     assert_eq!(all[0].is_empty, Some(false));
     let may_push: Vec<_> = all.iter().map(|project| (project.name.as_str(), project.can_push)).collect();
-    assert_eq!(may_push, [("lighthouse", true), ("no", false), ("shared", true), ("untold", true)]);
+    assert_eq!(may_push, [("lighthouse", Some(true)), ("no", Some(false)), ("shared", Some(true)), ("untold", None)]);
     let asked = stage.asked().await;
     let questions: Vec<Value> =
         asked.iter().filter(|it| it.url.path() == "/api/graphql").map(|it| it.body_json::<Value>().unwrap()["variables"].clone()).collect();
@@ -145,7 +145,7 @@ async fn a_project_is_created() {
         visibility: Visibility::Internal,
     };
     let made = stage.service.create(&new).await.unwrap();
-    assert_eq!((made.default_branch, made.is_empty, made.can_push), (None, Some(true), true));
+    assert_eq!((made.default_branch, made.is_empty, made.can_push), (None, Some(true), Some(true)));
     assert_eq!(stage.service.create(&new).await.unwrap_err().kind, FailureKind::Exists("Lighthouse".to_owned()));
     new.owner = "somewhere".to_owned();
     assert_eq!(stage.service.create(&new).await.unwrap_err().kind, FailureKind::NotFound);

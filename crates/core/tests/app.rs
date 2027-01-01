@@ -6,10 +6,10 @@ mod common;
 
 use std::{fs, time::Duration};
 
-use asya_for_git_core::{Arrival, CloneRequest, Event, Opening, Revoked};
-use asya_for_git_model::{Account, AccountId, FailureKind, Host, RemoteAddress, ServiceKind};
+use asya_for_git_core::{Arrival, Checkout, CloneRequest, Command, Event, Opening, Revoked};
+use asya_for_git_model::{Account, AccountId, FailureKind, Host, RemoteAddress, Revision, ServiceKind};
 use asya_for_git_system::{secrets::SecretStore as _, single::Request};
-use common::{Yard, yard, yard_with};
+use common::{Yard, branch, commit, done, run, yard, yard_with};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use wiremock::{
@@ -50,6 +50,47 @@ async fn a_folder_that_is_gone_is_marked_and_can_be_found_again() {
     assert_eq!(yard.core.repositories("light")[0].rows[0].name, "Lighthouse");
     yard.core.trash_folder(id).await.unwrap();
     assert!(!yard.path("moved").exists() && yard.core.repositories("").is_empty());
+}
+
+/// The folder of a worktree goes, and comes back empty: git finds the repository around it from there, which nobody opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worktree_that_is_gone_never_becomes_the_repository_around_it() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let id = yard.core.add(&root).await.unwrap();
+    let main = yard.open(&root).await;
+    let tree = root.join("trees/oar");
+    let checkout = Checkout::New { name: branch("oar"), from: Revision::Head };
+    done(&main, Command::AddWorktree(tree.clone(), checkout)).await;
+    let Opening::Ready(repo) = yard.core.open_worktree(id, &tree).await.unwrap() else { panic!("it starts nothing") };
+    assert_eq!(repo.branch(), Some(branch("oar")));
+    assert_eq!(main.branches("").await.unwrap_err().kind, FailureKind::Cancelled, "it was left");
+
+    fs::remove_dir_all(&tree).unwrap();
+    fs::create_dir(&tree).unwrap();
+    fs::write(root.join("a"), "two\n").unwrap();
+    for failure in [run(&repo, commit("no")).await.unwrap_err(), repo.refresh().await.unwrap_err()] {
+        assert!(matches!(failure.kind, FailureKind::RepositoryGone(_)), "{failure:?}");
+    }
+    assert_eq!(yard.git(&root, &["log", "--format=%s"]), "first");
+    let Err(failure) = yard.core.open_worktree(id, &tree).await else { panic!("it is gone") };
+    assert!(matches!(failure.kind, FailureKind::RepositoryGone(_)));
+    // Opening the repository itself is another thing.
+    let Opening::Ready(repo) = yard.core.open(id).await.unwrap() else { panic!("it starts nothing") };
+    assert_eq!((repo.folder(), repo.branch()), (root.clone(), Some(branch("main"))));
+    assert!(yard.core.open_worktree(id, &tree).await.is_err());
+    assert!(repo.branches("").await.is_ok(), "what is open stays open");
+    assert_eq!(yard.store.state().repository(id).unwrap().last_worktree.as_deref(), Some(root.as_path()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_openings_one_is_left() {
+    let yard = yard();
+    let id = yard.core.add(&yard.boat("lamp", &[])).await.unwrap();
+    let (one, two) = tokio::join!(yard.core.open(id), yard.core.open(id));
+    let (Ok(Opening::Ready(one)), Ok(Opening::Ready(two))) = (one, two) else { panic!("it starts nothing") };
+    let answers = [one.branches("").await, two.branches("").await];
+    assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

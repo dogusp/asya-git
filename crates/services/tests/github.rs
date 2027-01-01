@@ -68,11 +68,11 @@ async fn repositories_come_page_by_page() {
     assert_eq!(all[0].is_empty, None);
     let first = &all[0];
     assert_eq!((first.key.as_str(), first.owner.as_str(), first.name.as_str()), ("harbour-team/lighthouse", "harbour-team", "lighthouse"));
-    assert_eq!((first.visibility, first.can_push, first.archived), (Visibility::Private, true, false));
+    assert_eq!((first.visibility, first.can_push, first.archived), (Visibility::Private, Some(true), false));
     assert_eq!(first.default_branch, Some(branch("main")));
     assert_eq!(first.ssh, Some(address("git@github.com:harbour-team/lighthouse.git")));
     // A strange value is borne, and nothing leads away from the server.
-    assert_eq!((all[1].visibility, all[1].can_push), (Visibility::Private, false));
+    assert_eq!((all[1].visibility, all[1].can_push), (Visibility::Private, None));
     assert_eq!(all[1].https, address("https://github.com/harbour-team/strange.git"));
     assert_eq!(all[1].page, "https://github.com/harbour-team/strange");
     let queries = stage.queries("/user/repos").await;
@@ -131,7 +131,7 @@ async fn a_repository_is_created_for_the_user_or_an_organization() {
     };
     let made = stage.service.create(&new).await.unwrap();
     assert_eq!((made.key.as_str(), made.default_branch, made.is_empty), ("harbour-team/lighthouse", None, Some(true)));
-    assert!(made.can_push, "who made it may push, whether the answer says so or not");
+    assert_eq!(made.can_push, Some(true), "who made it may push, whether the answer says so or not");
     new.owner = "harbour-team".to_owned();
     new.visibility = Visibility::Public;
     stage.service.create(&new).await.unwrap();
@@ -163,6 +163,20 @@ async fn a_name_that_is_taken_is_told() {
 }
 
 #[tokio::test]
+async fn who_may_push_is_told_or_not_known() {
+    for (permission, may) in
+        [(json!("MAINTAIN"), Some(true)), (json!("TRIAGE"), Some(false)), (Value::Null, None), (json!("SOMETHING_NEW"), None)]
+    {
+        let stage = stage().await;
+        let mut node = node();
+        node["viewerPermission"] = permission.clone();
+        stage.on("POST", "/graphql", within(&node)).await;
+        let found = stage.service.repository(&address("https://github.com/harbour-team/lighthouse.git")).await.unwrap();
+        assert_eq!(found.can_push, may, "{permission}");
+    }
+}
+
+#[tokio::test]
 async fn a_remote_finds_its_repository() {
     let stage = stage().await;
     stage.on("POST", "/graphql", within(&node())).await;
@@ -173,7 +187,7 @@ async fn a_remote_finds_its_repository() {
     ] {
         let found = stage.service.repository(&address(remote)).await.unwrap();
         assert_eq!(found.key, "harbour-team/lighthouse", "{remote}");
-        assert_eq!((found.visibility, found.archived, found.can_push), (Visibility::Public, true, true));
+        assert_eq!((found.visibility, found.archived, found.can_push), (Visibility::Public, true, Some(true)));
         assert_eq!(found.parent.as_deref(), Some("somebody/lighthouse"));
         assert_eq!(found.https, address("https://github.com/harbour-team/lighthouse.git"));
     }
@@ -381,7 +395,7 @@ async fn checks_that_are_not_all_there_are_told_as_such() {
     // More than are read. And who may not push can't run any of them again.
     stage.on("POST", "/graphql", ok(&list(json!([run]), true))).await;
     let mut foreign = here.clone();
-    foreign.can_push = false;
+    foreign.can_push = Some(false);
     let endless = stage.service.checks(&foreign, &commit()).await.unwrap();
     assert_eq!((endless.is_partial, endless.all.len()), (true, 10));
     assert!(endless.all.iter().all(|check| !check.can_run_again));

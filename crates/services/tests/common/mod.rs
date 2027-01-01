@@ -187,7 +187,7 @@ pub(crate) fn repository(kind: ServiceKind) -> RemoteRepository {
         ssh: None,
         page: String::new(),
         parent: None,
-        can_push: true,
+        can_push: Some(true),
         archived: false,
     }
 }

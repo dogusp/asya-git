@@ -67,7 +67,8 @@ pub(crate) fn grouped(
             name: name(saved),
             folder: saved.folder.clone(),
             is_missing: saved.missing,
-            remote: facts.and_then(|facts| facts.remote.clone()),
+            // What was seen last time counts until it was looked at.
+            remote: facts.map_or_else(|| saved.remote.clone(), |facts| facts.remote.clone()),
             marks: facts.and_then(|facts| facts.marks).filter(|_| with_marks && !saved.missing),
         }
     };

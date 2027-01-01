@@ -8,7 +8,7 @@ use std::{
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::NSString;
 
-use super::{Start, StartError, detach};
+use super::{Start, StartError, as_the_user_has_it, changed, detach};
 
 /// The variable with the user's own folder.
 pub(super) const HOME: &str = "HOME";
@@ -36,6 +36,7 @@ fn command(start: &Start) -> Command {
     } else {
         Command::new(&start.program)
     };
+    as_the_user_has_it(&mut command, changed());
     command.args(&start.arguments).envs(start.environment.iter().map(|(name, value)| (name, value)));
     if let Some(folder) = &start.folder {
         command.current_dir(folder);

@@ -9,7 +9,7 @@ use std::{
 use url::Url;
 
 use super::OpenError;
-use crate::programs::{StartError, detach, here::plain};
+use crate::programs::{StartError, as_the_user_has_it, changed, detach, here::plain};
 
 pub(super) async fn link(address: &Url, _: Option<&str>) -> Result<(), OpenError> {
     shell(address.as_str().into()).await
@@ -52,7 +52,9 @@ fn shown(path: &Path) -> Result<String, OpenError> {
 
 async fn explorer(argument: String) -> Result<(), OpenError> {
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|root| root.is_absolute()).ok_or(OpenError::NoProgram)?;
-    match detach(Command::new(windows.join("explorer.exe")).raw_arg(argument).current_dir(&windows)).await {
+    let mut command = Command::new(windows.join("explorer.exe"));
+    as_the_user_has_it(&mut command, changed());
+    match detach(command.raw_arg(argument).current_dir(&windows)).await {
         // It always ends with an error, as it gives the work to the Explorer that runs already.
         Ok(()) | Err(StartError::Ended(_)) => Ok(()),
         Err(StartError::NoProgram(_)) => Err(OpenError::NoProgram),

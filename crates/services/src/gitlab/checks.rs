@@ -104,7 +104,7 @@ impl GitLab {
             let list = if_told(self.api.whole_list::<Job>(address, 5).await)?.unwrap_or_default();
             for job in list.items {
                 jobs.insert(job.id);
-                checks.all.push(read_job(job, repository.can_push));
+                checks.all.push(read_job(job, repository.can_push != Some(false)));
             }
         }
         // The newest first, so that what is cut off is the oldest.
@@ -139,7 +139,8 @@ impl GitLab {
     }
 }
 
-fn read_job(job: Job, can_push: bool) -> Check {
+/// `may_try`: nobody told that this account may not push.
+fn read_job(job: Job, may_try: bool) -> Check {
     let seconds = job.duration.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()).map(|time| time.as_secs());
     Check {
         key: format!("{JOB}{}", job.id),
@@ -152,7 +153,7 @@ fn read_job(job: Job, can_push: bool) -> Check {
         page: safe(job.web_url.as_deref()),
         steps: Vec::new(),
         // docs.gitlab.com/ci/jobs, "Retry jobs": those that passed, failed or were cancelled, by those who may push.
-        can_run_again: can_push && matches!(job.status.as_str(), "success" | "failed" | "canceled"),
+        can_run_again: may_try && matches!(job.status.as_str(), "success" | "failed" | "canceled"),
     }
 }
 

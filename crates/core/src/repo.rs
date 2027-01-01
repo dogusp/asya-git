@@ -7,18 +7,14 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
 };
 
 use asya_for_git_git::{Compared, Control, DiffOptions, ReadDiff, Repository, Takes, Wanted};
 use asya_for_git_helper::Ssh;
 use asya_for_git_model::{AccountId, Failure, FailureKind, Progress, Remote, RemoteName, RepoPath, RepositoryId, Revision, Status};
 use asya_for_git_store::Moment;
-use asya_for_git_watch::{self as watch, Changes as Kinds, Event as Seen, Hold, Options, Watch};
-use tokio::{
-    sync::mpsc,
-    time::{Instant, sleep},
-};
+use asya_for_git_watch::{Hold, Watch};
+use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -43,9 +39,11 @@ pub struct Repo(pub(crate) Arc<Shared>);
 pub(crate) struct Shared {
     pub(crate) core: Arc<Inner>,
     pub(crate) id: RepositoryId,
+    /// The folder that was opened: the repository's own or that of a worktree. It never becomes another one.
+    pub(crate) entry: PathBuf,
     engine: Mutex<Engine>,
     /// Whoever holds it writes.
-    turn: tokio::sync::Mutex<()>,
+    turn: Arc<tokio::sync::Mutex<()>>,
     /// How many commands have ended.
     ended: AtomicU64,
     /// Numbers of the looks at the status.
@@ -68,8 +66,6 @@ pub(crate) struct Now {
     pub(crate) status: Option<Arc<Status>>,
     pub(crate) selection: Arc<Selection>,
     pub(crate) remotes: Vec<Remote>,
-    /// The diff of the working tree that is shown, for discarding lines of it.
-    pub(crate) shown: Option<Arc<ReadDiff>>,
     is_rewritten: bool,
     running: Option<Running>,
 }
@@ -84,12 +80,13 @@ pub struct Running {
 }
 
 impl Repo {
-    pub(crate) async fn begin(core: Arc<Inner>, id: RepositoryId, engine: Engine) -> Self {
-        let repo = Self(Arc::new(Shared {
+    pub(crate) fn new(core: Arc<Inner>, id: RepositoryId, entry: PathBuf, engine: Engine) -> Self {
+        Self(Arc::new(Shared {
+            turn: core.turns(id).writes,
             core,
             id,
+            entry,
             engine: Mutex::new(engine),
-            turn: tokio::sync::Mutex::default(),
             ended: AtomicU64::default(),
             looks: AtomicU64::default(),
             left: CancellationToken::new(),
@@ -98,16 +95,19 @@ impl Repo {
             watch: OnceLock::new(),
             ssh: tokio::sync::OnceCell::new(),
             at: Mutex::default(),
-        }));
-        repo.beside(|repo| async move { repo.follow().await });
-        // What the window shows first. A failure comes again with the first question of the interface.
-        if let Err(failure) = repo.refresh().await {
+        }))
+    }
+
+    /// Reads what the window shows first, and keeps it fresh from then on. Whoever drops this in the middle has to [`stop`](Self::stop) it.
+    pub(crate) async fn begin(&self) {
+        self.beside(|repo| async move { repo.follow().await });
+        // A failure comes again with the first question of the interface.
+        if let Err(failure) = self.refresh().await {
             tracing::warn!(kind = kind_name(&failure), "the repository could not be read");
         }
         // Both go by the remotes, which are known now.
-        repo.beside(|repo| async move { repo.fetch_now_and_then().await });
-        repo.beside(|repo| async move { repo.ask_now_and_then().await });
-        repo
+        self.beside(|repo| async move { repo.fetch_now_and_then().await });
+        self.beside(|repo| async move { repo.ask_now_and_then().await });
     }
 
     /// Goes on beside everything else until the repository is left. Dropped in the middle it only stops watching and asking.
@@ -155,6 +155,10 @@ impl Repo {
         }
     }
 
+    pub(crate) fn is_seen(&self) -> bool {
+        self.0.is_seen.load(Ordering::Acquire)
+    }
+
     pub(crate) fn engine(&self) -> Engine {
         lock(&self.0.engine).clone()
     }
@@ -175,10 +179,15 @@ impl Repo {
         let mut was_opened_again = false;
         loop {
             let before = self.0.ended.load(Ordering::Acquire);
+            let engine = self.engine();
+            let asked = async {
+                engine.is_there().await?;
+                ask(engine.repository.clone()).await
+            };
             let answer = tokio::select! {
                 biased;
                 () = self.0.left.cancelled() => return Err(Failure::new(FailureKind::Cancelled)),
-                answer = ask(self.engine().repository) => answer,
+                answer = asked => answer,
             };
             if self.0.ended.load(Ordering::Acquire) != before {
                 continue;
@@ -195,7 +204,11 @@ impl Repo {
 
     /// Something of its configuration or its hooks is new. It goes on by itself if the user agreed to exactly that before.
     async fn open_again(&self) -> Result<(), Failure> {
-        match self.0.core.way_to(self.0.id).await? {
+        match self.0.core.way_into(self.0.id, &self.0.entry).await? {
+            // Another repository took its place.
+            Way::Open(engine) if engine.repository.layout().common_dir != self.engine().repository.layout().common_dir => {
+                Err(Failure::new(FailureKind::RepositoryGone(self.0.entry.clone())))
+            }
             Way::Open(engine) => {
                 *lock(&self.0.engine) = engine;
                 Ok(())
@@ -244,6 +257,7 @@ impl Repo {
             now.is_rewritten = is_rewritten;
             (is_other, has_new_remotes)
         };
+        self.0.core.keep_remote(self.0.id, remote.as_ref());
         let before = lock(&self.0.core.facts).insert(self.0.id, Facts { remote: remote.clone(), marks: Some(marks) });
         if before.is_none_or(|before| before.marks != Some(marks) || before.remote != remote) {
             self.tell(Event::List);
@@ -339,19 +353,21 @@ impl Repo {
 
     /// `asks`: the user may be asked something, as they wait for it. What runs in the background shows no dialog.
     async fn run_for(&self, command: Command, stop: CancellationToken, asks: bool) -> Result<Outcome, Failure> {
-        let repo = self.clone();
+        // Before anything is waited for: this is what the user saw.
+        let (repo, taken) = (self.clone(), self.taken());
         let work = async move {
             let _turn = tokio::select! {
                 biased;
                 () = stop.cancelled() => return Err(Failure::new(FailureKind::Cancelled)),
                 turn = repo.0.turn.lock() => turn,
             };
-            repo.work(&command, stop, asks).await
+            repo.work(&command, &taken, stop, asks).await
         };
         self.0.core.writes.spawn(work).await.map_err(|error| fell(&error))?
     }
 
-    async fn work(&self, command: &Command, stop: CancellationToken, asks: bool) -> Result<Outcome, Failure> {
+    async fn work(&self, command: &Command, taken: &Taken, stop: CancellationToken, asks: bool) -> Result<Outcome, Failure> {
+        self.engine().is_there().await?;
         // This also looks whether there is something new that nobody agreed to. Later than here nothing is done twice.
         let remotes = match self.engine().repository.remotes().await {
             Err(failure) if failure.kind == FailureKind::NotTrusted => {
@@ -373,12 +389,12 @@ impl Repo {
             cancel: stop,
             progress: Some(sender),
             asking: attended.as_ref().map(|attended| attended.asking.clone()),
-            folders: lock(&self.0.core.folders).contains(&self.0.id),
+            folders: self.0.core.saved(self.0.id).is_ok_and(|saved| saved.folder_remotes),
         };
         let held = self.0.watch.get().map(Watch::hold);
         let begun = Begun::new(self, command.words(), held);
         let answer = {
-            let mut work = std::pin::pin!(self.perform(command, &engine.repository, &control));
+            let mut work = std::pin::pin!(self.perform(command, taken, &engine.repository, &control));
             let mut told: Option<Instant> = None;
             loop {
                 tokio::select! {
@@ -417,69 +433,17 @@ impl Repo {
         services::account_for(chosen.as_ref(), &addresses, &accounts)
     }
 
-    /// Keeps what is known fresh until the folder is gone. Where the system does not tell of changes, it is looked now and then.
-    async fn follow(&self) {
-        let layout = self.engine().repository.layout().clone();
-        let layout = watch::Layout { worktree: layout.root, git_dir: layout.git_dir, common_dir: layout.common_dir };
-        // The engine can't say yet what is ignored, so everything is watched, up to the limit of `watch`.
-        let started = watch::start(layout, Arc::new(|_, _| false), Options::default()).await;
-        let (watch, mut events) = match started {
-            Ok(started) => started,
-            Err(error) => {
-                tracing::warn!(%error, "the repository is not watched");
-                return;
-            }
-        };
+    /// Keeps the watch, so that our own commands hold it.
+    pub(crate) fn keep_watch(&self, watch: Watch) {
+        // There is one for each `Repo`.
         let _ = self.0.watch.set(watch);
-        while let Some(event) = events.next().await {
-            let kinds = match event {
-                Seen::Changed(kinds) => kinds,
-                Seen::Poll => Kinds::ALL,
-                Seen::Reach(reach) => {
-                    tracing::debug!(?reach, "how much is watched");
-                    continue;
-                }
-                Seen::Gone => {
-                    self.0.core.change_saved(self.0.id, |saved| saved.missing = true);
-                    self.tell(Event::Gone(self.0.id));
-                    self.tell(Event::List);
-                    return;
-                }
-            };
-            self.engine().repository.changed_outside();
-            match self.refresh().await {
-                Ok(()) => {}
-                // It was told, or ends.
-                Err(failure) if matches!(failure.kind, FailureKind::NotTrusted | FailureKind::Cancelled) => {}
-                Err(failure) => self.tell(Event::Background(Some(self.0.id), failure)),
-            }
-            if [Kinds::REFS, Kinds::HEAD, Kinds::WORKTREES].into_iter().any(|kind| kinds.contains(kind)) {
-                self.changed(Part::Refs);
-            }
-        }
+        // The window may have been hidden while it started.
+        self.set_seen(self.is_seen());
     }
 
-    /// Fetches once an hour or so, as GitHub Desktop does, if the setting allows it. It tells nothing but what is new.
-    async fn fetch_now_and_then(&self) {
-        const EVERY: Duration = Duration::from_secs(60 * 60);
-        const LOOK: Duration = Duration::from_secs(5 * 60);
-        loop {
-            sleep(Duration::from_secs(30)).await;
-            let age = self.fetched().and_then(|moment| moment.time().elapsed().ok());
-            let is_due = age.is_none_or(|age| age >= EVERY);
-            let is_wanted = self.0.core.parts.store.settings().advanced.background_fetch;
-            let Some(remote) = self.remote().filter(|_| is_due && is_wanted) else {
-                sleep(LOOK).await;
-                continue;
-            };
-            // Nobody waits for it, so it stops when the repository is left or the app ends.
-            match self.run_for(Command::Fetch(Some(remote.name)), self.0.left.child_token(), false).await {
-                // Offline is said by the toolbar alone, and a missing sign-in by the event of its own.
-                Ok(_) => {}
-                Err(failure) => tracing::info!(kind = kind_name(&failure), "not fetched in the background"),
-            }
-            sleep(LOOK).await;
-        }
+    /// A command that nobody asked for. It shows no dialog, and stops when the repository is left.
+    pub(crate) async fn run_unasked(&self, command: Command) -> Result<Outcome, Failure> {
+        self.run_for(command, self.0.left.child_token(), false).await
     }
 }
 
@@ -521,6 +485,7 @@ fn the_remote(remotes: &[Remote], status: &Status) -> Option<RemoteName> {
 #[cfg(test)]
 mod tests {
     use asya_for_git_model::{BranchName, Head, Upstream};
+    use asya_for_git_store::Draft;
 
     use super::*;
 
@@ -563,6 +528,27 @@ mod tests {
             })
             .await;
         assert_eq!((answer, times.load(Ordering::SeqCst)), (Ok(1), 2));
+    }
+
+    /// It waits for its turn, and the user goes on choosing and typing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_commit_is_what_was_seen_when_it_was_asked_for() {
+        let yard = crate::common::yard();
+        let root = yard.boat("lamp", &[("a", "one\n"), ("b", "one\n")]);
+        std::fs::write(root.join("a"), "two\n").unwrap();
+        std::fs::write(root.join("b"), "two\n").unwrap();
+        let repo = yard.open(&root).await;
+        repo.keep_draft(Draft::new("Both", "", Vec::new()));
+        let turn = Arc::clone(&repo.0.turn);
+        let other = turn.lock().await;
+        let mut work = std::pin::pin!(repo.run(crate::common::commit("Both"), CancellationToken::new()));
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut work).await.is_err());
+        repo.choose(&[crate::common::path("b")], false);
+        repo.keep_draft(Draft::new("The next one", "", Vec::new()));
+        drop(other);
+        assert!(matches!(work.await, Ok(Outcome::Done(_))));
+        assert_eq!(yard.git(&root, &["show", "--format=%s", "--name-only"]), "Both\n\na\nb");
+        assert!(repo.draft() == Some(Draft::new("The next one", "", Vec::new())));
     }
 
     #[test]

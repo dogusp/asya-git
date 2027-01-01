@@ -8,7 +8,7 @@ use std::{
 
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
-use super::{Start, StartError, detach};
+use super::{Start, StartError, as_the_user_has_it, changed, detach};
 use crate::editors::Installed;
 
 // `winbase.h`, "Process Creation Flags".
@@ -34,6 +34,7 @@ pub(super) fn check(program: &Path) -> Result<(), StartError> {
 
 pub(super) async fn run(start: Start) -> Result<(), StartError> {
     let mut command = Command::new(&start.program);
+    as_the_user_has_it(&mut command, changed());
     command.args(&start.arguments).envs(start.environment.iter().map(|(name, value)| (name, value)));
     if let Some(folder) = &start.folder {
         command.current_dir(plain(folder));

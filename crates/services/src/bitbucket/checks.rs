@@ -140,7 +140,8 @@ impl Bitbucket {
                 // Where the status of a pipeline leads.
                 page: number.map(|number| self.page_of(&repository.key, &format!("/pipelines/results/{number}"))),
                 steps: steps.into_iter().zip(1_usize..).map(read_step).collect(),
-                can_run_again: repository.can_push && pipeline.state.is_some_and(|state| state.name == "COMPLETED"),
+                // Where nobody told, it may be tried: the service refuses it if it has to.
+                can_run_again: repository.can_push != Some(false) && pipeline.state.is_some_and(|state| state.name == "COMPLETED"),
             });
         }
         let url = self.repo_url(&repository.key, &["commit", commit.as_str(), "statuses"], &[("pagelen", "100")])?;

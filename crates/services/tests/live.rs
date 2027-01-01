@@ -88,10 +88,10 @@ async fn with_repository(service: &dyn Service, accounts: &Accounts, name: &str)
     };
     let made = service.create(&new).await.unwrap();
     eprintln!("Made {}", made.page);
-    assert_eq!((made.visibility, made.can_push, made.name.as_str()), (Visibility::Private, true, name));
+    assert_eq!((made.visibility, made.can_push, made.name.as_str()), (Visibility::Private, Some(true), name));
     assert_eq!(service.create(&new).await.unwrap_err().kind, FailureKind::Exists(name.to_owned()));
     let empty = service.repository(&made.https).await.unwrap();
-    assert_eq!((empty.key.as_str(), &empty.default_branch, empty.can_push), (made.key.as_str(), &None, true));
+    assert_eq!((empty.key.as_str(), &empty.default_branch, empty.can_push), (made.key.as_str(), &None, Some(true)));
     assert_eq!((made.is_empty, empty.is_empty), (Some(true), Some(true)));
 
     let folder = env::temp_dir().join(name);
@@ -121,7 +121,7 @@ async fn with_repository(service: &dyn Service, accounts: &Accounts, name: &str)
     let mut is_listed = false;
     loop {
         let page = service.repositories(after.as_ref()).await.unwrap();
-        is_listed |= page.items.iter().any(|it| it.key == made.key && it.can_push);
+        is_listed |= page.items.iter().any(|it| it.key == made.key && it.can_push == Some(true));
         after = page.next;
         if after.is_none() {
             break;

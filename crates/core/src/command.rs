@@ -9,25 +9,37 @@
 //!
 //! What the user has to decide comes back as [`Outcome::Ask`]. Nothing was changed then, and the same command is run again with the answer in it.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use asya_for_git_git::{
-    Carry, Checkout, ConfigKey, Delete, Ignored, Leaving, LockFile, MergeKind, Pull, PullBranch, ResetKind, Side, Step, Switch,
+    Carry, Checkout, ConfigKey, Delete, Ignored, Leaving, LockFile, MergeKind, Pull, PullBranch, ReadDiff, ResetKind, SeenChanges, Side,
+    Step, Switch,
 };
-use asya_for_git_model::{BranchName, CommitText, Failure, ObjectId, RefName, RemoteAddress, RemoteName, RepoPath, Revision, TagName};
+use asya_for_git_model::{
+    BranchName, CommitText, Failure, ObjectId, Operation, RefName, RemoteAddress, RemoteName, RepoPath, Revision, TagName,
+};
 
-/// How the commit is made. Files and lines are those that are chosen in the repository.
+/// How the commit is made. Files and lines are those that are chosen in the repository when [`Repo::run`](crate::Repo::run) is called.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[allow(clippy::struct_excessive_bools, reason = "each is an option of the commit box")]
 pub struct CommitOptions {
-    /// It takes the place of the newest one.
-    pub amend: bool,
+    /// It takes the place of this one, from which the box was filled. If that is not the newest any more, nothing is done.
+    pub amend: Option<ObjectId>,
     /// Without the hooks that could refuse it.
     pub without_hooks: bool,
     /// With a line that says who signs it off.
     pub sign_off: bool,
     /// Also without any change.
     pub empty: bool,
+}
+
+/// What waits in the middle, as the user saw it: [`Repo::waiting`](crate::Repo::waiting). If something else waits by the time the command runs, or it has got to
+/// another step, nothing is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// What it is and how far.
+    pub operation: Operation,
+    /// What is checked out meanwhile.
+    pub head: Option<ObjectId>,
 }
 
 /// Something that changes a repository.
@@ -38,16 +50,13 @@ pub enum Command {
     /// Undoes the newest commit, which the user saw. Its message becomes the draft if there is none.
     UndoCommit(ObjectId),
     /// Discards all changes of these files.
-    Discard {
-        /// The files.
-        files: Vec<RepoPath>,
-        /// The user knows that there is no trash for them.
-        for_good: bool,
-    },
-    /// Discards the chosen lines of the diff that is shown.
+    Discard(Vec<RepoPath>),
+    /// Discards changes that have no trash to go to, as they were when the user was asked. Only [`Ask::NoTrash`] gives this.
+    DiscardForGood(SeenChanges),
+    /// Discards lines of a diff that the user sees: [`DiffView::discard`](crate::DiffView::discard) makes it.
     DiscardLines {
-        /// The file.
-        file: RepoPath,
+        /// That diff.
+        diff: Arc<ReadDiff>,
         /// For each hunk the places of the lines.
         lines: Vec<Vec<usize>>,
         /// The user knows that there is no trash for it.
@@ -102,13 +111,20 @@ pub enum Command {
     Pull(Option<Pull>),
     /// Sends the branch to the one it follows.
     Push {
+        /// The branch that the user saw checked out.
+        branch: BranchName,
         /// The hooks don't run.
         without_hooks: bool,
     },
     /// Replaces the branch at the remote, if it still stands at the commit that [`Repo::force_push`](crate::Repo::force_push) showed.
-    ForcePush(ObjectId),
-    /// Sends the branch to a remote that does not have it, and follows it there.
-    Publish(RemoteName),
+    ForcePush {
+        /// The branch that the user saw checked out.
+        branch: BranchName,
+        /// Where it stands at the remote.
+        seen: ObjectId,
+    },
+    /// Sends the branch that the user saw checked out to a remote that does not have it, and follows it there.
+    Publish(RemoteName, BranchName),
     /// Sends tags.
     PushTags(RemoteName, Vec<TagName>),
     /// Merges a branch, which the user saw at this commit, into the one that is checked out.
@@ -157,15 +173,17 @@ pub enum Command {
     },
     /// Goes on with what waits.
     GoOn {
+        /// What the user saw waiting.
+        waiting: Waiting,
         /// The message for the commit that waits.
         message: Option<String>,
         /// The hooks don't run.
         without_hooks: bool,
     },
     /// Leaves out the commit that waits.
-    Skip,
+    Skip(Waiting),
     /// Gives up what waits.
-    GiveUp,
+    GiveUp(Waiting),
     /// Sets a tag.
     CreateTag {
         /// Its name.
@@ -239,6 +257,8 @@ pub struct Done {
     pub undo: Option<u64>,
     /// What the user has to know beside it, each a sentence: a stash that is still there, a file that stayed, a remote that did not answer.
     pub notes: Vec<Note>,
+    /// A part of it is still to be decided. What is told above was done all the same.
+    pub ask: Option<Ask>,
 }
 
 /// Something that went otherwise than wanted, while the whole was done.
@@ -255,10 +275,15 @@ pub struct Note {
 pub enum Ask {
     /// There are open changes: bring them or leave them here? Run it again with `carry`.
     Changes,
-    /// This branch has a stash already, which would be replaced.
-    ReplaceStash,
-    /// There is no trash for these files: gone for good?
-    NoTrash(Vec<RepoPath>),
+    /// This branch has a stash already, which would be replaced. With the user's yes this command is run.
+    ReplaceStash(Box<Command>),
+    /// There is no trash for these files, and they are as they were: gone for good?
+    NoTrash {
+        /// The files.
+        files: Vec<RepoPath>,
+        /// With the user's yes this is run. It is for these files with the content they have now, and for nothing else.
+        then: Box<Command>,
+    },
     /// There is no trash for the folder of this worktree.
     NoTrashForWorktree,
     /// The worktree is locked, for this reason, and has to be unlocked first.
@@ -289,11 +314,12 @@ impl Command {
     #[must_use]
     pub fn words(&self) -> String {
         match self {
-            Self::Commit(_, options) if options.amend => "Changing the last commit".into(),
+            Self::Commit(_, options) if options.amend.is_some() => "Changing the last commit".into(),
             Self::Commit(..) => "Committing".into(),
             Self::UndoCommit(_) => "Undoing the last commit".into(),
-            Self::Discard { files, .. } => format!("Discarding {}", files_of(files.len())),
-            Self::DiscardLines { file, .. } => format!("Discarding lines of {}", file.file_name()),
+            Self::Discard(files) => format!("Discarding {}", files_of(files.len())),
+            Self::DiscardForGood(seen) => format!("Discarding {}", files_of(seen.files().count())),
+            Self::DiscardLines { diff, .. } => format!("Discarding lines of {}", diff.file().path.file_name()),
             Self::Unstage(files) => format!("Taking {} out of the index", files_of(files.len())),
             Self::Switch { to: Switch::Branch(name), .. } => format!("Switching to {name}"),
             Self::Switch { to: Switch::Commit(id), .. } => format!("Going to commit {}", id.short()),
@@ -309,8 +335,8 @@ impl Command {
             Self::Fetch(None) => "Fetching".into(),
             Self::Pull(_) => "Pulling".into(),
             Self::Push { .. } => "Pushing".into(),
-            Self::ForcePush(_) => "Force pushing".into(),
-            Self::Publish(remote) => format!("Publishing the branch to {remote}"),
+            Self::ForcePush { .. } => "Force pushing".into(),
+            Self::Publish(remote, branch) => format!("Publishing {branch} to {remote}"),
             Self::PushTags(remote, _) => format!("Pushing tags to {remote}"),
             Self::Merge { other, .. } => format!("Merging {}", short(other)),
             Self::Rebase(_) => "Rebasing".into(),
@@ -321,8 +347,8 @@ impl Command {
             Self::SolveWith(file, _) => format!("Solving {}", file.file_name()),
             Self::MarkSolved { files, .. } => format!("Solving {}", files_of(files.len())),
             Self::GoOn { .. } => "Going on".into(),
-            Self::Skip => "Leaving a commit out".into(),
-            Self::GiveUp => "Giving it up".into(),
+            Self::Skip(_) => "Leaving a commit out".into(),
+            Self::GiveUp(_) => "Giving it up".into(),
             Self::CreateTag { name, .. } => format!("Creating the tag {name}"),
             Self::DeleteTag(name, _) => format!("Deleting the tag {name}"),
             Self::AddWorktree(..) => "Creating a worktree".into(),
@@ -353,12 +379,13 @@ impl Command {
             | Self::Fetch(_)
             | Self::Pull(_)
             | Self::Push { .. }
-            | Self::ForcePush(_)
-            | Self::Publish(_)
+            | Self::ForcePush { .. }
+            | Self::Publish(..)
             | Self::PushTags(..)
             | Self::UpdateSubmodules
             | Self::PullLargeFiles
-            | Self::Discard { .. }
+            | Self::Discard(_)
+            | Self::DiscardForGood(_)
             | Self::DiscardLines { .. }
             | Self::Switch { .. }
             | Self::Unstash(_)
@@ -370,8 +397,8 @@ impl Command {
             | Self::Reset { .. }
             | Self::SolveWith(..)
             | Self::GoOn { .. }
-            | Self::Skip
-            | Self::GiveUp
+            | Self::Skip(_)
+            | Self::GiveUp(_)
             | Self::AddWorktree(..)
             | Self::Stash { .. }
             | Self::TakeBack(_) => true,
@@ -411,8 +438,7 @@ mod tests {
         };
         assert_eq!(merge.words(), "Merging origin/longer-bow");
         assert_eq!(Command::Switch { to: Switch::Branch(name()), carry: None }.words(), "Switching to longer-bow");
-        let discard =
-            |names: &[&str]| Command::Discard { files: names.iter().map(|name| RepoPath::new(*name).unwrap()).collect(), for_good: false };
+        let discard = |names: &[&str]| Command::Discard(names.iter().map(|name| RepoPath::new(*name).unwrap()).collect());
         assert_eq!((discard(&["a"]).words(), discard(&["a", "b"]).words()), ("Discarding 1 file".into(), "Discarding 2 files".into()));
     }
 

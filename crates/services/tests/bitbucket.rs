@@ -74,11 +74,21 @@ async fn repositories_come_workspace_by_workspace() {
     stage.get("/repositories/pier", page(json!([]))).await;
     let (all, pages) = all_repositories(&*stage.service).await.unwrap();
     let keys: Vec<_> = all.iter().map(|it| (it.key.as_str(), it.can_push)).collect();
-    assert_eq!((keys.as_slice(), pages), ([("harbour-team/lighthouse", true), ("harbour-team/buoy", false)].as_slice(), 4));
+    assert_eq!((keys.as_slice(), pages), ([("harbour-team/lighthouse", Some(true)), ("harbour-team/buoy", Some(false))].as_slice(), 4));
     assert_eq!(all[0].https, address("https://bitbucket.org/harbour-team/lighthouse.git"));
     assert_eq!(all[0].ssh, Some(address("git@bitbucket.org:harbour-team/lighthouse.git")));
     assert_eq!((all[0].visibility, &all[0].default_branch), (Visibility::Private, &Some(branch("main"))));
     assert_eq!(all[0].is_empty, None);
+}
+
+/// The list of those one may push to is refused, which says nothing of a single one.
+#[tokio::test]
+async fn who_may_push_is_not_known_where_it_is_not_told() {
+    let stage = stage().await;
+    stage.get(HERE, repo("harbour-team/lighthouse")).await;
+    stage.on("GET", "/repositories/harbour-team", status(403, &json!({ "type": "error", "error": { "message": "No" } }))).await;
+    let found = stage.service.repository(&address("https://bitbucket.org/harbour-team/lighthouse.git")).await.unwrap();
+    assert_eq!(found.can_push, None);
 }
 
 #[tokio::test]
@@ -114,7 +124,7 @@ async fn a_repository_is_created_under_its_slug() {
         visibility: Visibility::Public,
     };
     let made = stage.service.create(&new).await.unwrap();
-    assert_eq!((made.can_push, made.default_branch, made.is_empty), (true, None, Some(true)));
+    assert_eq!((made.can_push, made.default_branch, made.is_empty), (Some(true), None, Some(true)));
     assert_eq!(stage.service.create(&new).await.unwrap_err().kind, FailureKind::Exists("My Lamp".to_owned()));
     assert_eq!(stage.bodies(at).await[0], json!({ "scm": "git", "name": "My Lamp", "description": "A lamp", "is_private": false }));
     new.name = "…".to_owned();
@@ -131,7 +141,7 @@ async fn a_remote_finds_its_repository() {
         "git@bitbucket.org:harbour-team/lighthouse.git",
         "ssh://git@altssh.bitbucket.org:443/harbour-team/lighthouse.git",
     ] {
-        assert!(stage.service.repository(&address(remote)).await.unwrap().can_push, "{remote}");
+        assert_eq!(stage.service.repository(&address(remote)).await.unwrap().can_push, Some(true), "{remote}");
     }
     assert!(has(&stage.queries("/repositories/harbour-team").await[0], "q", "full_name = \"harbour-team/lighthouse\""));
     assert_eq!(stage.service.default_branch(&repository(ServiceKind::Bitbucket)).await, Ok(Some(branch("main"))));
@@ -160,7 +170,7 @@ async fn a_fork_is_waited_for() {
     stage.get("/repositories/pier/lighthouse", repo("pier/lighthouse")).await;
     let here = repository(ServiceKind::Bitbucket);
     let fork = stage.service.fork(&here, None).await.unwrap();
-    assert_eq!((fork.key.as_str(), fork.can_push), ("pier/lighthouse", true));
+    assert_eq!((fork.key.as_str(), fork.can_push), ("pier/lighthouse", Some(true)));
     let same = Owner { key: "harbour-team".to_owned(), name: "x".to_owned(), kind: OwnerKind::Group, is_public: false };
     stage.service.fork(&here, Some(&same)).await.unwrap();
     let bodies = stage.bodies(&format!("{HERE}/forks")).await;

@@ -202,8 +202,7 @@ impl GitLab {
     fn read_project(&self, project: Project, may_push: &HashMap<String, bool>) -> Option<RemoteRepository> {
         let host = &self.api.account.id.host;
         let (owner, name) = project.path_with_namespace.rsplit_once('/')?;
-        // Where it is told nowhere, a push may be tried: the server refuses it if it has to, and nobody is led to a fork without need.
-        let can_push = project.level() >= DEVELOPER || may_push.get(&project.path_with_namespace).copied().unwrap_or(true);
+        let can_push = if project.level() >= DEVELOPER { Some(true) } else { may_push.get(&project.path_with_namespace).copied() };
         Some(RemoteRepository {
             owner: owner.to_owned(),
             name: name.to_owned(),
@@ -290,7 +289,7 @@ impl GitLab {
 
     /// Who made a project may push to it. The answer to that call doesn't say so.
     fn made(&self, project: Project) -> Option<RemoteRepository> {
-        self.read_project(project, &HashMap::new()).map(|made| RemoteRepository { can_push: true, ..made })
+        self.read_project(project, &HashMap::new()).map(|made| RemoteRepository { can_push: Some(true), ..made })
     }
 
     async fn copy(&self, repository: &RemoteRepository, to: Option<&Owner>) -> Result<RemoteRepository, Failure> {

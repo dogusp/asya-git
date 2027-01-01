@@ -10,9 +10,14 @@ The only way from the interface to a repository or a service. No Qt in here.
   It can be dropped at any time. A method without `async` answers from memory and may be called on Qt's thread.
 - **Changing** is a `Command` for `Repo::run`, through `asking::work(command.words(), thread, move |stop| async move { repo.run(command, stop).await }, …)`. Commands of a
   repository wait for each other. `clone_repository`, `create`, `publish`, `fork` and `trash_folder` also write: they go through `asking::work` as well.
-- **The answer** is `Outcome::Done` (banner `words`, the way back `undo` for `Command::TakeBack`, and `notes`, which are **always shown**), `Outcome::Ask` (open the dialog, then
-  run the command again with the answer in it), or a `Failure` with its ways out, for `notices::failed`. The status was looked at anew by then: after
+- **The answer** is `Outcome::Done` (banner `words`, the way back `undo` for `Command::TakeBack`, `notes`, which are **always shown**, and
+  sometimes an `ask` for what is left: then the dialog opens as well), `Outcome::Ask` (open the dialog; `ReplaceStash` and `NoTrash` carry the command that is run
+  after a yes, for the others the same command is run again with the answer in it), or a `Failure` with its ways out, for `notices::failed`. The status was looked at anew by then: after
   `ChangedMeanwhile` the list is right again, and the user is told to look at it.
+- **What the user saw** goes into the command: `Push`, `ForcePush` and `Publish` carry the branch (`Repo::branch`), `GoOn`, `Skip` and `GiveUp` what waits
+  (`Repo::waiting`), `CommitOptions::amend` the commit the box was filled from. Take them when the dialog opens. If it is another by then, the answer is
+  `ChangedMeanwhile`. A commit takes the files and lines that are chosen when `run` begins, and what is typed while it runs stays.
+- **A `Repo` is one folder** and never becomes another worktree. If that folder is gone, everything answers `RepositoryGone` and `Event::Gone` comes.
 - **Events** say what is another than before; ask again for what is on the screen. `Event::Changed(id, part)` of a repository that is not shown is passed over.
 - All names, messages and paths are plain text.
 
@@ -22,7 +27,7 @@ The only way from the interface to a repository or a service. No Qt in here.
 | --- | --- | --- | --- |
 | Toolbar §3 | `remote_button`, `running`, `fetched`, `status`, `folder` | `Fetch`, `Pull`, `Push`, `ForcePush` after `force_push`, `Publish`; `Repo::publish` from its dialog | `Changed(Status)`, `Running` |
 | Changes §3 | `changes(filter)` and `Changes::window`, `draft`, `identity`, `rules`, `people`, `issues` | `choose`, `choose_all`, `keep_draft`; `Commit`, `UndoCommit`, `Discard`, `Ignore` | `Changed(Status)` |
-| Diff §3 | `diff`, `DiffView::window`, `chosen_lines`, `pictures`; `DiffView::search` on a thread of its own | `choose_lines`, `DiffView::expand`, `DiscardLines` | `Changed(Status)` |
+| Diff §3 | `diff`, `DiffView::window`, `chosen_lines`, `pictures`; `DiffView::search` on a thread of its own | `choose_lines`, `DiffView::expand`, the command of `DiffView::discard` | `Changed(Status)` |
 | History §3 | `history`, `commits` by window, `files`, `diff`, `signature`, `look_ahead`, `tags` | `CherryPick`, `Revert`, `Rewrite`, `Reset`, `CreateTag`, `DeleteTag`, `Switch` to a commit | `Changed(Refs)` |
 | Nothing to commit §3 | `remote_button`, `stashes`, `pull_request_here` | as the toolbar; `open_in_editor`, `show_in_folder`, `open_page` | `Changed(Status)` |
 | Repositories §4 | `Core::repositories(text)`; `look_at_all` in the background | `Core::open`, `remove`, `rename`, `locate`, `trash_folder` | `List` |
@@ -30,8 +35,9 @@ The only way from the interface to a repository or a service. No Qt in here.
 | Branches §4 | `branches(text)`, `look_ahead` | `Switch`, `CreateBranch`, `RenameBranch`, `DeleteBranch`, `Merge`, `Rebase` | `Changed(Refs)` |
 | Pull requests §4 | `pull_requests(mark)`, `checks`, `talk`, `branch_of`, `new_pull_request_page` | `CheckOutPullRequest`, `run_again` | `Changed(Service)` |
 | Clone, create, add §5 | `repositories_of(account, mark)` | `clone_repository`, `create`, `add` | `Cloning(number, …)` |
-| Publish, fork §5 | `owners`, `abilities` | `Repo::publish`, `Repo::fork`, `set_fork_use` | |
-| Trust §5 | `Opening::Trust` of `Core::open` | `Core::trust`, then `open` again | `TrustNeeded` |
+| Publish, fork §5 | `owners`, `abilities`; `can_push` of a repository is none where the service does not say it | `Repo::publish`, `Repo::fork`, `set_fork_use` | |
+| Trust §5 | `Opening::Trust` of `Core::open` or `open_worktree` | `Core::trust`, then the same again | `TrustNeeded` |
+| A folder of somebody else §5 | an `OwnedByOther(folder)` failure. The question says that the answer counts for every program that uses Git | `Core::trust_owner(folder)`, then the same again | |
 | Conflicts §5 | `status().conflicts()`, `status().operation` | `SolveWith`, `MarkSolved` (may ask `Marks` or `ChooseSide`), `GoOn`, `Skip`, `GiveUp` | `Changed(Status)` |
 | SSH host, passphrase, other questions §5 | the `About` of the event | `Core::answer(number, reply)`; close at `AskedNoMore` | `Asked`, `AskedNoMore` |
 | Lock in the way §5 | `Repo::lock(path)` of a `Locked` failure, shows its age | `RemoveLock` | |
@@ -45,6 +51,6 @@ The only way from the interface to a repository or a service. No Qt in here.
 
 ## What is where
 
-`app.rs` the list, opening, trust, `git`, the end · `repo.rs` one repository, its worker and its watch · `reading.rs` questions to it · `doing.rs` each command ·
+`app.rs` the list, opening, trust, `git`, the end · `repo.rs` one repository, its worker · `watching.rs` its watch and the fetch now and then · `reading.rs` questions to it · `doing.rs` each command ·
 `services.rs` accounts and services · `polling.rs` news of pull requests · `questions.rs` what `git` and `ssh` ask · `outside.rs` other programs · `arrival.rs` what the app was started for · `version.rs` new versions · `selection.rs`, `changes.rs`, `diff_view.rs`, `branches.rs`,
 `list.rs`, `toolbar.rs` pure view data · `parts.rs` what a test puts something else in the place of.

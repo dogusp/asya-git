@@ -12,7 +12,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use super::{Start, StartError, detach};
+use super::{Changed, Start, StartError, as_the_user_has_it, changed, detach};
 use crate::linux::is_flatpak;
 
 /// Flatpak's own program for this, in every sandbox.
@@ -33,10 +33,11 @@ pub(super) fn check(program: &Path) -> Result<(), StartError> {
 }
 
 pub(super) async fn run(start: Start) -> Result<(), StartError> {
-    let mut command = if is_flatpak() { on_the_host(&start) } else { here(&start) };
+    let mut command = if is_flatpak() { on_the_host(&start) } else { here(&start, changed(), std::env::var_os("APPDIR").as_deref()) };
     detach(&mut command).await
 }
 
+/// The program gets the environment of the host, where nothing of ours is.
 fn on_the_host(start: &Start) -> Command {
     let mut command = Command::new(TO_THE_HOST);
     command.arg("--host");
@@ -50,18 +51,22 @@ fn on_the_host(start: &Start) -> Command {
     command
 }
 
-fn here(start: &Start) -> Command {
+fn here(start: &Start, changed: &Changed, image: Option<&OsStr>) -> Command {
     let mut command = Command::new(&start.program);
+    as_the_user_has_it(&mut command, changed);
     command.args(&start.arguments).envs(start.environment.iter().map(|(name, value)| (name, value)));
     if let Some(folder) = &start.folder {
         command.current_dir(folder);
     }
-    if let Some(image) = std::env::var_os("APPDIR").filter(|image| image.len() > 1) {
+    if let Some(image) = image.filter(|image| image.len() > 1) {
         for name in APPIMAGE_OWN {
             command.env_remove(name);
         }
-        for (name, value) in std::env::vars_os() {
-            match without(&value, &image) {
+        // The image's own start set some of them before we changed them, so these are looked at as they were.
+        let ours = std::env::vars_os().filter(|(name, _)| !changed.iter().any(|(other, _)| other == name));
+        let theirs = changed.iter().filter_map(|(name, value)| Some((name.clone(), value.clone()?)));
+        for (name, value) in ours.chain(theirs) {
+            match without(&value, image) {
                 None => {}
                 Some(rest) if rest.is_empty() => {
                     command.env_remove(name);
@@ -197,6 +202,27 @@ mod tests {
             words(&on_the_host(&start)),
             ["/usr/bin/flatpak-spawn", "--host", "--directory=/a b", "--env=X=1", "/usr/bin/code", "-n", "/a b;c"]
         );
+    }
+
+    #[test]
+    fn a_program_gets_the_users_environment_without_the_appimage() {
+        let mut start = Start::new(Path::new("/usr/bin/code"), []);
+        start.environment = vec![("X", "1".to_owned())];
+        let changed = [
+            ("QT_PLUGIN_PATH".into(), Some("/tmp/.mount_a/plugins:/theirs".into())),
+            ("QML_IMPORT_PATH".into(), Some("/tmp/.mount_a/qml".into())),
+            ("QV4_GC_TIMELIMIT".into(), None),
+        ];
+        let value = |image: Option<&str>, name: &str| {
+            let command = here(&start, &changed, image.map(OsStr::new));
+            let found = command.get_envs().find(|(known, _)| *known == name).map(|(_, value)| value.map(OsStr::to_owned));
+            found
+        };
+        assert_eq!(value(None, "QT_PLUGIN_PATH"), Some(Some("/tmp/.mount_a/plugins:/theirs".into())));
+        assert_eq!(value(Some("/tmp/.mount_a"), "QT_PLUGIN_PATH"), Some(Some("/theirs".into())));
+        assert_eq!(value(Some("/tmp/.mount_a"), "QML_IMPORT_PATH"), Some(None));
+        assert_eq!(value(None, "QV4_GC_TIMELIMIT"), Some(None));
+        assert_eq!(value(None, "X"), Some(Some("1".into())));
     }
 
     #[test]

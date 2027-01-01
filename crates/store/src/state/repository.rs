@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use asya_for_git_model::{BranchName, RepositoryId};
+use asya_for_git_model::{BranchName, RemoteAddress, RepositoryId};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::Value;
 
@@ -50,6 +50,12 @@ pub struct SavedRepository {
     /// When its remotes were asked last.
     #[serde(default)]
     pub fetched: Option<Moment>,
+    /// The address of the remote it goes by, as it was seen last. It has no password in it.
+    #[serde(default, with = "address")]
+    pub remote: Option<RemoteAddress>,
+    /// The user chose a folder of this computer as a remote here. Otherwise none is reached: somebody else may have written it into the configuration.
+    #[serde(default)]
+    pub folder_remotes: bool,
     /// Whether its folder was gone when it was looked for last.
     #[serde(default)]
     pub missing: bool,
@@ -154,6 +160,8 @@ impl SavedRepository {
             trust: None,
             fork: None,
             fetched: None,
+            remote: None,
+            folder_remotes: false,
             missing: false,
             branches: Vec::new(),
             drafts: List::default(),
@@ -244,6 +252,24 @@ impl SavedRepository {
             None if draft.is_empty() => {}
             None => self.drafts.push(draft),
         }
+    }
+}
+
+/// An address as text. Whatever could open something in it was left behind when it was read.
+mod address {
+    use asya_for_git_model::RemoteAddress;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde_json::Value;
+
+    #[allow(clippy::ref_option, reason = "serde asks for this form")]
+    pub(super) fn serialize<S: Serializer>(address: &Option<RemoteAddress>, serializer: S) -> Result<S::Ok, S::Error> {
+        address.as_ref().map(RemoteAddress::to_git).serialize(serializer)
+    }
+
+    /// One that can't be read is none: it is found again, and the repository must not go for it.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<RemoteAddress>, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Ok(value.as_str().and_then(|text| RemoteAddress::parse(text).ok()))
     }
 }
 

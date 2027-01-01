@@ -16,7 +16,6 @@ mod pulls;
 mod rules;
 
 use std::{
-    collections::HashSet,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -34,7 +33,7 @@ use crate::{
     Answer, Checks, Mark, Page, Picture, Place, Service, Source, Talk,
     api::{Api, Ask, Refusal, if_shown, if_told, until_ready, when_made},
     links::{encoded, own, safe},
-    page::{Place as Next, Writable},
+    page::{Place as Next, Pushable, Writable},
     picture,
     reading::{Each, Whole, branch, found, https_address, unexpected},
 };
@@ -190,7 +189,7 @@ impl DataCenter {
         format!("{}/projects/{project}/repos/{}{rest}", self.api.web(), encoded(slug.as_bytes(), false))
     }
 
-    fn read_repository(&self, repository: Repository, writable: Option<&HashSet<String>>) -> Option<RemoteRepository> {
+    fn read_repository(&self, repository: Repository, writable: Option<&Pushable>) -> Option<RemoteRepository> {
         let host = &self.api.account.id.host;
         let key = format!("{}/{}", repository.project.key, repository.slug);
         let links = repository.links.unwrap_or_default();
@@ -204,7 +203,7 @@ impl DataCenter {
             ssh: self.api.ssh(links.clone_address("ssh")),
             page: own(host, links.page()).unwrap_or_else(|| self.page_of(&key, "")),
             parent: repository.origin.map(|origin| format!("{}/{}", origin.project.key, origin.slug)),
-            can_push: writable.is_some_and(|all| all.contains(&key)),
+            can_push: writable.and_then(|all| all.has(&key)),
             archived: repository.archived,
             owner: repository.project.key,
             name: repository.slug,
@@ -221,8 +220,11 @@ impl DataCenter {
         }
         let mut query = vec![("permission", "REPO_WRITE"), ("limit", "1000")];
         query.extend(only.map(|project| ("projectkey", project)));
-        let keys = if_told(self.all::<Key>(self.main_url(&["repos"], &query), 10).await)?.unwrap_or_default().items;
-        Ok(Some(Arc::new(keys.into_iter().map(|it| format!("{}/{}", it.project.key, it.slug)).collect::<HashSet<String>>())))
+        let told = if_told(self.all::<Key>(self.main_url(&["repos"], &query), 10).await)?;
+        // A refusal says nothing of who may push.
+        let is_whole = told.as_ref().is_some_and(|told| !told.is_partial);
+        let keys = told.unwrap_or_default().items.into_iter().map(|it| format!("{}/{}", it.project.key, it.slug)).collect();
+        Ok(Some(Arc::new(Pushable { keys, is_whole })))
     }
 
     async fn list(&self, after: Option<&Mark>) -> Result<Page<RemoteRepository>, Failure> {
@@ -299,7 +301,7 @@ impl DataCenter {
     /// Who made a repository may push to it.
     fn made(&self, repository: Repository) -> Result<RemoteRepository, Failure> {
         let made = self.read_repository(repository, None).ok_or_else(|| unexpected("the new repository has no address"))?;
-        Ok(RemoteRepository { can_push: true, ..made })
+        Ok(RemoteRepository { can_push: Some(true), ..made })
     }
 
     async fn make(&self, new: &NewRepository) -> Result<RemoteRepository, Failure> {

@@ -8,6 +8,7 @@ use asya_for_git_model::{Failure, FailureKind};
 use asya_for_git_services::Network;
 use asya_for_git_store::Store;
 use asya_for_git_system::{
+    programs,
     secrets::{self, SecretStore},
     trash::{self, Outcome},
 };
@@ -77,7 +78,8 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// Those of this computer. `changed` is what the app changed in its environment (`environment::of_the_user` of the app).
+    /// Those of this computer. `changed` is what the app changed in its environment (`environment::of_the_user` of the app): `git`, the editor and every
+    /// other program that is started gets it as the user has it.
     ///
     /// # Errors
     /// If the system lets no secure connection be made.
@@ -87,6 +89,7 @@ impl Parts {
         changed: &[(&'static str, Option<OsString>)],
         tell: Tell,
     ) -> Result<Self, Failure> {
+        programs::use_environment_of_the_user(changed.iter().map(|(name, value)| (*name, value.clone())));
         let of_the_user = changed.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
         Ok(Self {
             store: store.into(),

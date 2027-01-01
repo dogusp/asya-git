@@ -1,6 +1,7 @@
 //! What each command does with the engine, and how its answer is told: done, or something for the user to decide.
 
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -9,13 +10,16 @@ use asya_for_git_git::{
     Carry, CommitRequest, Control, Discarded, Gone, Joined, Lease, Pulled, Push, Removed, Repository, Solved, Switch, Switched, ToTrash,
     Trashed,
 };
-use asya_for_git_model::{BranchName, Change, CommitText, Failure, FailureKind, Head, RemoteName, RepoPath, Status, TagName, Transport};
+use asya_for_git_model::{
+    BranchName, Change, CommitText, Failure, FailureKind, Head, RemoteAddress, RemoteName, RepoPath, Status, TagName, Transport,
+};
 use asya_for_git_store::{Draft, Moment, OnSwitch};
 
 use crate::{
-    Ask, Command, CommitOptions, Done, Note, Outcome, Repo, Trash,
+    Ask, Command, CommitOptions, Done, Note, Outcome, Repo, Trash, Waiting,
     command::{commits_of, files_of, short},
     lock,
+    selection::Selection,
 };
 
 /// Nothing but done: it is seen anyway.
@@ -24,7 +28,7 @@ fn done() -> Result<Outcome, Failure> {
 }
 
 fn said(words: impl Into<String>, undo: Option<u64>) -> Result<Outcome, Failure> {
-    Ok(Outcome::Done(Done { words: words.into(), undo, notes: Vec::new() }))
+    Ok(Outcome::Done(Done { words: words.into(), undo, ..Done::default() }))
 }
 
 fn note(text: impl Into<String>, failure: Option<Failure>) -> Note {
@@ -76,12 +80,12 @@ fn joined(joined: Joined, words: impl Into<String>) -> Result<Outcome, Failure> 
     }
 }
 
-/// A stash was to be made where there is one already.
-fn or_replace<T>(answer: Result<T, Failure>, carry: Carry) -> Result<Result<T, Ask>, Failure> {
+/// A stash was to be made where there is one already. `again` is the same with the user's word that it may be replaced.
+fn or_replace<T>(answer: Result<T, Failure>, carry: Carry, again: impl FnOnce(Carry) -> Command) -> Result<Result<T, Ask>, Failure> {
     match answer {
         Ok(done) => Ok(Ok(done)),
         Err(failure) if carry == (Carry::Stash { replace: false }) && matches!(failure.kind, FailureKind::Exists(_)) => {
-            Ok(Err(Ask::ReplaceStash))
+            Ok(Err(Ask::ReplaceStash(Box::new(again(Carry::Stash { replace: true })))))
         }
         Err(failure) => Err(failure),
     }
@@ -96,8 +100,9 @@ fn solved(answer: Result<Solved, Failure>) -> Result<Outcome, Failure> {
     }
 }
 
-fn discarded(answer: Discarded, bin: &Bin) -> Result<Outcome, Failure> {
-    let Discarded { undo, no_trash, blocked, cancelled, failure } = answer;
+/// `then` is the command for those without a trash.
+fn discarded(answer: Discarded, bin: &Bin, then: impl FnOnce(&[RepoPath]) -> Command) -> Outcome {
+    let Discarded { went, undo, no_trash, blocked, cancelled, failure } = answer;
     let mut notes = bin.notes();
     if !blocked.is_empty() {
         notes.push(note(format!("{} stayed deleted, because other files stand in their place.", files_of(blocked.len())), None));
@@ -108,20 +113,34 @@ fn discarded(answer: Discarded, bin: &Bin) -> Result<Outcome, Failure> {
     if let Some(failure) = failure {
         notes.push(note("Not everything was discarded.", Some(failure)));
     }
-    if !no_trash.is_empty() && notes.is_empty() {
-        return Ok(Outcome::Ask(Ask::NoTrash(no_trash)));
+    // What was staged is kept beforehand, also if nothing went then.
+    let is_untouched = went.is_empty() && notes.is_empty();
+    let ask = (!no_trash.is_empty()).then(|| Ask::NoTrash { then: Box::new(then(&no_trash)), files: no_trash });
+    match ask {
+        Some(ask) if is_untouched => Outcome::Ask(ask),
+        ask => Outcome::Done(Done { words: String::new(), undo, notes, ask }),
     }
-    if !no_trash.is_empty() {
-        notes.push(note(format!("There is no trash for {}, so they were kept.", files_of(no_trash.len())), None));
-    }
-    Ok(Outcome::Done(Done { words: String::new(), undo, notes }))
+}
+
+/// What the user saw when they gave the command. Meanwhile others may have run.
+pub(crate) struct Taken {
+    status: Option<Arc<Status>>,
+    selection: Arc<Selection>,
+    draft: Option<Draft>,
 }
 
 impl Repo {
+    /// What is seen now, for a command that is given now.
+    pub(crate) fn taken(&self) -> Taken {
+        let draft = self.draft();
+        let now = lock(&self.0.now);
+        Taken { status: now.status.clone(), selection: Arc::clone(&now.selection), draft }
+    }
+
     #[allow(clippy::too_many_lines, reason = "one arm for each command, and none can be forgotten")]
-    pub(crate) async fn perform(&self, command: &Command, git: &Repository, control: &Control) -> Result<Outcome, Failure> {
+    pub(crate) async fn perform(&self, command: &Command, taken: &Taken, git: &Repository, control: &Control) -> Result<Outcome, Failure> {
         match command {
-            Command::Commit(text, options) => self.commit(text, options, git, control).await,
+            Command::Commit(text, options) => self.commit(text, options, taken, git, control).await,
             Command::UndoCommit(seen) => {
                 let message = git.commits(std::slice::from_ref(seen)).await?.pop();
                 let undo = git.undo_commit(seen, control).await?;
@@ -133,15 +152,34 @@ impl Repo {
                 }
                 said("The commit was undone. Its changes are still here.", Some(undo))
             }
-            Command::Discard { files, for_good } => {
-                let changes = self.changes_of(files)?;
+            Command::Discard(files) => {
+                let changes = changes_of(taken.status.as_deref(), files)?;
                 let bin = Bin::new(&self.0.core.parts.trash);
-                discarded(git.discard(&changes, bin.gone(*for_good), control).await?, &bin)
+                let mut answer = git.discard(&changes, bin.gone(false), control).await?;
+                if answer.no_trash.is_empty() {
+                    return Ok(discarded(answer, &bin, |_| command.clone()));
+                }
+                let left: Vec<_> = changes.into_iter().filter(|change| answer.no_trash.contains(&change.path)).collect();
+                match git.look_before_discard(&left).await {
+                    Ok(seen) => Ok(discarded(answer, &bin, |_| Command::DiscardForGood(seen))),
+                    Err(failure) if answer.went.is_empty() && answer.blocked.is_empty() => Err(failure),
+                    // Without knowing what they are nobody can agree to lose them. What was done is told.
+                    Err(failure) => {
+                        answer.no_trash.clear();
+                        answer.failure = answer.failure.or(Some(failure));
+                        Ok(discarded(answer, &bin, |_| command.clone()))
+                    }
+                }
             }
-            Command::DiscardLines { file, lines, for_good } => {
-                let diff = self.shown_diff(file).ok_or_else(changed_meanwhile)?;
+            Command::DiscardForGood(seen) => {
+                let answer = git.discard_for_good(seen, control).await?;
+                Ok(discarded(answer, &Bin::new(&self.0.core.parts.trash), |_| command.clone()))
+            }
+            Command::DiscardLines { diff, lines, for_good } => {
                 let bin = Bin::new(&self.0.core.parts.trash);
-                discarded(git.discard_lines(&diff, lines, bin.gone(*for_good), control).await?, &bin)
+                let answer = git.discard_lines(diff, lines, bin.gone(*for_good), control).await?;
+                // The diff itself says what the file was.
+                Ok(discarded(answer, &bin, |_| Command::DiscardLines { diff: Arc::clone(diff), lines: lines.clone(), for_good: true }))
             }
             Command::Unstage(files) => git.unstage(files, control).await.and_then(|()| done()),
             Command::Switch { to, carry } => self.switch(to, *carry, git, control).await,
@@ -152,6 +190,10 @@ impl Repo {
                     return done();
                 }
                 match self.switch(&Switch::Branch(name.clone()), *switch, git, control).await {
+                    // The branch is there, so only the rest is left to be done.
+                    Ok(Outcome::Ask(ask)) => {
+                        Ok(Outcome::Done(Done { words: format!("Created {name}."), ask: Some(ask), ..Done::default() }))
+                    }
                     Err(failure) => {
                         let notes = vec![note(format!("{name} was created, but not checked out."), Some(failure))];
                         Ok(Outcome::Done(Done { notes, ..Done::default() }))
@@ -177,15 +219,19 @@ impl Repo {
                 said(format!("Deleted {name} at {remote}."), Some(undo))
             }
             Command::CheckOutPullRequest(request, carry) => {
-                match or_replace(git.check_out_pull_request(request, *carry, control).await, *carry)? {
+                let again = |carry| Command::CheckOutPullRequest(request.clone(), carry);
+                match or_replace(git.check_out_pull_request(request, *carry, control).await, *carry, again)? {
                     Ok(switched) => self.switched(switched),
                     Err(ask) => Ok(Outcome::Ask(ask)),
                 }
             }
-            Command::Stash { replace } => match or_replace(git.stash(*replace, control).await, Carry::Stash { replace: *replace })? {
-                Ok(_) => said("Your changes are put aside.", None),
-                Err(ask) => Ok(Outcome::Ask(ask)),
-            },
+            Command::Stash { replace } => {
+                let again = |_| Command::Stash { replace: true };
+                match or_replace(git.stash(*replace, control).await, Carry::Stash { replace: *replace }, again)? {
+                    Ok(_) => said("Your changes are put aside.", None),
+                    Err(ask) => Ok(Outcome::Ask(ask)),
+                }
+            }
             Command::Unstash(stash) => match git.unstash(stash, control).await {
                 Ok(undo) => said("Your changes are back.", undo),
                 Err(Failure { kind: FailureKind::Conflicts(conflicts), .. }) => {
@@ -205,7 +251,8 @@ impl Repo {
                     Some((name, _)) => format!("Copied {} to {name}.", commits_of(commits.len())),
                     None => format!("Copied {}.", commits_of(commits.len())),
                 };
-                match or_replace(git.cherry_pick(commits, to, control).await, carry)? {
+                let again = |carry| Command::CherryPick(commits.clone(), onto.as_ref().map(|(name, _)| (name.clone(), carry)));
+                match or_replace(git.cherry_pick(commits, to, control).await, carry, again)? {
                     Ok(answer) => joined(answer, words),
                     Err(ask) => Ok(Outcome::Ask(ask)),
                 }
@@ -224,12 +271,19 @@ impl Repo {
             }
             Command::SolveWith(file, side) => git.solve_with(file, *side, control).await.and_then(|_| done()),
             Command::MarkSolved { files, anyway } => solved(git.mark_solved(files, *anyway, control).await),
-            Command::GoOn { message, without_hooks } => {
+            Command::GoOn { waiting, message, without_hooks } => {
+                still_waits(git, waiting).await?;
                 joined(git.go_on(message.as_deref(), !without_hooks, control).await?, "It is done.")
             }
-            Command::Skip => joined(git.skip(control).await?, "It is done."),
+            Command::Skip(waiting) => {
+                still_waits(git, waiting).await?;
+                joined(git.skip(control).await?, "It is done.")
+            }
             // What was solved is kept, but there is no way back in one step, so none is offered.
-            Command::GiveUp => git.give_up(control).await.and_then(|_| said("It was given up. Everything is as before.", None)),
+            Command::GiveUp(waiting) => {
+                still_waits(git, waiting).await?;
+                git.give_up(control).await.and_then(|_| said("It was given up. Everything is as before.", None))
+            }
             Command::CreateTag { name, at, message } => git.create_tag(name, at, message.as_deref(), control).await.and_then(|()| done()),
             Command::DeleteTag(name, remote) => {
                 said(format!("Deleted the tag {name}."), Some(git.delete_tag(name, remote.as_ref(), control).await?))
@@ -244,21 +298,23 @@ impl Repo {
                     Pulled::Diverged { ahead, behind } => Ok(Outcome::Ask(Ask::Diverged { ahead, behind })),
                 }
             }
-            Command::Push { without_hooks } => {
-                let push = self.push_of(None, !without_hooks)?;
+            Command::Push { branch, without_hooks } => {
+                let push = push_of(git, branch, None, !without_hooks).await?;
                 git.push(&push, control).await?;
                 said(format!("Pushed to {}.", push.remote), None)
             }
-            Command::ForcePush(seen) => {
-                let push = self.push_of(Some(Lease::At(seen.clone())), true)?;
+            Command::ForcePush { branch, seen } => {
+                let push = push_of(git, branch, Some(Lease::At(seen.clone())), true).await?;
                 // The commits it replaced are kept and can be looked at, but not put back there in one step.
                 git.push(&push, control).await?;
                 said(format!("Pushed to {}.", push.remote), None)
             }
-            Command::Publish(remote) => {
-                let branch = self.branch().ok_or_else(|| Failure::new(FailureKind::NotFound))?;
+            Command::Publish(remote, branch) => {
+                if git.status(1).await?.status.head.branch() != Some(branch) {
+                    return Err(changed_meanwhile());
+                }
                 let words = format!("Published {branch}.");
-                git.push(&push(remote, Some((branch.clone(), branch)), true, Vec::new()), control).await?;
+                git.push(&push(remote, Some((branch.clone(), branch.clone())), true, Vec::new()), control).await?;
                 said(words, None)
             }
             Command::PushTags(remote, tags) => {
@@ -271,7 +327,7 @@ impl Repo {
                 match git.remove_worktree(folder, *told, bin.gone(*for_good), control).await? {
                     // What was staged is kept; the folder itself is taken back from the trash, by hand.
                     Removed::Done(_) => {
-                        Ok(Outcome::Done(Done { words: "The worktree was deleted.".into(), undo: None, notes: bin.notes() }))
+                        Ok(Outcome::Done(Done { words: "The worktree was deleted.".into(), notes: bin.notes(), ..Done::default() }))
                     }
                     Removed::NoTrash => Ok(Outcome::Ask(Ask::NoTrashForWorktree)),
                     Removed::Locked(why) => Ok(Outcome::Ask(Ask::WorktreeLocked(why))),
@@ -282,15 +338,19 @@ impl Repo {
             Command::PruneWorktrees => git.prune_worktrees(control).await.and_then(|_| done()),
             Command::AddRemote(name, address) => {
                 git.add_remote(name, address, control).await?;
-                self.names_a_folder(address.transport());
+                self.note_folders(git, address.transport() == Transport::Local).await;
                 done()
             }
             Command::ChangeRemote(name, address) => {
                 git.change_remote(name, address, control).await?;
-                self.names_a_folder(address.transport());
+                self.note_folders(git, address.transport() == Transport::Local).await;
                 done()
             }
-            Command::RemoveRemote(name) => said(format!("Removed {name}."), Some(git.remove_remote(name, control).await?)),
+            Command::RemoveRemote(name) => {
+                let undo = git.remove_remote(name, control).await?;
+                self.note_folders(git, false).await;
+                said(format!("Removed {name}."), Some(undo))
+            }
             Command::Ignore(what) => git.ignore(what, control).await.and_then(|()| done()),
             Command::Set(key, value) => git.set_setting(key, value.as_deref(), control).await.and_then(|()| done()),
             Command::UpdateSubmodules => git.update_submodules(control).await.and_then(|()| done()),
@@ -300,25 +360,36 @@ impl Repo {
         }
     }
 
-    async fn commit(&self, text: &CommitText, options: &CommitOptions, git: &Repository, control: &Control) -> Result<Outcome, Failure> {
-        let (status, selection) = {
-            let now = lock(&self.0.now);
-            (now.status.clone().ok_or_else(changed_meanwhile)?, Arc::clone(&now.selection))
-        };
+    async fn commit(
+        &self,
+        text: &CommitText,
+        options: &CommitOptions,
+        taken: &Taken,
+        git: &Repository,
+        control: &Control,
+    ) -> Result<Outcome, Failure> {
+        let status = taken.status.as_ref().ok_or_else(changed_meanwhile)?;
+        let seen = status.head.commit();
+        if options.amend.is_some() && options.amend.as_ref() != seen {
+            return Err(changed_meanwhile());
+        }
         let request = CommitRequest {
             text: text.clone(),
-            files: selection.picked(&status),
-            seen: status.head.commit().cloned(),
-            amend: options.amend,
+            files: taken.selection.picked(status),
+            seen: seen.cloned(),
+            amend: options.amend.is_some(),
             sign_off: options.sign_off,
             hooks: !options.without_hooks,
             empty: options.empty,
         };
         let committed = git.commit(&request, control).await?;
-        self.keep_draft(Draft::new("", "", Vec::new()));
+        // What was typed while it ran is for the next one.
+        if self.draft() == taken.draft {
+            self.keep_draft(Draft::new("", "", Vec::new()));
+        }
         let behind = "The commit is there, but Git could not note it in its index: its files may look changed until they are taken out of the index.";
         let notes = committed.index_behind.map(|failure| note(behind, Some(failure))).into_iter().collect();
-        Ok(Outcome::Done(Done { words: String::new(), undo: Some(committed.undo), notes }))
+        Ok(Outcome::Done(Done { undo: Some(committed.undo), notes, ..Done::default() }))
     }
 
     async fn switch(&self, to: &Switch, carry: Option<Carry>, git: &Repository, control: &Control) -> Result<Outcome, Failure> {
@@ -329,7 +400,8 @@ impl Repo {
             (None, OnSwitch::Ask) if git.status(1).await?.status.is_clean() => Carry::Bring,
             (None, OnSwitch::Ask) => return Ok(Outcome::Ask(Ask::Changes)),
         };
-        match or_replace(git.switch(to, carry, control).await, carry)? {
+        let again = |carry| Command::Switch { to: to.clone(), carry: Some(carry) };
+        match or_replace(git.switch(to, carry, control).await, carry, again)? {
             Ok(switched) => self.switched(switched),
             Err(ask) => Ok(Outcome::Ask(ask)),
         }
@@ -342,7 +414,7 @@ impl Repo {
         let words = if switched.stash.is_some() { "Your changes are put aside on the branch you left." } else { "" };
         let text = "The changes that were put aside before are still there beside the new ones.";
         let notes = switched.not_replaced.map(|failure| note(text, Some(failure))).into_iter().collect();
-        Ok(Outcome::Done(Done { words: words.into(), undo: None, notes }))
+        Ok(Outcome::Done(Done { words: words.into(), notes, ..Done::default() }))
     }
 
     async fn fetch(&self, only: Option<&RemoteName>, git: &Repository, control: &Control) -> Result<Outcome, Failure> {
@@ -361,32 +433,52 @@ impl Repo {
         self.0.core.change_saved(self.0.id, |saved| saved.fetched = Some(Moment::now()));
     }
 
-    /// The user named a folder of this computer themselves.
-    fn names_a_folder(&self, transport: Transport) {
-        if transport == Transport::Local {
-            lock(&self.0.core.folders).insert(self.0.id);
-        }
+    /// Whether the user named a folder of this computer themselves, as long as there is one among the remotes.
+    async fn note_folders(&self, git: &Repository, names_one: bool) {
+        let is_folder = |address: &RemoteAddress| address.transport() == Transport::Local;
+        let has_one =
+            git.remotes().await.is_ok_and(|all| all.iter().flat_map(|remote| remote.fetch.iter().chain(&remote.push)).any(is_folder));
+        self.0.core.change_saved(self.0.id, |saved| saved.folder_remotes = has_one && (saved.folder_remotes || names_one));
     }
 
-    fn push_of(&self, force: Option<Lease>, hooks: bool) -> Result<Push, Failure> {
-        let status = self.status().ok_or_else(changed_meanwhile)?;
-        let missing = || Failure::new(FailureKind::NotFound);
-        let (branch, upstream) = status.head.branch().zip(status.upstream.as_ref()).ok_or_else(missing)?;
-        let there = (branch.clone(), upstream.branch.clone());
-        Ok(Push { force, hooks, ..push(&upstream.remote, Some(there), false, Vec::new()) })
-    }
-
-    pub(crate) fn branch(&self) -> Option<BranchName> {
+    /// The branch that is checked out, for [`Command::Push`] and [`Command::Publish`].
+    #[must_use]
+    pub fn branch(&self) -> Option<BranchName> {
         self.status()?.head.branch().cloned()
     }
 
-    /// The changes of these files as the window shows them.
-    fn changes_of(&self, files: &[RepoPath]) -> Result<Vec<Change>, Failure> {
-        let status: Arc<Status> = self.status().ok_or_else(changed_meanwhile)?;
-        let wanted: std::collections::HashSet<_> = files.iter().collect();
-        let found: Vec<_> = status.changes.iter().filter(|change| wanted.contains(&change.path)).cloned().collect();
-        if found.len() == wanted.len() { Ok(found) } else { Err(changed_meanwhile()) }
+    /// What waits in the middle, for [`Command::GoOn`], [`Command::Skip`] and [`Command::GiveUp`].
+    #[must_use]
+    pub fn waiting(&self) -> Option<Waiting> {
+        waiting_in(&*self.status()?)
     }
+}
+
+fn waiting_in(status: &Status) -> Option<Waiting> {
+    Some(Waiting { operation: status.operation.clone()?, head: status.head.commit().cloned() })
+}
+
+async fn still_waits(git: &Repository, seen: &Waiting) -> Result<(), Failure> {
+    if waiting_in(&git.status(1).await?.status).as_ref() == Some(seen) { Ok(()) } else { Err(changed_meanwhile()) }
+}
+
+/// The changes of these files as the window showed them.
+fn changes_of(status: Option<&Status>, files: &[RepoPath]) -> Result<Vec<Change>, Failure> {
+    let status = status.ok_or_else(changed_meanwhile)?;
+    let wanted: HashSet<_> = files.iter().collect();
+    let found: Vec<_> = status.changes.iter().filter(|change| wanted.contains(&change.path)).cloned().collect();
+    if found.len() == wanted.len() { Ok(found) } else { Err(changed_meanwhile()) }
+}
+
+/// Sending `branch`, if it is still checked out, to the one it follows.
+async fn push_of(git: &Repository, branch: &BranchName, force: Option<Lease>, hooks: bool) -> Result<Push, Failure> {
+    let status = git.status(1).await?.status;
+    if status.head.branch() != Some(branch) {
+        return Err(changed_meanwhile());
+    }
+    let upstream = status.upstream.ok_or_else(|| Failure::new(FailureKind::NotFound))?;
+    let there = (branch.clone(), upstream.branch);
+    Ok(Push { force, hooks, ..push(&upstream.remote, Some(there), false, Vec::new()) })
 }
 
 fn push(remote: &RemoteName, branch: Option<(BranchName, BranchName)>, follow: bool, tags: Vec<TagName>) -> Push {
@@ -406,28 +498,39 @@ mod tests {
         Bin::new(&trash)
     }
 
-    #[test]
-    fn a_stash_in_the_way_is_a_question_only_where_it_was_not_answered() {
-        let exists = || Err::<(), _>(Failure::new(FailureKind::Exists("main".into())));
-        assert_eq!(or_replace(exists(), Carry::Stash { replace: false }), Ok(Err(Ask::ReplaceStash)));
-        assert!(or_replace(exists(), Carry::Bring).is_err());
-        assert!(or_replace(exists(), Carry::Stash { replace: true }).is_err());
+    fn then(files: &[RepoPath]) -> Command {
+        Command::Unstage(files.to_vec())
     }
 
     #[test]
-    fn without_a_trash_the_user_is_asked_and_what_stayed_is_told() {
-        let answer = Discarded { no_trash: vec![path("a")], ..Discarded::default() };
-        assert_eq!(discarded(answer, &bin()), Ok(Outcome::Ask(Ask::NoTrash(vec![path("a")]))));
-        let answer = Discarded { no_trash: vec![path("a")], blocked: vec![path("b")], cancelled: true, ..Discarded::default() };
-        let Ok(Outcome::Done(done)) = discarded(answer, &bin()) else { panic!("something was done") };
-        assert_eq!(done.notes.len(), 3);
+    fn a_stash_in_the_way_is_a_question_only_where_it_was_not_answered() {
+        let exists = || Err::<(), _>(Failure::new(FailureKind::Exists("main".into())));
+        let again = |carry| Command::Stash { replace: carry == (Carry::Stash { replace: true }) };
+        let ask = Ask::ReplaceStash(Box::new(Command::Stash { replace: true }));
+        assert_eq!(or_replace(exists(), Carry::Stash { replace: false }, again), Ok(Err(ask)));
+        assert!(or_replace(exists(), Carry::Bring, again).is_err());
+        assert!(or_replace(exists(), Carry::Stash { replace: true }, again).is_err());
+    }
+
+    #[test]
+    fn without_a_trash_the_user_is_asked_and_what_was_done_is_told() {
+        let ask = || Ask::NoTrash { files: vec![path("a")], then: Box::new(then(&[path("a")])) };
+        let answer = || Discarded { no_trash: vec![path("a")], ..Discarded::default() };
+        assert_eq!(discarded(answer(), &bin(), then), Outcome::Ask(ask()));
+        assert_eq!(discarded(Discarded { undo: Some(7), ..answer() }, &bin(), then), Outcome::Ask(ask()));
+        // Another file went: that can't be told as "nothing was changed".
+        let more = Discarded { went: vec![path("b")], undo: Some(7), ..answer() };
+        assert_eq!(discarded(more, &bin(), then), Outcome::Done(Done { undo: Some(7), ask: Some(ask()), ..Done::default() }));
+        let stopped = Discarded { blocked: vec![path("b")], cancelled: true, ..answer() };
+        let Outcome::Done(done) = discarded(stopped, &bin(), then) else { panic!("something was done") };
+        assert_eq!((done.notes.len(), done.ask), (2, Some(ask())));
     }
 
     #[test]
     fn what_the_system_deleted_for_good_is_told() {
         let bin = bin();
         lock(&bin.deleted).push("/boats/a".into());
-        let Ok(Outcome::Done(done)) = discarded(Discarded::default(), &bin) else { panic!("it is done") };
+        let Outcome::Done(done) = discarded(Discarded::default(), &bin, then) else { panic!("it is done") };
         assert!(done.notes[0].text.contains("for good"));
     }
 

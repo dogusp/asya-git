@@ -295,8 +295,8 @@ pub struct RemoteRepository {
     pub page: String,
     /// The one it was forked from, as `owner/name`.
     pub parent: Option<String>,
-    /// Whether this account may push.
-    pub can_push: bool,
+    /// Whether this account may push. None if the service did not tell: then a push may be tried, and nobody is told that it is or isn't allowed.
+    pub can_push: Option<bool>,
     /// Nobody can push: it was put to rest.
     pub archived: bool,
 }

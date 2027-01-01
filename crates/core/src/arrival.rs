@@ -8,7 +8,7 @@ use asya_for_git_store::SavedRepository;
 use asya_for_git_system::single::{Request, SCHEME};
 use url::Url;
 
-use crate::{Core, lock};
+use crate::Core;
 
 /// What is to be shown for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,15 +70,13 @@ impl Core {
         }
     }
 
-    /// The repository of the list that comes from this address, as far as they were looked at: [`Core::look_at_all`].
+    /// The repository of the list that comes from this address, as far as they were looked at once.
     #[must_use]
     pub fn with_address(&self, address: &RemoteAddress) -> Option<RepositoryId> {
         let state = self.0.parts.store.state();
-        let facts = lock(&self.0.facts);
-        let is_it =
-            |id: &RepositoryId| facts.get(id).and_then(|facts| facts.remote.as_ref()).is_some_and(|known| known.same_repository(address));
         // In the order of the list, so that it is the same one each time.
-        state.repositories().iter().map(SavedRepository::id).find(is_it)
+        let found = state.repositories().iter().find(|saved| saved.remote.as_ref().is_some_and(|known| known.same_repository(address)));
+        found.map(SavedRepository::id)
     }
 }
 
