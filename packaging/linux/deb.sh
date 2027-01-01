@@ -43,8 +43,8 @@ Description: desktop client for Git repositories
  works with GitHub, GitLab and Bitbucket, on their own servers too, and with
  every other Git remote.
  .
- It uses the Git of this computer, so hooks, signing and your settings work as in
- the terminal. No telemetry, no ads, no server of ours.
+ It uses the Git of this computer, so hooks, signing and your settings work as
+ in the terminal. No telemetry, no ads, no server of ours.
  .
  This package brings its own Qt in /opt/asya-for-git. It does not update itself:
  the app tells you when there is a new version.

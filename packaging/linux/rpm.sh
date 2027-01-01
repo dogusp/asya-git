@@ -8,6 +8,8 @@ source /src/packaging/linux/root.sh
 top=$(mktemp -d)
 trap 'rm -rf "$top"' EXIT
 make_root "$top/root" rpm
+# rpm looks only at files that may be run for what they are linked to. Without it the package would ask for nothing that Qt needs.
+find "$top/root/opt" -type f -name '*.so*' -exec chmod 755 {} +
 # What the package has itself, it doesn't ask the system for.
 bundled=$(cd /out/bundle/lib && printf '%s\n' *.so* | sed 's/\.so.*//' | sort -u | paste -sd '|')
 rpmbuild -bb /src/packaging/linux/asya-for-git.spec \
@@ -22,3 +24,9 @@ if grep -E '^lib(Qt6|icu)' <<< "$requires"; then
   echo "error: it asks the system for libraries that it brings" >&2
   exit 1
 fi
+while read -r kind library _; do
+  if [[ $kind == system ]] && ! grep -qF "$library(" <<< "$requires"; then
+    echo "error: it doesn't ask the system for $library, and needs it" >&2
+    exit 1
+  fi
+done < /src/packaging/linux/libraries.txt

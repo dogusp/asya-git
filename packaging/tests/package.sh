@@ -29,12 +29,12 @@ elif command -v zypper > /dev/null; then
   add() { quietly zypper --non-interactive install --allow-unsigned-rpm "$@"; }
   take_away() { quietly zypper --non-interactive remove asya-for-git; }
   desktop=()
-  add findutils util-linux gawk desktop-file-utils AppStream
+  add findutils diffutils util-linux gawk desktop-file-utils AppStream
 else
   add() { quietly dnf -y -q install "$@"; }
   take_away() { quietly dnf -y -q remove asya-for-git; }
   desktop=(mesa-libGL mesa-libEGL fontconfig libX11 libX11-xcb libxcb glib2 libwayland-client dbus-libs krb5-libs dejavu-sans-fonts ca-certificates git-core)
-  add findutils util-linux desktop-file-utils appstream
+  add findutils diffutils util-linux desktop-file-utils appstream
 fi
 useradd --create-home tester
 as_user() { setpriv --reuid=tester --regid="$(id -g tester)" --init-groups env HOME=/home/tester "$@"; }
@@ -60,7 +60,10 @@ done
 [[ $(cat "$app/share/asya-for-git/package") == "$kind" ]] || fail "it does not know which package it is"
 cmp "/src/packaging/share/$APP_ID.svg" "$share/icons/hicolor/scalable/apps/$APP_ID.svg"
 desktop-file-validate "$share/applications/$APP_ID.desktop"
-appstreamcli validate --no-net "$share/metainfo/$APP_ID.metainfo.xml"
+# Before 1.0.3 it doesn't know the licence of the font, Ubuntu-font-1.0, by its name.
+if printf '1.0.3\n%s\n' "$(appstreamcli --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)" | sort --version-sort --check=quiet; then
+  appstreamcli validate --no-net "$share/metainfo/$APP_ID.metainfo.xml"
+fi
 grep -qx 'MimeType=x-scheme-handler/asya-for-git;' "$share/applications/$APP_ID.desktop"
 [[ -z $(find "$app" -perm /022 ! -type l) ]] || fail "somebody other than root may write in it"
 
