@@ -238,6 +238,8 @@ async fn checks_are_told_and_run_again_and_the_rules_of_the_branch_are_known() {
     assert_eq!(asked(&mock, "/jobs/399/rerun").await, 1);
     let changed = |event: &Event| matches!(event, Event::Changed(_, Part::Service));
     assert!(yard.events.lock().unwrap().iter().any(changed));
+    // The service still tells of the old run.
+    assert_eq!(repo.checks(&head).await.unwrap().all[0].state, CheckState::Running);
 
     let rules = repo.rules().await.unwrap();
     assert!(rules.needs_pull_request && rules.needs_signature && rules.no_force_push && !rules.is_partial);

@@ -33,6 +33,7 @@ use crate::{
     lock,
     possible::{Possible, Seen},
     reaching::{Line, addresses_of},
+    reruns::Reruns,
     said::Said,
     selection::Selection,
     services::{self, At},
@@ -78,6 +79,8 @@ pub(crate) struct Shared {
     ssh: tokio::sync::OnceCell<Ssh>,
     /// What the service calls this repository, and for which address and account that was asked.
     pub(crate) at: Mutex<Option<At>>,
+    /// Checks that were started again.
+    pub(crate) reruns: Mutex<Reruns>,
 }
 
 /// What is known at the moment.
@@ -127,6 +130,7 @@ impl Repo {
             following: Mutex::default(),
             ssh: tokio::sync::OnceCell::new(),
             at: Mutex::default(),
+            reruns: Mutex::default(),
         }))
     }
 

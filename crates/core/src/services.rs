@@ -13,6 +13,7 @@ use asya_for_git_model::{
 };
 use asya_for_git_services::{Checks, Mark, Page, Picture, Place, Service, Source, Talk, connect};
 use asya_for_git_store::ForkUse;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Command, Core, Event, Outcome, Part, Repo, app::Inner, lock, possible::AtService};
@@ -429,7 +430,9 @@ impl Repo {
     /// As in [`Repo::at_service`].
     pub async fn checks(&self, commit: &ObjectId) -> Result<Checks, Failure> {
         let at = self.at().await?;
-        self.0.core.told(&at.account, at.service.checks(&at.repository, commit)).await
+        let mut checks = self.0.core.told(&at.account, at.service.checks(&at.repository, commit)).await?;
+        lock(&self.0.reruns).correct(commit, &mut checks.all, Instant::now());
+        Ok(checks)
     }
 
     /// Runs a check again.
@@ -439,6 +442,7 @@ impl Repo {
     pub async fn run_again(&self, check: &Check) -> Result<(), Failure> {
         let at = self.at().await?;
         self.0.core.told(&at.account, at.service.run_again(&at.repository, check)).await?;
+        lock(&self.0.reruns).begins(check, Instant::now());
         self.tell(Event::Changed(self.0.id, Part::Service));
         Ok(())
     }
