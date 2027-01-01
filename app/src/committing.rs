@@ -8,6 +8,7 @@ use crate::{
     doing::{self, files},
     notices, open,
     questions::{self, Question},
+    shown,
 };
 
 /// A summary is best no longer than this: services cut it there.
@@ -274,7 +275,10 @@ pub(crate) fn undo(repo: Repo, last: &Commit) {
     }
     notices::action_begins();
     let spot = open::Spot::of(&repo);
-    let text = format!("\u{201c}{}\u{201d} goes, and its changes come back into the list. Nothing of your files changes.", last.summary);
+    let text = format!(
+        "\u{201c}{}\u{201d} goes, and its changes come back into the list. Nothing of your files changes.",
+        shown::line(&last.summary)
+    );
     questions::ask(
         Question::new("Undo the last commit?", text)
             .way("Undo the commit", move || doing::run_in(repo.clone(), command.clone()))

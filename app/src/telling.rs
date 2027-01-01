@@ -14,7 +14,7 @@ use tokio::{sync::mpsc, time::sleep};
 use crate::{
     at_service, desk, notices,
     notices::{Act, Banner, Kind},
-    open,
+    open, shown,
 };
 
 /// A newer version is looked for once in this time.
@@ -66,7 +66,7 @@ impl Pages {
 
 async fn tell(notifier: &Notifier, pages: &mut Pages, news: News) {
     if !open::is_active() {
-        match Notice::new(&news.id, &news.title, &news.text) {
+        match Notice::new(&news.id, &shown::line(&news.title), &shown::lines(&news.text)) {
             Ok(notice) => match notifier.show(&notice).await {
                 Ok(()) => {
                     pages.keep(&news);
@@ -89,8 +89,8 @@ fn banner(news: News) -> Banner {
 /// "samrivera approved: Longer bow". What was said is at the page.
 fn sentence(title: &str, text: &str) -> String {
     match text.lines().next().map(str::trim).filter(|line| !line.is_empty()) {
-        Some(about) => format!("{title}: {about}"),
-        None => title.to_owned(),
+        Some(about) => format!("{}: {}", shown::line(title), shown::line(about)),
+        None => shown::line(title),
     }
 }
 

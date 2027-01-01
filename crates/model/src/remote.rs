@@ -98,7 +98,8 @@ impl RemoteAddress {
             "file" => {
                 let url = Url::parse(text).map_err(|_| AddressError::Unreadable)?;
                 let path = url.to_file_path().map_err(|()| AddressError::Unreadable)?;
-                return path.to_str().map(Self::local).ok_or(AddressError::Unreadable);
+                // `%0A` is a line break only now, after the address itself was looked at.
+                return path.to_str().filter(|path| !path.contains(char::is_control)).map(Self::local).ok_or(AddressError::Unreadable);
             }
             other => return Err(AddressError::Protocol(other.to_owned())),
         };
@@ -318,6 +319,13 @@ mod tests {
         assert_eq!(https.repository(), ["harbour-team", "lighthouse", "lamp-control"]);
         assert!(!https.same_repository(&read("https://gitlab.example/harbour-team/lighthouse")));
         assert!(!https.same_repository(&read("https://other.example/harbour-team/lighthouse/lamp-control")));
+    }
+
+    #[test]
+    fn a_line_break_hides_in_no_folder() {
+        for text in ["file:///boats/a%0Ab", "file:///boats/a%1B%5B2J", "file:///boats/%7F"] {
+            assert!(matches!(RemoteAddress::parse(text), Err(AddressError::Unreadable)), "{text}");
+        }
     }
 
     #[test]

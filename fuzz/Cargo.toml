@@ -1,0 +1,40 @@
+# Fuzz targets, run by hand with cargo-fuzz. A workspace of its own: an ordinary build of the app never sees them, nor needs the nightly compiler.
+[package]
+name = "asya-for-git-fuzz"
+description = "Fuzz targets for what Asya for Git reads from strangers."
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+asya-for-git-diff = { path = "../crates/diff" }
+asya-for-git-model = { path = "../crates/model" }
+asya-for-git-system = { path = "../crates/system" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "diff"
+path = "fuzz_targets/diff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "address"
+path = "fuzz_targets/address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "names"
+path = "fuzz_targets/names.rs"
+test = false
+doc = false
+bench = false

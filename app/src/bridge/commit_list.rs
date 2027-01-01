@@ -7,8 +7,8 @@ use std::{
     ops::Range,
 };
 
-use asya_for_git_core::{Ahead, Command, CommitRow, Event, History, HistoryOf, MergeKind, Part, Place};
-use asya_for_git_model::{Failure, Head, ObjectId, Revision, TagName};
+use asya_for_git_core::{Action, Ahead, Command, CommitRow, Event, History, HistoryOf, MergeKind, Part, Place, Repo};
+use asya_for_git_model::{Commit, Failure, Head, ObjectId, Revision, TagName};
 use asya_for_git_store::Dates;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
@@ -75,15 +75,18 @@ pub mod qobject {
         #[qproperty(i32, chosen_count, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, limited, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, rearrangeable, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, why_not_rewrite, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, why_not_reset, READ, NOTIFY = shown_changed)]
         type CommitList = super::CommitListRust;
 
         /// Something of it is another than before.
         #[qsignal]
         fn shown_changed(self: Pin<&mut CommitList>);
 
-        /// The list is another one: the view shows this row, and the keyboard is at `current`.
+        /// The list is another one: the view begins with row `top`, and the keyboard is at `current`. That one is brought into sight only if the view
+        /// `follows` it.
         #[qsignal]
-        fn placed(self: Pin<&mut CommitList>, top: i32, current: i32);
+        fn placed(self: Pin<&mut CommitList>, top: i32, current: i32, follows: bool);
 
         /// These rows are in sight.
         #[qinvokable]
@@ -127,7 +130,7 @@ pub mod qobject {
         #[qinvokable]
         fn squash_onto(self: &CommitList, row: i32);
 
-        /// The ids of the chosen commits, the oldest first, for the dialog that cherry-picks.
+        /// The chosen commits, one a line, the oldest first, for the dialog that cherry-picks: the id, and after it the summary.
         #[qinvokable]
         fn chosen_commits(self: &CommitList) -> QString;
 
@@ -224,6 +227,9 @@ pub struct CommitListRust {
     limited: bool,
     /// The rows are the history of what is checked out, one after the other: they can be put into another order.
     rearrangeable: bool,
+    /// Why commits can't be changed, and why the branch can't be reset. Empty if they can.
+    why_not_rewrite: QString,
+    why_not_reset: QString,
     history: History,
     pieces: HashMap<usize, Vec<CommitRow>>,
     /// What is looked for, and what was found: the place in the history, and the commit.
@@ -242,6 +248,8 @@ pub struct CommitListRust {
     picturing: Asking,
     /// Who has no picture at the service.
     faceless: HashSet<String>,
+    /// Looks whether the chosen commits follow one another.
+    judging: Asking,
     /// The service can't be asked at the moment.
     is_faceless: bool,
 }
@@ -288,6 +296,14 @@ impl CommitListRust {
 
     fn id(&self, row: usize) -> Option<&ObjectId> {
         self.history.id(self.place(row)?)
+    }
+
+    /// A commit for the dialog that cherry-picks. One that was not read yet has no summary there.
+    fn line_of(&self, id: &ObjectId, row: usize) -> String {
+        match self.row(row) {
+            Some(read) if read.commit.id == *id => format!("{} {}", id.as_str(), history::summary(&read.commit)),
+            _ => id.as_str().to_owned(),
+        }
     }
 
     fn chosen_ids(&self) -> Vec<ObjectId> {
@@ -418,6 +434,7 @@ impl qobject::CommitList {
             this.is_faceless = false;
             this.picturing.forget();
             this.foreseeing.forget();
+            this.judging.forget();
             this.side = 0;
             this.state = QString::from("loading");
             this.text = QString::default();
@@ -484,7 +501,8 @@ impl qobject::CommitList {
         }
         let (chosen, top) = (self.chosen_ids(), self.id(self.seen.start).cloned());
         let is_whole = self.words.is_empty();
-        let followed = rewriting::followed(self.history.id(0), &history).filter(|_| is_whole);
+        let followed = if is_whole && self.compared.is_none() { rewriting::followed(&history) } else { None };
+        let follows = followed.is_some();
         let chosen: HashSet<_> = chosen.into_iter().collect();
         // Once through the list for all of them together.
         let has = |row: &usize| history.id(*row).is_some_and(|id| chosen.contains(id));
@@ -493,7 +511,8 @@ impl qobject::CommitList {
             None if is_whole && !chosen.is_empty() => (0..history.count()).filter(has).take(chosen.len()).collect(),
             None => Vec::new(),
         };
-        let top = top.and_then(|id| history.row_of(&id)).unwrap_or(0);
+        // Who looks at the newest commits wants to see those that come.
+        let top = top.filter(|_| self.seen.start > 0).and_then(|id| history.row_of(&id)).unwrap_or(0);
         let current = again.first().copied().or_else(|| (is_whole && history.count() > 0).then_some(0));
         let choice = if again.is_empty() { Choice::of(current) } else { Choice::of(again) };
         self.as_mut().replace(|this| {
@@ -505,7 +524,7 @@ impl qobject::CommitList {
             this.keep(from, rows);
         });
         if is_whole {
-            self.as_mut().placed(signed(top), current.map_or(-1, signed));
+            self.as_mut().placed(signed(top), current.map_or(-1, signed), follows);
             self.as_mut().say_chosen();
         } else {
             self.as_mut().look_on(0);
@@ -599,7 +618,10 @@ impl qobject::CommitList {
             this.cut_off = this.history.is_cut_off();
             this.absolute = desk::settings().appearance.dates == Dates::Absolute;
             this.comparing = this.compared.is_some();
-            this.rearrangeable = !this.comparing && this.words.is_empty();
+            let possible = open::repo().as_ref().map(Repo::possible);
+            let why_not = |action| QString::from(possible.as_ref().and_then(|possible| possible.why_not(action)).unwrap_or_default());
+            (this.why_not_rewrite, this.why_not_reset) = (why_not(Action::RewriteCommits), why_not(Action::ResetToCommit));
+            this.rearrangeable = !this.comparing && this.words.is_empty() && this.why_not_rewrite.is_empty();
             this.other = QString::from(this.compared.as_ref().map_or("", |other| other.name.as_str()));
             this.here = QString::from(&here);
             this.chosen_count = signed(this.choice.rows().len());
@@ -634,24 +656,54 @@ impl qobject::CommitList {
         self.tell();
     }
 
-    fn say_chosen(self: Pin<&mut Self>) {
+    fn say_chosen(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().judging.forget();
         let rows = self.choice.rows();
         let places: Vec<_> = rows.iter().filter_map(|row| self.place(*row)).collect();
-        let chosen = match (places.as_slice(), rows.first().zip(rows.last())) {
-            ([], _) | (_, None) => Chosen::Nothing,
+        match places.as_slice() {
+            [] => history::choose(Chosen::Nothing),
             // What is not read yet is told when it is.
-            ([_], Some((row, _))) => match self.row(*row) {
-                Some(row) => Chosen::One(Box::new(row.clone())),
-                None => return,
-            },
-            (places, Some((first, last))) => match (self.id(*first), self.id(*last)) {
-                (Some(newest), Some(oldest)) if history::follow_each_other(places) => {
-                    Chosen::Several { newest: newest.clone(), oldest: oldest.clone(), count: places.len() }
+            [_] => {
+                if let Some(row) = rows.first().and_then(|row| self.row(*row)) {
+                    history::choose(Chosen::One(Box::new(row.clone())));
                 }
-                _ => Chosen::Apart(places.len()),
-            },
+            }
+            [first, ..] if history::follow_each_other(&places) => {
+                let (first, count) = (*first, places.len());
+                self.judge(first, count);
+            }
+            _ => history::choose(Chosen::Apart(places.len())),
+        }
+    }
+
+    /// Neighbours in the list can be of lines of history beside each other, which have no joint diff. What is not read yet is read for it.
+    fn judge(mut self: Pin<&mut Self>, first: usize, count: usize) {
+        let Some(repo) = open::repo() else { return };
+        let (thread, history) = (self.qt_thread(), self.history.clone());
+        let question = async move {
+            let mut above: Option<Commit> = None;
+            let mut from = first;
+            while from < first + count {
+                let rows = repo.commits(&history, from, LOOKED.min(first + count - from)).await?;
+                if rows.is_empty() {
+                    break;
+                }
+                from += rows.len();
+                let all: Vec<_> = above.take().into_iter().chain(rows.into_iter().map(|row| row.commit)).collect();
+                if !history::is_one_line(&all) {
+                    return Ok(Chosen::Apart(count));
+                }
+                above = all.into_iter().next_back();
+            }
+            Ok::<_, Failure>(match (history.id(first), history.id(first + count - 1)) {
+                (Some(newest), Some(oldest)) => Chosen::Several { newest: newest.clone(), oldest: oldest.clone(), count },
+                _ => Chosen::Apart(count),
+            })
         };
-        history::choose(chosen);
+        self.as_mut().rust_mut().judging.ask(thread, question, |_, answer| match answer {
+            Ok(chosen) => history::choose(chosen),
+            Err(failure) => tracing::warn!(?failure.kind, "the chosen commits could not be read"),
+        });
     }
 
     // --- Looking for commits -------------------------------------------------------------------------------------------------------------------
@@ -672,7 +724,7 @@ impl qobject::CommitList {
             this.choice = Choice::of(row);
         });
         if self.words.is_empty() {
-            self.as_mut().placed(row.map_or(0, signed), row.map_or(-1, signed));
+            self.as_mut().placed(row.map_or(0, signed), row.map_or(-1, signed), true);
             self.as_mut().fill();
         } else {
             self.as_mut().look_on(0);
@@ -809,7 +861,7 @@ impl qobject::CommitList {
             "revert" => doing::run_in(repo, Command::Revert(all)),
             // The oldest first, as they were made.
             "cherry-pick" => doing::run_in(repo, Command::CherryPick(all.into_iter().rev().collect(), None)),
-            "cherry-pick-to" => open::want("cherry-pick", all.iter().rev().map(ObjectId::as_str).collect::<Vec<_>>().join("\n")),
+            "cherry-pick-to" => open::want("cherry-pick", self.lines_of(&all)),
             "check-out" => rewriting::check_out(repo, id),
             "reword" => self.rewrite(self.places_of(&[id]), Change::Reword),
             "squash" => {
@@ -845,13 +897,28 @@ impl qobject::CommitList {
 
     // --- Changing commits ----------------------------------------------------------------------------------------------------------------------
 
+    /// These commits for the dialog that cherry-picks, the oldest first.
+    fn lines_of(&self, newest_first: &[ObjectId]) -> String {
+        // All chosen ones, or the one whose menu is open: that one is in sight.
+        let rows: HashMap<_, _> = self.choice.rows().iter().copied().chain(self.seen.clone()).filter_map(|row| Some((self.id(row)?, row))).collect();
+        let line = |id: &ObjectId| self.line_of(id, rows.get(id).copied().unwrap_or(usize::MAX));
+        newest_first.iter().rev().map(line).collect::<Vec<_>>().join("\n")
+    }
+
     fn places_of(&self, commits: &[ObjectId]) -> BTreeSet<usize> {
         commits.iter().filter_map(|id| self.history.row_of(id)).collect()
     }
 
     fn rewrite(&self, places: BTreeSet<usize>, change: Change) {
         // Only what is checked out can be made again.
-        if let Some(repo) = open::repo().filter(|_| self.compared.is_none()) {
+        let Some(repo) = open::repo().filter(|_| self.compared.is_none()) else { return };
+        if let Some(why) = repo.possible().why_not(Action::RewriteCommits) {
+            notices::trouble("The commits were not changed.", &format!("{why}."));
+            return;
+        }
+        // Right after a change the list is still that of before, and the places in it are wrong.
+        let is_now = repo.status().is_some_and(|status| status.head.commit() == self.history.id(0));
+        if is_now {
             rewriting::begin(repo, self.history.clone(), places, change);
         }
     }
@@ -879,8 +946,7 @@ impl qobject::CommitList {
     }
 
     fn chosen_commits(&self) -> QString {
-        let ids = self.chosen_ids();
-        QString::from(&ids.iter().rev().map(ObjectId::as_str).collect::<Vec<_>>().join("\n"))
+        QString::from(&self.lines_of(&self.chosen_ids()))
     }
 
     fn delete_tag(&self, name: &QString) {

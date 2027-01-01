@@ -111,10 +111,16 @@ fn or_replace<T>(answer: Result<T, Failure>, carry: Carry, again: impl FnOnce(Ca
     }
 }
 
-fn solved(answer: Result<Solved, Failure>) -> Result<Outcome, Failure> {
+/// Of so many files.
+fn solved(answer: Result<Solved, Failure>, number: usize) -> Result<Outcome, Failure> {
     match answer {
-        Ok(Solved { marks }) if marks.is_empty() => done(),
-        Ok(Solved { marks }) => Ok(Outcome::Ask(Ask::Marks(marks))),
+        Ok(Solved { marks, undo: None }) if marks.is_empty() => done(),
+        Ok(Solved { marks, undo: None }) => Ok(Outcome::Ask(Ask::Marks(marks))),
+        Ok(Solved { marks, undo }) => {
+            let words = format!("{} solved.", files_of(number.saturating_sub(marks.len())));
+            let ask = (!marks.is_empty()).then_some(Ask::Marks(marks));
+            Ok(Outcome::Done(Done { words, undo, ask, ..Done::default() }))
+        }
         Err(Failure { kind: FailureKind::Conflicts(submodules), .. }) => Ok(Outcome::Ask(Ask::ChooseSide(submodules))),
         Err(failure) => Err(failure),
     }
@@ -329,8 +335,8 @@ impl Repo {
             Command::Reset { to, seen, kind } => {
                 said(format!("The branch is at {} now.", to.short()), Some(git.reset(to, seen, *kind, control).await?))
             }
-            Command::SolveWith(file, side) => only_kept("", Some(git.solve_with(file, *side, control).await?)),
-            Command::MarkSolved { files, anyway } => solved(git.mark_solved(files, *anyway, control).await),
+            Command::SolveWith(file, side) => said(format!("{file} solved."), Some(git.solve_with(file, *side, control).await?)),
+            Command::MarkSolved { files, anyway } => solved(git.mark_solved(files, *anyway, control).await, files.len()),
             Command::GoOn { waiting, message, without_hooks } => {
                 still_waits(git, waiting).await?;
                 joined(git.go_on(message.as_deref(), !without_hooks, control).await?, "It is done.")
@@ -646,11 +652,14 @@ mod tests {
 
     #[test]
     fn what_is_not_solved_yet_is_a_question() {
-        let marks = Ok(Solved { marks: vec![path("a")] });
-        assert_eq!(solved(marks), Ok(Outcome::Ask(Ask::Marks(vec![path("a")]))));
+        let marks = |undo| Ok(Solved { marks: vec![path("a")], undo });
+        assert_eq!(solved(marks(None), 1), Ok(Outcome::Ask(Ask::Marks(vec![path("a")]))));
+        // The others are solved and can be taken back, and these are still asked for.
+        let some = Done { words: "1 file solved.".into(), undo: Some(7), ask: Some(Ask::Marks(vec![path("a")])), ..Done::default() };
+        assert_eq!(solved(marks(Some(7)), 2), Ok(Outcome::Done(some)));
         let submodule = Err(Failure::new(FailureKind::Conflicts(vec![path("keel")])));
-        assert_eq!(solved(submodule), Ok(Outcome::Ask(Ask::ChooseSide(vec![path("keel")]))));
-        assert_eq!(solved(Ok(Solved::default())), done());
+        assert_eq!(solved(submodule, 1), Ok(Outcome::Ask(Ask::ChooseSide(vec![path("keel")]))));
+        assert_eq!(solved(Ok(Solved::default()), 0), done());
     }
 
     #[test]

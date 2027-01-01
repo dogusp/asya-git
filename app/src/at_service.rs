@@ -8,7 +8,7 @@ use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, PullRequest
 
 use crate::{
     commands::{CommandId, Handler, Table},
-    desk, doing, notices, open, syncing,
+    desk, doing, notices, open, shown, syncing,
 };
 
 /// What a pull request is asked for: after a push, a switch or another commit it can be another one.
@@ -64,7 +64,7 @@ pub(crate) const fn title(service: ServiceKind, is_there: bool) -> &'static str 
 
 /// "#12 Longer bow".
 pub(crate) fn named(service: ServiceKind, request: &PullRequest) -> String {
-    format!("{}{} {}", service.words().number, request.number, request.title)
+    format!("{}{} {}", service.words().number, request.number, shown::line(&request.title))
 }
 
 /// The branch everything goes into, as the service calls it.

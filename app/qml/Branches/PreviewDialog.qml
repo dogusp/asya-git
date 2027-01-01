@@ -12,6 +12,7 @@ Dialog {
     // What the window leaves for it, so that files and diff scroll and not the dialog.
     readonly property real roomHere: (parent?.height ?? Theme.previewHeight) - 2 * Theme.dialogMargin - implicitHeaderHeight - implicitFooterHeight
 
+    ofRepository: true
     title: preview.title
     bare: true
     preferredWidth: Theme.previewWidth

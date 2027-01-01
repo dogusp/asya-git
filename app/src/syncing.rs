@@ -188,7 +188,10 @@ fn question(repo: &Repo, replaced: Replaced) -> Question {
             commits(there.len())
         )
     };
-    let lines: Vec<_> = there.iter().map(|commit| format!("{} ({})", commit.summary, commit.author.person.name)).collect();
+    let lines: Vec<_> = there
+        .iter()
+        .map(|commit| format!("{} ({})", crate::shown::line(&commit.summary), crate::shown::line(&commit.author.person.name)))
+        .collect();
     let (again, command) = (repo.clone(), Command::ForcePush { branch: branch.clone(), seen });
     Question::new(format!("Force push {branch}?"), text)
         .about(lines)

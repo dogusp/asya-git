@@ -3,16 +3,27 @@
 
 use std::{
     collections::BTreeSet,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use asya_for_git_core::{Carry, Command, CommitRow, History, Repo, ResetKind, Step};
-use asya_for_git_model::{BranchName, Commit, CommitText, Failure, FailureKind, ObjectId, Person, RemoteName, TagName};
+use asya_for_git_core::{Action, Carry, Command, CommitRow, ConfigKey, History, HistoryOf, Repo, ResetKind, Step};
+use asya_for_git_model::{
+    BranchName, Commit, CommitText, Failure, FailureKind, ObjectId, Person, RemoteName, RepoPath, Revision, Status, TagName, Tracking,
+};
 
 use crate::{
-    desk, doing, notices, open,
+    desk,
+    doing::{self, Ended},
+    notices, open,
     questions::{self, Question},
+    shown,
 };
+
+/// So many commits are looked through at once.
+const PIECE: usize = 500;
 
 /// What becomes of the chosen commits. The numbers are places in the history, the newest commit is 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,40 +117,81 @@ pub(crate) struct Follow {
 
 static WORDING: Mutex<Option<Wording>> = Mutex::new(None);
 static FOLLOW: Mutex<Option<Follow>> = Mutex::new(None);
+/// Commits are being made again. The places in the list are those of before, so no other move begins meanwhile.
+static IS_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// The one rewrite that there can be at a time. It is over when this is dropped.
+struct Turn;
+
+impl Turn {
+    fn take() -> Option<Self> {
+        (!IS_RUNNING.swap(true, Ordering::AcqRel)).then_some(Self)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        IS_RUNNING.store(false, Ordering::Release);
+    }
+}
 
 /// The message that the dialog is for.
 pub(crate) fn wording() -> Option<Wording> {
     WORDING.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// Which rows are to be chosen now that the history is this one. Only once.
-pub(crate) fn followed(before: Option<&ObjectId>, now: &History) -> Option<Vec<usize>> {
-    let follow = FOLLOW.lock().unwrap_or_else(PoisonError::into_inner).take()?;
-    (before == Some(&follow.seen) && now.count() == follow.count && now.id(0) != before).then_some(follow.rows)
+fn follow(next: Option<Follow>) {
+    *FOLLOW.lock().unwrap_or_else(PoisonError::into_inner) = next;
+}
+
+/// Which rows are to be chosen now that the history is this one. Only once, and not by a history from before the commits were made again.
+pub(crate) fn followed(now: &History) -> Option<Vec<usize>> {
+    let mut follow = FOLLOW.lock().unwrap_or_else(PoisonError::into_inner);
+    follow.take_if(|follow| follow.is_it(now.count(), now.id(0))).map(|follow| follow.rows)
+}
+
+/// The list is about something else now.
+pub(crate) fn forget() {
+    follow(None);
+}
+
+impl Follow {
+    fn is_it(&self, count: usize, newest: Option<&ObjectId>) -> bool {
+        count == self.count && newest.is_some_and(|newest| *newest != self.seen)
+    }
 }
 
 impl Work {
-    fn run(self, message: Option<CommitText>) {
-        *FOLLOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.follow);
-        doing::run_in(self.repo, Command::Rewrite { base: self.base, seen: self.seen, steps: self.steps, message });
+    fn run(self, message: Option<CommitText>, turn: Option<Turn>, ended: impl FnOnce(Ended) + Send + 'static) {
+        follow(Some(self.follow));
+        let command = Command::Rewrite { base: self.base, seen: self.seen, steps: self.steps, message };
+        doing::run_each(self.repo, vec![command], move |how| {
+            if how != Ended::Done {
+                follow(None);
+            }
+            drop(turn);
+            ended(how);
+        });
     }
 }
 
 impl Wording {
-    /// Makes the commits again with this message.
-    pub(crate) fn finish(self, summary: &str, description: &str) {
+    /// Makes the commits again with this message. `ended` is called on a thread of Tokio's: until it was done, the message is only in the dialog.
+    pub(crate) fn finish(self, summary: &str, description: &str, ended: impl FnOnce(Ended) + Send + 'static) {
         let text = CommitText { summary: summary.trim().to_owned(), description: description.to_owned(), ..self.text };
-        self.work.run(Some(text));
+        self.work.run(Some(text), Turn::take(), ended);
     }
 }
 
-/// Changes the commits at these places. What others have already is asked about, and a new message is asked for.
+/// Changes the commits at these places. What others have already is asked about, and a new message is asked for. While that is done for others, nothing
+/// happens: the places may be wrong.
 pub(crate) fn begin(repo: Repo, history: History, places: BTreeSet<usize>, change: Change) {
     let depth = depth(&places, change);
     let ids: Vec<_> = (0..depth).filter_map(|place| history.id(place).cloned()).collect();
     let order = arranged(&places, change);
     let is_same = change != Change::Reword && order.iter().flatten().copied().eq(0..depth) && order.len() == depth;
     let (Some(seen), false) = (ids.first().cloned().filter(|_| ids.len() == depth && !places.is_empty()), is_same) else { return };
+    let Some(turn) = Turn::take() else { return };
     let base = history.id(depth).cloned();
     if base.is_none() && history.is_cut_off() {
         notices::trouble("The commits were not changed.", "They are older than what is listed here.");
@@ -153,27 +205,72 @@ pub(crate) fn begin(repo: Repo, history: History, places: BTreeSet<usize>, chang
     let follow = Follow { seen: seen.clone(), count: history.count() - (depth - order.len()), rows };
     let work = Work { repo, base, seen, steps: steps(&ids, &places, change), follow };
     desk::spawn(async move {
-        if let Err(failure) = ask(work, &history, &places, change, depth).await {
+        if let Err(failure) = ask(work, &history, &places, change, depth, turn).await {
             notices::failed("The commits were not changed.", &failure, &[]);
         }
     });
 }
 
-async fn at(repo: &Repo, history: &History, place: usize) -> Result<CommitRow, Failure> {
-    let row = repo.commits(history, place, 1).await?.into_iter().next();
-    row.ok_or_else(|| Failure::new(FailureKind::ChangedMeanwhile))
+/// Whether a rebase stops because of this change: Git knows the file, and it is no work within a submodule.
+fn is_in_the_way(change: &asya_for_git_model::Change) -> bool {
+    change.tracking == Tracking::Tracked && (change.submodule.is_none() || change.staged)
 }
 
-async fn ask(work: Work, history: &History, places: &BTreeSet<usize>, change: Change, depth: usize) -> Result<(), Failure> {
+/// Git's own words for yes.
+fn is_yes(value: &str) -> bool {
+    ["true", "yes", "on", "1", ""].iter().any(|yes| value.trim().eq_ignore_ascii_case(yes))
+}
+
+/// Why these commits can't be made again, if one of them is a merge.
+fn words_of_merge(commits: &[CommitRow]) -> Option<String> {
+    let merge = &commits.iter().find(|row| row.commit.is_merge())?.commit;
+    let (id, summary) = (merge.id.short(), shown::line(&merge.summary));
+    Some(format!("{id} \u{201c}{summary}\u{201d} is a merge, and a merge can't be made again. Choose commits that came after it."))
+}
+
+/// Fails if changes in files keep commits from being made again. It is told before anybody writes a message for them.
+async fn clean_enough(repo: &Repo) -> Result<(), Failure> {
+    let changed = |status: &Status| status.changes.iter().filter(|change| is_in_the_way(change)).map(|change| change.path.clone()).collect();
+    let files: Vec<RepoPath> = repo.status().map(|status| changed(&status)).unwrap_or_default();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let puts_aside = match ConfigKey::new("rebase.autoStash") {
+        Ok(key) => repo.setting(&key).await?.is_some_and(|setting| is_yes(&setting.value)),
+        Err(_) => false,
+    };
+    if puts_aside { Ok(()) } else { Err(Failure::new(FailureKind::WouldOverwrite(files))) }
+}
+
+/// Whether the remote may have a commit. Without a remote no commit is marked as not pushed, and none of them is at one.
+fn is_pushed(row: &CommitRow, has_remote: bool) -> bool {
+    has_remote && !row.is_not_pushed
+}
+
+async fn ask(
+    work: Work,
+    history: &History,
+    places: &BTreeSet<usize>,
+    change: Change,
+    depth: usize,
+    turn: Turn,
+) -> Result<(), Failure> {
+    let rows = work.repo.commits(history, 0, depth).await?;
+    let Some(oldest) = rows.last().filter(|_| rows.len() == depth) else { return Err(Failure::new(FailureKind::ChangedMeanwhile)) };
+    if let Some(text) = words_of_merge(&rows) {
+        notices::trouble("The commits were not changed.", &text);
+        return Ok(());
+    }
+    clean_enough(&work.repo).await?;
     // Whoever has a commit has all before it: if the oldest one is only here, all of them are.
-    let is_pushed = !at(&work.repo, history, depth - 1).await?.is_not_pushed;
+    let is_pushed = is_pushed(oldest, !work.repo.remotes().is_empty());
     let (title, button, named) = match change {
         Change::Before(_) => {
             if is_pushed {
                 questions::ask(question_of_pushed(work));
             } else {
                 notices::action_begins();
-                work.run(None);
+                work.run(None, Some(turn), |_| {});
             }
             return Ok(());
         }
@@ -188,10 +285,7 @@ async fn ask(work: Work, history: &History, places: &BTreeSet<usize>, change: Ch
             )
         }
     };
-    let mut commits = Vec::with_capacity(named.len());
-    for place in named {
-        commits.push(at(&work.repo, history, place).await?.commit);
-    }
+    let commits: Vec<_> = named.into_iter().filter_map(|place| rows.get(place)).map(|row| row.commit.clone()).collect();
     let wording = Wording { title, button, text: joined(&commits), is_pushed, work };
     *WORDING.lock().unwrap_or_else(PoisonError::into_inner) = Some(wording);
     open::want("commit-message", "");
@@ -201,7 +295,7 @@ async fn ask(work: Work, history: &History, places: &BTreeSet<usize>, change: Ch
 fn question_of_pushed(work: Work) -> Question {
     let spot = open::Spot::of(&work.repo);
     let text = "They are at the remote already. They are made again with other ids, so the next push has to replace those there, and whoever works on them has to fetch anew.";
-    Question::new("Change commits that others may have?", text).way("Change them", move || work.clone().run(None)).of(spot)
+    Question::new("Change commits that others may have?", text).way("Change them", move || work.clone().run(None, Turn::take(), |_| {})).of(spot)
 }
 
 /// The message of commits that become one: that of the first, and under it those of the others. Everybody who wrote one of them stays named.
@@ -221,21 +315,64 @@ fn joined(commits: &[Commit]) -> CommitText {
     CommitText { summary: first.summary.clone(), description: parts.collect::<Vec<_>>().join("\n\n"), co_authors }
 }
 
-/// Moves the branch to an older commit, after the question what becomes of the changes since.
+/// Moves the branch to an older commit, after the question what becomes of the changes since. What is there already is read first.
 pub(crate) fn reset(repo: Repo, to: ObjectId, seen: ObjectId) {
+    if let Some(why) = repo.possible().why_not(Action::ResetToCommit) {
+        notices::trouble("The branch was not reset.", &format!("{why}."));
+        return;
+    }
+    desk::spawn(async move {
+        match leaving(&repo, &to).await {
+            Ok((count, is_pushed)) => questions::ask(question_of_reset(repo, to, seen, count, is_pushed)),
+            Err(failure) => notices::failed("The branch was not reset.", &failure, &[]),
+        }
+    });
+}
+
+/// How many commits leave the branch, and whether one of them may be at the remote.
+async fn leaving(repo: &Repo, to: &ObjectId) -> Result<(usize, bool), Failure> {
+    let after = Revision::Range(Box::new(to.clone().into()), Box::new(Revision::Head));
+    let history = repo.history(&HistoryOf::Of(after)).await?;
+    let count = history.count();
+    if repo.remotes().is_empty() {
+        return Ok((count, false));
+    }
+    // From the oldest on: those were pushed first.
+    let mut end = count;
+    while end > 0 {
+        let from = end.saturating_sub(PIECE);
+        if repo.commits(&history, from, end - from).await?.iter().any(|row| is_pushed(row, true)) {
+            return Ok((count, true));
+        }
+        end = from;
+    }
+    Ok((count, false))
+}
+
+fn question_of_reset(repo: Repo, to: ObjectId, seen: ObjectId, count: usize, is_pushed: bool) -> Question {
     let spot = open::Spot::of(&repo);
     let branch = repo.branch().map_or_else(|| "what is checked out".to_owned(), |name| name.to_string());
+    let title = format!("Reset {branch} to {}?", to.short());
     let run = |kind| {
         let (repo, to, seen) = (repo.clone(), to.clone(), seen.clone());
         move || doing::run_in(repo.clone(), Command::Reset { to: to.clone(), seen: seen.clone(), kind })
     };
-    let text = "The commits after it leave the branch. What they changed can stay in your files as changes, or go with them: then your files are as that commit has them, and changes that are not committed go too.";
-    questions::ask(
-        Question::new(format!("Reset {branch} to {}?", to.short()), text)
-            .way("Keep the changes", run(ResetKind::Mixed))
-            .deleting("Discard the changes", run(ResetKind::Hard))
-            .of(spot),
+    Question::new(title, words_of_reset(count, is_pushed))
+        .way("Keep the changes", run(ResetKind::Mixed))
+        .deleting("Discard the changes", run(ResetKind::Hard))
+        .of(spot)
+}
+
+fn words_of_reset(count: usize, is_pushed: bool) -> String {
+    let (commits, leave, they) =
+        if count == 1 { ("The commit".to_owned(), "leaves", "it") } else { (format!("The {}", doing::commits(count)), "leave", "they") };
+    let mut text = format!(
+        "{commits} after it {leave} the branch. What {they} changed can stay in your files as changes, or go too: then your files are as that commit has them, and changes that are not committed go as well. Right afterwards all of it can be taken back with \u{201c}Undo\u{201d}."
     );
+    if is_pushed {
+        text.push_str(" Others may have these commits, as they are at the remote already: the next push has to replace those there, and whoever works on them has to fetch anew.");
+    }
+    text
 }
 
 /// Copies commits, the oldest first, to another branch, which is checked out for it.
@@ -341,6 +478,65 @@ mod tests {
     fn only_one_gets_another_message() {
         let ids: Vec<_> = (0..2).map(id).collect();
         assert_eq!(steps(&ids, &places(&[1]), Change::Reword), [Step::Reword(id(1)), Step::Pick(id(0))]);
+    }
+
+    fn row(is_merge: bool, is_not_pushed: bool) -> CommitRow {
+        let author = Signature { person: Person { name: "Mara".into(), email: "mara@boats.example".into() }, time: SystemTime::UNIX_EPOCH, offset: 0 };
+        let commit = Commit {
+            id: id(1),
+            parents: if is_merge { vec![id(2), id(3)] } else { vec![id(2)] },
+            summary: "A bow".into(),
+            body: String::new(),
+            committer: author.clone(),
+            author,
+            co_authors: Vec::new(),
+            tags: Vec::new(),
+        };
+        CommitRow { commit, is_not_pushed }
+    }
+
+    #[test]
+    fn without_a_remote_no_commit_is_at_one() {
+        assert!(!is_pushed(&row(false, false), false), "nothing is marked there, and nobody is warned");
+        assert!(is_pushed(&row(false, false), true) && !is_pushed(&row(false, true), true));
+    }
+
+    #[test]
+    fn a_merge_is_told_before_a_message_is_asked_for() {
+        assert_eq!(words_of_merge(&[row(false, true)]), None);
+        let words = words_of_merge(&[row(false, true), row(true, true)]).unwrap();
+        assert!(words.starts_with("1111111") && words.contains("is a merge"), "{words}");
+    }
+
+    #[test]
+    fn a_reset_says_who_may_have_the_commits_and_that_it_can_be_taken_back() {
+        let (alone, pushed) = (words_of_reset(1, false), words_of_reset(3, true));
+        assert!(alone.starts_with("The commit after it leaves the branch.") && alone.contains("taken back") && !alone.contains("Others"));
+        assert!(pushed.starts_with("The 3 commits after it leave the branch.") && pushed.contains("taken back"));
+        assert!(pushed.contains("Others may have these commits"));
+    }
+
+    #[test]
+    fn the_chosen_ones_are_followed_only_into_the_new_history() {
+        let follow = Follow { seen: id(1), count: 3, rows: vec![0] };
+        assert!(!follow.is_it(3, Some(&id(1))), "it is the history of before");
+        assert!(!follow.is_it(2, Some(&id(2))), "it is in the middle of it");
+        assert!(!follow.is_it(3, None));
+        assert!(follow.is_it(3, Some(&id(2))));
+    }
+
+    #[test]
+    fn only_one_rewrite_runs_at_a_time() {
+        let turn = Turn::take();
+        assert!(turn.is_some() && Turn::take().is_none());
+        drop(turn);
+        assert!(Turn::take().is_some());
+    }
+
+    #[test]
+    fn the_configuration_can_say_yes_in_several_words() {
+        assert!(["true", "Yes", "on", "1", ""].into_iter().all(is_yes));
+        assert!(!["false", "no", "off", "0"].into_iter().any(is_yes));
     }
 
     #[test]

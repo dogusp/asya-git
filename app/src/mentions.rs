@@ -3,6 +3,8 @@
 
 use asya_for_git_model::{Issue, Mention};
 
+use crate::shown;
+
 /// So many are shown.
 pub(crate) const MOST: usize = 8;
 
@@ -68,14 +70,17 @@ pub(crate) fn of_people(people: Vec<Mention>, for_co_author: bool) -> Vec<Sugges
     let suggestion = |person: Mention| {
         let name = if person.name.trim().is_empty() { person.login.clone() } else { person.name };
         let insert = if for_co_author { format!("{name} <{}>", person.email?) } else { format!("@{}", person.login) };
-        Some(Suggestion { insert, name: person.login, detail: name })
+        Some(Suggestion { insert, name: shown::line(&person.login), detail: shown::line(&name) })
     };
     people.into_iter().filter_map(suggestion).take(MOST).collect()
 }
 
 pub(crate) fn of_issues(issues: Vec<Issue>) -> Vec<Suggestion> {
-    let suggestion =
-        |issue: Issue| Suggestion { insert: format!("#{}", issue.number), name: format!("#{}", issue.number), detail: issue.title };
+    let suggestion = |issue: Issue| Suggestion {
+        insert: format!("#{}", issue.number),
+        name: format!("#{}", issue.number),
+        detail: shown::line(&issue.title),
+    };
     issues.into_iter().map(suggestion).take(MOST).collect()
 }
 
@@ -205,6 +210,12 @@ mod tests {
 
     fn found(text: &str) -> Option<(Kind, usize, String)> {
         wish(text, text.encode_utf16().count()).map(|wish| (wish.kind, wish.from, wish.word))
+    }
+
+    #[test]
+    fn what_strangers_wrote_shows_what_is_hidden_in_it() {
+        let issue = Issue { number: 7, title: "Longer\u{202e}bow".into() };
+        assert_eq!(of_issues(vec![issue])[0].detail, "Longer\\u{202e}bow");
     }
 
     #[test]

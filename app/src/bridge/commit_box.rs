@@ -16,6 +16,7 @@ use crate::{
     desk::{self, News},
     doing, open, pictures,
     questions::{self, Question},
+    shown,
 };
 
 #[cxx_qt::bridge]
@@ -313,7 +314,7 @@ impl qobject::CommitBox {
             let (summary, when) = last
                 .map(|last| {
                     let age = SystemTime::now().duration_since(last.commit.committer.time).unwrap_or_default();
-                    (last.commit.summary.clone(), doing::ago(age))
+                    (shown::line(&last.commit.summary), doing::ago(age))
                 })
                 .unwrap_or_default();
             object.last_summary = QString::from(&summary);

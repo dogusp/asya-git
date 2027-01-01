@@ -7,6 +7,7 @@ import AsyaForGit
 Dialog {
     id: dialog
 
+    ofRepository: true
     title: "Open in another editor"
     preferredWidth: Theme.dialogNarrow
     defaultButton: done

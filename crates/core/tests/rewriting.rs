@@ -72,12 +72,15 @@ async fn a_rebase_with_a_conflict_waits_and_is_given_up() {
     let possible = repo.possible();
     assert_eq!(possible.why_not(Action::NewBranch), Some("Finish the rebase first"));
     assert!(possible.can(Action::NewWorktree));
-    // The file with its marks is kept and can be looked at. There is no step back to it, so none is offered.
+    // The file with its marks and its conflict comes back.
+    let marks = fs::read_to_string(root.join("b")).unwrap();
     let solved = done(&repo, Command::SolveWith(path("b"), Side::Theirs)).await;
     let undos = repo.undos().await.unwrap();
-    let held = undos.iter().find(|undo| Some(undo.number) == solved.kept).unwrap();
-    assert_eq!((solved.undo, held.state, held.kept.len()), (None, UndoState::OnlyKept, 1));
-    assert!(run(&repo, Command::TakeBack(held.number)).await.is_err());
+    let held = undos.iter().find(|undo| Some(undo.number) == solved.undo).unwrap();
+    assert_eq!((solved.kept, held.state, held.kept.len()), (None, UndoState::Ready, 1));
+    assert_eq!(repo.status().unwrap().conflicts().count(), 0);
+    back(&repo, solved).await;
+    assert_eq!((fs::read_to_string(root.join("b")).unwrap(), repo.status().unwrap().conflicts().count()), (marks, 1));
     let given_up = done(&repo, Command::GiveUp(repo.waiting().unwrap())).await;
     assert!(given_up.undo.is_none() && given_up.kept.is_some());
     assert_eq!(id(&yard, &root, "HEAD"), before);
