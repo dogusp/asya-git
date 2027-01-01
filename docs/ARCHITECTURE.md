@@ -50,17 +50,12 @@ only through its public types, and no crate offers a "raw" way around its rules.
 ## 4. Threads, commands and events
 
 - Qt's main thread draws. Tokio runs everything else on its own threads.
-- The interface sends a **command**; the core answers with **events**. Both are enums in `core`, each carrying the id of the repository and,
-  for an answer, the number of the question. An answer for something no longer shown is dropped.
-- Each open repository has one **worker** that runs its writing operations one after the other. Reads run beside it, and a read that began
-  before a write ended is thrown away and asked again.
 - Status, history, diffs, services and watching never wait for each other.
 - Long lists are windows onto the core: the model asks for the rows near the viewport.
 - Leaving a repository cancels its reads, never a write.
 - **What writes** goes through `asking::work`, or `running::begin` without an object of the interface. A window over such work does not close but says what runs; stopping is by
   the token and is awaited. Only after the window is gone, at the end of a session, there is a limit of 10 s. The dialog promises that changes and commits stay, so every write
   has to stop in an orderly way.
-
 - What changes a repository is a `Command` with `words()`. Each open repository runs one at a time, to its end even if the asker is gone; only its stop token ends it early.
 - Reads are async methods beside it. One that was on its way when a command ended is asked again. Looks at the status are numbered, and an older one never replaces a newer one.
 - What the user must decide comes back as data, and the command runs again with the answer. What was kept or not replaced comes as a note that is always shown.
