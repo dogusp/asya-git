@@ -60,8 +60,9 @@ const GLANCE: Duration = Duration::from_millis(100);
 /// What stands around git: first how many variables follow, then these, then git. It tells its own number, which is that of the group, and then the exit code,
 /// or `none` if there is no such program.
 ///
-/// A shell runs a trap only when the program it waits for has ended, so git tidies up first. What git started and did not hear the wish is ended then, by a
-/// signal to the own group: from outside the number could be another's by now.
+/// A shell runs a trap only when the program it waits for has ended, so git tidies up first. What git started, another git with lock files of its own too, has
+/// two seconds more. What did not hear the wish is ended then, by a signal to the own group: from outside the number could be another's by now. After the name
+/// in brackets, `/proc` tells the state, the parent and the group.
 const AROUND: &str = r#"echo "$$" >&9
 asya_asked=
 trap 'asya_asked=1' INT
@@ -77,7 +78,22 @@ command -v "$1" >/dev/null 2>&1 || { echo none >&9; exit 127; }
 "$@" 9>&-
 asya_code=$?
 echo "$asya_code" >&9
-[ -z "$asya_asked" ] || kill -s KILL 0
+[ -n "$asya_asked" ] || exit "$asya_code"
+asya_others() {
+    for asya_one in /proc/[0-9]*; do
+        [ "$asya_one" != "/proc/$$" ] || continue
+        read -r asya_line 2>/dev/null <"$asya_one/stat" || continue
+        set -- ${asya_line##*) }
+        [ "$1" = Z ] || [ "$3" != "$$" ] || return 0
+    done
+    return 1
+}
+asya_rounds=40
+while asya_others && [ "$asya_rounds" -gt 0 ]; do
+    sleep 0.05
+    asya_rounds=$((asya_rounds - 1))
+done
+kill -s KILL 0
 exit "$asya_code"
 "#;
 

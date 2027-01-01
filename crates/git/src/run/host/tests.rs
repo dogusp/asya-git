@@ -176,6 +176,20 @@ async fn the_wish_to_stop_reaches_all_of_it() {
     assert!(!harbour.is_made("alive").await);
 }
 
+/// Another git that did a part of it goes a little later than the first.
+#[tokio::test]
+async fn what_git_started_has_time_to_tidy_up() {
+    let harbour = Harbour::new();
+    let script = "(trap 'sleep 0.3; rm lock; exit 1' INT; touch lock; while :; do sleep 0.05; done) &\ntrap 'exit 1' INT; while :; do sleep 0.05; done";
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..harbour.run(script) }));
+    harbour.until("lock").await;
+    cancel.cancel();
+    let output = running.await.unwrap().unwrap();
+    assert_eq!((output.end, output.code), (End::Cancelled, Some(1)));
+    assert!(!harbour.path("lock").exists());
+}
+
 #[tokio::test]
 async fn one_that_does_not_listen_is_ended_by_the_host() {
     let harbour = Harbour::new();

@@ -24,6 +24,7 @@ tokio-util.workspace = true
 # from the standard library without `unsafe`, which this workspace forbids.
 [target."cfg(unix)".dependencies]
 process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-session"] }
+rustix = { workspace = true, features = ["process"] }
 
 [target."cfg(windows)".dependencies]
 process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "job-object", "creation-flags"] }

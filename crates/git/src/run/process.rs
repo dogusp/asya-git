@@ -36,6 +36,10 @@ use super::{
 
 /// How long git may take to tidy up after it was asked to end.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long the rest may take after git itself has ended: another git that did a part of it has lock files of its own.
+const REST: Duration = Duration::from_secs(2);
+/// How often is looked whether the rest has gone.
+const LOOK: Duration = Duration::from_millis(10);
 /// How long a run at the host may go on without the one who started it before that is told.
 const SILENCE: Duration = Duration::from_secs(3);
 /// Something git left running (a hook's child) can hold the pipes open. All that git itself wrote stands in them when it ended, so after this
@@ -115,8 +119,13 @@ pub(crate) async fn launch(mut launch: Launch) -> Result<Output, LaunchError> {
     let stop = launch.cancel.child_token();
     let _dropped = stop.clone().drop_guard();
     // A task of its own, as it has to outlive this future.
-    let attending =
-        tokio::spawn(attend(Leash { child, far, ended: false }, launch.input, launch.limit, (launch.progress, launch.live), stop));
+    let attending = tokio::spawn(attend(
+        Leash { group: child.id(), child, far, ended: false },
+        launch.input,
+        launch.limit,
+        (launch.progress, launch.live),
+        stop,
+    ));
     attending.await.map_err(|error| LaunchError::Talk(io::Error::other(error)))?
 }
 
@@ -139,6 +148,8 @@ fn here(launch: &Launch) -> Command {
 /// ended.
 struct Leash {
     child: Box<dyn ChildWrapper>,
+    /// The number of git and of the group of all it started. The child forgets it when git has ended.
+    group: Option<u32>,
     /// The run itself, if it is at the host: `child` is only who started it there.
     far: Option<Far>,
     ended: bool,
@@ -172,7 +183,7 @@ impl Leash {
         if self.ask_to_end()
             && let Ok(status) = timeout(PATIENCE, self.over()).await
         {
-            self.end_rest();
+            self.end_rest().await;
             return status;
         }
         if self.far.is_some() {
@@ -206,11 +217,23 @@ impl Leash {
         }
     }
 
-    /// Git has ended and tidied up, so nothing is lost. What it started may not have heard the wish. At the host the script around git does this.
-    fn end_rest(&mut self) {
-        if self.far.is_none() {
-            let _ = self.child.start_kill();
+    /// Git itself has ended after the wish. What it started has heard it too and may still be tidying up, and may also not listen. At the host the script around
+    /// git does this.
+    async fn end_rest(&mut self) {
+        if self.far.is_some() {
+            return;
         }
+        if let Some(group) = self.group {
+            let gone = async {
+                while system::is_any_left(group) {
+                    sleep(LOOK).await;
+                }
+            };
+            if timeout(REST, gone).await.is_ok() {
+                return;
+            }
+        }
+        let _ = self.child.start_kill();
     }
 }
 
@@ -256,7 +279,8 @@ async fn attend(
         heard = &mut heard => heard,
         // Git itself has ended; the wish is for what it left behind.
         () = stop.cancelled(), if end == End::Own => {
-            leash.end_rest();
+            leash.ask_to_end();
+            leash.end_rest().await;
             heard.await
         }
     };
@@ -615,6 +639,23 @@ mod tests {
             cancel.cancel();
             running.await.unwrap().unwrap();
             assert!(start.elapsed() < LINGER);
+        }
+
+        /// Git lets another git do a part of a stash or a merge, and that one has a lock file of its own. It goes a little later than the first.
+        #[tokio::test]
+        async fn a_child_has_time_to_tidy_up_too() {
+            let folder = tempfile::tempdir().unwrap();
+            let lock = folder.path().join("lock");
+            let script = format!(
+                "(trap 'sleep 0.3; rm {0}; exit 1' TERM; touch {0}; while :; do sleep 0.05; done) & trap 'exit 1' TERM; while :; do sleep 0.05; done",
+                lock.display()
+            );
+            let cancel = CancellationToken::new();
+            let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..shell(&script) }));
+            until(|| lock.exists()).await;
+            cancel.cancel();
+            assert_eq!(running.await.unwrap().unwrap().end, End::Cancelled);
+            assert!(!lock.exists());
         }
 
         /// The program itself goes at the polite wish, its child does not listen.

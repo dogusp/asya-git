@@ -91,8 +91,9 @@ the exit code; a conflict may name no file.
 owner only for the folder that was opened.
 
 **Cancelling.** First the polite signal, so that `git` removes its lock files, then after a pause the hard one; the end is always awaited.
-The whole group ends, a waiting askpass included; on Windows it stands in one job object. After a normal end, what
-`git` started may write for five more seconds. A lock that is left is told, with its age, and removed only on the user's word.
+What `git` started, often another `git` with a lock of its own, has two seconds more than `git` itself. The whole group ends, a waiting
+askpass included; on Windows it stands in one job object. After a normal end, what `git` started may write for five more seconds. A lock
+that is left is told, with its age, and removed only on the user's word.
 
 **Writing: before, during, after.** Every writing operation is one type with the same course:
 

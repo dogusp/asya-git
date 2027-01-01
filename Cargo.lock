@@ -223,6 +223,7 @@ dependencies = [
  "dunce",
  "process-wrap",
  "proptest",
+ "rustix",
  "secrecy",
  "serde_json",
  "sha2",

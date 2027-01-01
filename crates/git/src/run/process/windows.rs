@@ -19,6 +19,11 @@ pub(crate) fn ask_to_end(_child: &dyn ChildWrapper) -> bool {
     false
 }
 
+/// Nothing was asked to end, so there is nothing to wait for here either.
+pub(crate) fn is_any_left(_group: u32) -> bool {
+    true
+}
+
 /// Windows knows programs by their names, but a hook has none of those endings: Git for Windows reads its first line instead.
 pub(crate) fn is_program(file: &Path) -> bool {
     file.is_file()

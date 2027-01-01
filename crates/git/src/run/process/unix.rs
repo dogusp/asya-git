@@ -6,6 +6,7 @@
 use std::{os::unix::fs::PermissionsExt as _, path::Path};
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
+use rustix::process::{Pid, test_kill_process_group};
 use tokio::process::Command;
 
 /// The number POSIX gives it.
@@ -20,6 +21,11 @@ pub(crate) fn prepare(command: Command) -> CommandWrap {
 /// Asks git and all it started to end. Git removes its lock files then. Gives whether waiting for that makes sense.
 pub(crate) fn ask_to_end(child: &dyn ChildWrapper) -> bool {
     child.signal(SIGTERM).is_ok()
+}
+
+/// Whether anything of this group still runs.
+pub(crate) fn is_any_left(group: u32) -> bool {
+    i32::try_from(group).ok().and_then(Pid::from_raw).is_some_and(|group| test_kill_process_group(group).is_ok())
 }
 
 pub(crate) fn is_program(file: &Path) -> bool {
