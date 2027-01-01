@@ -87,7 +87,7 @@ lay_out() {
   for part in Frameworks/QtCore.framework Frameworks/QtQuick.framework Frameworks/QtSvg.framework PlugIns/platforms/libqcocoa.dylib \
     PlugIns/imageformats/libqsvg.dylib PlugIns/imageformats/libqjpeg.dylib Resources/qml/QtQuick/{Effects,Templates,Window}/qmldir \
     Resources/qml/QtQml/Models/qmldir Resources/git/bin/git Resources/git/libexec/git-core/git-lfs Resources/git/etc/gitconfig \
-    Resources/licences/{asya-for-git,rust-libraries,SOURCES,qt/LGPL-3.0-only,git/COPYING}.txt; do
+    Resources/licences/{asya-for-git,rust-libraries,SOURCES,qt/LGPL-3.0-only,git/COPYING,git/LGPL-2.1}.txt Resources/licences/rust-standard-library.html; do
     [[ -e $contents/$part ]] || { echo "error: $part is not in the app" >&2; missing=1; }
   done
   for name in MacOS/asya-for-git MacOS/asya-for-git-helper Resources/git/bin/git Resources/git/libexec/git-core/git-lfs; do

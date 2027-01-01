@@ -32,3 +32,4 @@ f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f https://mirrors
 79f832c65ea2ff147789aa76eaba1093862b2f340879a417e3222b36e771e6ab https://github.com/desktop/dugite-native/archive/refs/tags/v2.56.1-1.tar.gz dugite-native-2.56.1-1.tar.gz
 1939307bef808580f7c8954ede7072889d7e76721f5d6fdc4ab110bf907330ab https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-v3.8.1.tar.gz git-lfs-3.8.1.tar.gz
 8c25df445c8cb818846d851cceef653333c90eb638f7f2ac4d5ba2db70cd1830 https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-vendor-v3.8.1.tar.gz git-lfs-vendor-3.8.1.tar.gz
+9ce4c56ffa29b56269dc3c7df79baf80903183e02f8690e6be2c59abd67ec7a0 https://repo.msys2.org/mingw/sources/mingw-w64-docx2txt-rs-0.2.0-3.src.tar.zst mingw-w64-docx2txt-rs-0.2.0-3.src.tar.zst

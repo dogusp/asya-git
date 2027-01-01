@@ -1,0 +1,69 @@
+# Each part of MinGit (pins/mingit-parts.txt), where its source is and where its licence text is. licences.py and the tests hold it against the MinGit that is
+# shipped: a part that is new, or a text that is gone, stops the package.
+#
+# <part> <source> <text>...      `mingw:` stands for mingw-w64-ucrt-x86_64-
+#
+# source: the beginning of a file in pins/git-sources.txt, for what is under the GNU GPL or LGPL; `-` for what asks for none.
+# text: a file in MinGit, or `+` and a file of licences/git; GPL-3.0 is ours.
+gawk msys2-gawk +GPL-3.0.txt
+coreutils msys2-coreutils +GPL-3.0.txt
+diffutils msys2-diffutils +GPL-3.0.txt
+findutils msys2-findutils +GPL-3.0.txt
+grep msys2-grep +GPL-3.0.txt
+sed msys2-sed +GPL-3.0.txt
+bash msys2-bash +GPL-3.0.txt
+libreadline msys2-readline +GPL-3.0.txt
+rebase msys2-rebase LICENSE.txt
+dash msys2-dash +dash.txt LICENSE.txt
+msys2-runtime msys2-runtime +LGPL-3.0.txt +GPL-3.0.txt
+gcc-libs msys2-gcc usr/share/licenses/gcc-libs/COPYING3 usr/share/licenses/gcc-libs/RUNTIME.LIBRARY.EXCEPTION
+gmp msys2-gmp +LGPL-3.0.txt +GPL-3.0.txt
+mpfr msys2-mpfr +LGPL-3.0.txt +GPL-3.0.txt
+libiconv msys2-libiconv +LGPL-2.1.txt +GPL-3.0.txt
+libintl msys2-gettext +LGPL-2.1.txt
+libxcrypt msys2-libxcrypt +LGPL-2.1.txt
+heimdal-libs - +heimdal.txt
+libcbor - +libcbor.txt
+libfido2 - +libfido2.txt
+libopenssl - usr/share/licenses/libopenssl/LICENSE.txt
+openssl - usr/share/licenses/libopenssl/LICENSE.txt
+libpcre2_8 - ucrt64/share/licenses/pcre2/LICENCE.md
+libsqlite - usr/share/licenses/libsqlite/LICENSE
+ncurses - usr/share/licenses/ncurses/LICENSE
+openssh - usr/share/licenses/openssh/LICENCE
+zlib - usr/share/licenses/zlib/LICENSE
+# Only folders and settings.
+filesystem - LICENSE.txt
+mingw:brotli - ucrt64/share/licenses/brotli/LICENSE
+mingw:ca-certificates - +MPL-2.0.txt
+mingw:cc-libs mingw-w64-gcc ucrt64/share/licenses/libgcc/COPYING3 ucrt64/share/licenses/libgcc/COPYING.RUNTIME
+mingw:libgcc mingw-w64-gcc ucrt64/share/licenses/libgcc/COPYING3 ucrt64/share/licenses/libgcc/COPYING.RUNTIME
+mingw:libstdc++ mingw-w64-gcc ucrt64/share/licenses/libstdc++/COPYING3 ucrt64/share/licenses/libstdc++/COPYING.RUNTIME
+mingw:curl-winssl - ucrt64/share/licenses/curl/LICENSE
+mingw:curl-openssl-alternate - ucrt64/share/licenses/curl/LICENSE
+mingw:docx2txt-rs mingw-w64-docx2txt-rs ucrt64/share/licenses/docx2txt-rs/COPYING
+mingw:expat - ucrt64/share/licenses/expat/COPYING
+mingw:gettext-runtime mingw-w64-gettext ucrt64/share/licenses/gettext-runtime/COPYING ucrt64/share/licenses/gettext-runtime/intl/COPYING.LIB
+mingw:git git-for-windows LICENSE.txt +LGPL-2.1.txt
+mingw:git-credential-manager - ucrt64/doc/git-credential-manager/LICENSE ucrt64/doc/git-credential-manager/NOTICE
+mingw:git-credential-wincred git-for-windows LICENSE.txt
+mingw:git-extra git-for-windows-build-extra LICENSE.txt
+mingw:git-for-windows-addons git-for-windows LICENSE.txt
+mingw:git-gui git-for-windows LICENSE.txt
+mingw:git-perl git-for-windows LICENSE.txt
+mingw:git-send-email git-for-windows LICENSE.txt
+mingw:git-subtree git-for-windows LICENSE.txt
+mingw:gitk git-for-windows LICENSE.txt
+mingw:libffi - ucrt64/share/licenses/libffi/LICENSE
+mingw:libiconv mingw-w64-libiconv ucrt64/share/licenses/libiconv/COPYING ucrt64/share/licenses/libiconv/COPYING.LIB
+mingw:libidn2 mingw-w64-libidn2 +LGPL-3.0.txt +GPL-3.0.txt
+mingw:libpsl - ucrt64/share/licenses/libpsl/COPYING
+mingw:libssh2-wincng - ucrt64/share/licenses/libssh2/COPYING
+mingw:libtasn1 mingw-w64-libtasn1 ucrt64/share/licenses/libtasn1/COPYING ucrt64/share/licenses/libtasn1/COPYING.LESSERv2
+mingw:libunistring mingw-w64-libunistring ucrt64/share/licenses/libunistring/LICENSE ucrt64/share/licenses/libunistring/LICENSE.LIB
+mingw:libwinpthread - ucrt64/share/licenses/libwinpthread/COPYING
+mingw:nghttp2 - ucrt64/share/licenses/nghttp2/COPYING
+mingw:openssl - ucrt64/share/licenses/openssl/LICENSE
+mingw:pcre2 - ucrt64/share/licenses/pcre2/LICENCE.md
+mingw:zlib - ucrt64/share/licenses/zlib/LICENSE
+mingw:zstd - ucrt64/share/licenses/zstd/LICENSE

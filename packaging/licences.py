@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import posixpath
 import re
@@ -19,6 +20,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,16 +29,13 @@ ROOT = HERE.parent
 PROGRAMS = ("asya-for-git", "asya-for-git-helper")
 # Words of an SPDX expression that are no licence.
 NO_LICENCE = {"AND", "OR", "WITH", "NONE", "NOASSERTION"}
-IS_TEXT = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense)([-_.].*)?", re.IGNORECASE)
+IS_TEXT = re.compile(r"(licen[cs]es?|copying|copyright|notice|unlicense|patents)([-_.].*)?", re.IGNORECASE)
+# `license.rs` is a program.
+NO_TEXT = {".rs", ".c", ".h", ".py", ".go", ".json", ".toml"}
 
 
 class LicenceError(Exception):
     """A package can't be made like this; the message says why."""
-
-
-def words(expression: str) -> set[str]:
-    """The licences in an SPDX expression, or in the older form with a slash."""
-    return set(re.findall(r"[^\s()/]+", expression)) - NO_LICENCE
 
 
 # --- the Rust libraries
@@ -59,21 +59,87 @@ def shipped(metadata: dict, programs: tuple[str, ...]) -> set[str]:
     return found
 
 
-def texts_of_crate(package: dict, general: Path) -> dict[str, str]:
-    """The licence texts in a crate's own folder; without one, the general text of a licence that it names."""
+def satisfied(expression: str, allowed: set[str]) -> bool:
+    """Whether an SPDX expression can be met with these licences, as cargo-deny sees it. The older form with a slash means OR."""
+    waiting = re.findall(r"[()]|[^\s()]+", expression.replace("/", " OR "))
+
+    def one() -> bool:
+        if not waiting:
+            raise LicenceError(f"not a licence: {expression!r}")
+        word = waiting.pop(0)
+        if word == "(":
+            inside = either()
+            if not waiting or waiting.pop(0) != ")":
+                raise LicenceError(f"not a licence: {expression!r}")
+            return inside
+        if waiting and waiting[0] == "WITH":
+            word = " ".join([word, waiting.pop(0), waiting.pop(0) if waiting else ""])
+        return word in allowed
+
+    def both() -> bool:
+        result = one()
+        while waiting and waiting[0] == "AND":
+            waiting.pop(0)
+            result = one() and result
+        return result
+
+    def either() -> bool:
+        result = both()
+        while waiting and waiting[0] == "OR":
+            waiting.pop(0)
+            result = both() or result
+        return result
+
+    answer = either()
+    if waiting:
+        raise LicenceError(f"not a licence: {expression!r}")
+    return answer
+
+
+def without_text(text: str) -> list[tuple[str, list[str]]]:
+    """licences/crates-without-text.txt: each file with the names it is for."""
+    lines = [line.split() for line in text.splitlines() if line and not line.startswith("#")]
+    return [(file, names) for file, *names in lines]
+
+
+def texts_of_crate(package: dict, families: list[tuple[str, list[str]]], texts: Path) -> dict[str, str]:
+    """The licence texts in a crate, those of code of others in its folders too; for one that brings none, the one that was looked up for it. There is no
+    general text instead: it would lack the names of the authors, and nobody would know."""
     folder = Path(package["manifest_path"]).parent
-    files = [file for file in sorted(folder.iterdir()) if file.is_file() and IS_TEXT.fullmatch(file.name)]
+    files = {file for file in folder.rglob("*") if file.is_file() and IS_TEXT.fullmatch(file.name) and file.suffix not in NO_TEXT}
     if package.get("license_file"):
-        files.append(folder / package["license_file"])
-    texts = {file.name: file.read_text(encoding="utf-8", errors="replace") for file in files}
-    if texts:
-        return texts
-    for name in sorted(words(package["license"] or "")):
-        file = general / f"{name}.txt"
-        if file.is_file():
-            by = ", ".join(package["authors"]) or f"the authors of {package['name']}"
-            return {f"{name} (its general text; the crate brings none). Copyright: {by}": file.read_text(encoding="utf-8")}
-    raise LicenceError(f"{package['name']} {package['version']} ({package['license']}) has no licence text")
+        files.add((folder / package["license_file"]).resolve())
+    found = {}
+    for file in sorted(files):
+        name = file.relative_to(folder).as_posix() if file.is_relative_to(folder) else file.name
+        found[name] = file.read_text(encoding="utf-8", errors="replace").strip()
+    # One inside of a folder is for that folder alone.
+    if any("/" not in name and text for name, text in found.items()) or (package.get("license_file") and any(found.values())):
+        return {name: text for name, text in found.items() if text}
+    for file, names in families:
+        if any(fnmatch.fnmatchcase(package["name"], name) for name in names):
+            return found | {file: (texts / file).read_text(encoding="utf-8").strip()}
+    raise LicenceError(f"{package['name']} {package['version']} ({package['license']}) brings no licence text. Look for it at {package.get('repository')}, and "
+                       "enter it in packaging/licences/crates-without-text.txt")
+
+
+def rust_list(chosen: list[dict], families: list[tuple[str, list[str]]], texts: Path) -> str:
+    """The list of the crates, then each text once, with the crates it is for: most have one of a few."""
+    lines = ["The Rust libraries in Asya for Git, each with its licence. https://crates.io has the source of each. The licences of Rust's own library are in",
+             "rust-standard-library.html.", ""]
+    lines += [f"{package['name']} {package['version']}  {package['license'] or 'see below'}" for package in chosen]
+    groups: dict[str, tuple[str, list[str]]] = {}
+    for package in chosen:
+        for name, text in texts_of_crate(package, families, texts).items():
+            groups.setdefault(" ".join(text.split()), (text, []))[1].append(f"{package['name']} {package['version']}: {name}")
+    for text, names in groups.values():
+        lines += ["", "=" * 78, *names, "=" * 78, "", text]
+    return "\n".join(lines) + "\n"
+
+
+def unused(families: list[tuple[str, list[str]]], chosen: list[dict]) -> list[str]:
+    """The files in crates-without-text.txt that no crate needs any more."""
+    return [file for file, names in families if not any(fnmatch.fnmatchcase(package["name"], name) for name in names for package in chosen)]
 
 
 def crates(folder: Path, targets: list[str]) -> None:
@@ -86,13 +152,20 @@ def crates(folder: Path, targets: list[str]) -> None:
         # What has no source is ours.
         packages.update((package["id"], package) for package in metadata["packages"] if package["id"] in ids and package["source"])
     chosen = sorted(packages.values(), key=lambda package: (package["name"], package["version"]))
-    lines = ["The Rust libraries in Asya for Git, each with its licence. https://crates.io has the source of each.", ""]
-    lines += [f"{package['name']} {package['version']}  {package['license'] or 'see below'}" for package in chosen]
-    for package in chosen:
-        for name, text in texts_of_crate(package, HERE / "licences" / "texts").items():
-            lines += ["", "=" * 78, f"{package['name']} {package['version']}: {name}", "=" * 78, "", text.rstrip()]
+    # The same rule as `cargo deny check`, over exactly what is shipped.
+    allowed = set(tomllib.loads((ROOT / "deny.toml").read_text(encoding="utf-8"))["licenses"]["allow"])
+    refused = [f"{package['name']} ({package['license']})" for package in chosen if not package["license"] or not satisfied(package["license"], allowed)]
+    if refused:
+        raise LicenceError(f"deny.toml doesn't allow {', '.join(refused)}")
+    families = without_text((HERE / "licences" / "crates-without-text.txt").read_text(encoding="utf-8"))
+    # Only with the crates of all three systems is it known that one is not needed.
+    if all(any(system in target for target in targets) for system in ("linux", "windows", "apple")) and (left := unused(families, chosen)):
+        raise LicenceError(f"crates-without-text.txt has {', '.join(left)}, which nothing needs")
+    text = rust_list(chosen, families, HERE / "licences" / "crates")
+    sysroot = subprocess.run(["rustc", "--print", "sysroot"], check=True, cwd=ROOT, stdout=subprocess.PIPE, text=True).stdout.strip()
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "rust-libraries.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (folder / "rust-libraries.txt").write_text(text, encoding="utf-8")
+    shutil.copyfile(Path(sysroot) / "share" / "doc" / "rust" / "COPYRIGHT-library.html", folder / "rust-standard-library.html")
     print(f"{len(chosen)} Rust libraries")
 
 
@@ -190,19 +263,59 @@ def from_archive(archive: Path, folder: Path, wanted: re.Pattern[str]) -> int:
     return count
 
 
+MINGW = "mingw-w64-ucrt-x86_64-"
+
+
+def parts_of_mingit(table: str) -> dict[str, tuple[str, list[str]]]:
+    """licences/mingit.txt: each part with the beginning of its source's name (empty: none is asked for) and its texts."""
+    found = {}
+    for line in table.splitlines():
+        if line and not line.startswith("#"):
+            part, source, *texts = line.split()
+            if not texts:
+                raise LicenceError(f"mingit.txt: {part} has no text")
+            found[part.replace("mingw:", MINGW)] = ("" if source == "-" else source, texts)
+    return found
+
+
+def mingit(archive: Path, folder: Path) -> None:
+    """Every part of the MinGit that is shipped has its licence text: in MinGit, where it stays, or here."""
+    known = parts_of_mingit((HERE / "licences" / "mingit.txt").read_text(encoding="utf-8"))
+    with zipfile.ZipFile(archive) as packed:
+        inside = set(packed.namelist())
+        versions = dict(line.split() for line in packed.read("etc/package-versions.txt").decode().splitlines() if line.strip())
+    if versions.keys() != known.keys():
+        raise LicenceError(f"mingit.txt: missing {sorted(versions.keys() - known.keys())}, not in MinGit {sorted(known.keys() - versions.keys())}")
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = ["The parts of the Git in this package (MinGit of Git for Windows) and their licences. Paths with git\\ are in the folder of the program; the others",
+             "are beside this file. The source of what is under the GNU GPL or LGPL: SOURCES.txt.", ""]
+    for part, (_, texts) in known.items():
+        places = []
+        for text in texts:
+            if text.startswith("+"):
+                own = text[1:]
+                shutil.copyfile(ROOT / "LICENSE" if own == "GPL-3.0.txt" else HERE / "licences" / "git" / own, folder / own)
+                places.append(own)
+            elif text in inside:
+                places.append("git\\" + text.replace("/", "\\"))
+            else:
+                raise LicenceError(f"{part}: {text} is not in MinGit")
+        lines.append(f"{part} {versions[part]}: {', '.join(places)}")
+    (folder / "parts-of-MinGit.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def git(system: str, downloads: Path, folder: Path) -> None:
     everything = re.compile(r"(.*/)?" + IS_TEXT.pattern, re.IGNORECASE)
     for archive in sorted(downloads.glob("git-lfs-*.tar.gz")):
         if from_archive(archive, folder / "git-lfs", everything) == 0:
             raise LicenceError(f"{archive.name} has no licence text")
+    # Git LFS is written in Go, whose own library is in the program.
+    shutil.copyfile(HERE / "licences" / "git" / "Go.txt", folder / "git-lfs" / "Go.txt")
     if system == "windows":
-        # MinGit has those of its parts in itself, except for the texts of the GPL and LGPL that they are under.
-        (folder / "git").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(HERE / "pins" / "mingit-parts.txt", folder / "git" / "parts-of-MinGit.txt")
-        shutil.copyfile(ROOT / "LICENSE", folder / "git" / "GPL-3.0.txt")
+        mingit(downloads / "mingit.zip", folder / "git")
         return
     (archive,) = downloads.glob("git-2.*.tar.xz")
-    if from_archive(archive, folder / "git", re.compile(r"COPYING|reftable/LICENSE|sha1dc/LICENSE\.txt")) != 3:
+    if from_archive(archive, folder / "git", re.compile(r"COPYING|LGPL-2\.1|reftable/LICENSE|sha1dc/LICENSE\.txt")) != 4:
         raise LicenceError(f"{archive.name} has not the licence texts that were expected")
 
 
@@ -227,7 +340,7 @@ def main(arguments: list[str]) -> int:
             case _:
                 print(__doc__, file=sys.stderr)
                 return 2
-    except (LicenceError, KeyError, OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (LicenceError, KeyError, OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"licences.py: {error}", file=sys.stderr)
         return 1
     return 0

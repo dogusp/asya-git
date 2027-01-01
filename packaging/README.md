@@ -69,6 +69,37 @@ One app for both kinds of Mac. `lay-out` builds, `pack` signs, so a certificate 
 `IDENTITY` and `NOTARY_KEY` Apple checks it; without them it is signed "ad hoc" and needs one exception (`without-certificate.entitlements`), and the image has a text
 that says how to open it. An app from the Mac's Finder has a short `PATH`: the app has to take that of the user's shell for hooks, signing and Git LFS filters.
 
+## Licences
+
+`licences.py` collects the texts anew for each package, into the folder `licences` in it (Flatpak: `share/licenses/<id>`), so no list can be out of date and none is in the
+repository. Each part stops the package when a text is missing:
+
+| What | Where its text is from | It stops when |
+| --- | --- | --- |
+| Rust crates | `cargo metadata --locked` for the targets of the package, and the files in each crate | a crate brings no text and is not in `licences/crates-without-text.txt`, or `deny.toml` doesn't allow its licence |
+| Rust's own library | `COPYRIGHT-library.html` of the Rust that builds | that file is not there |
+| Qt | its own lists (SPDX) and its source; under the LGPL 3, as shared libraries | a licence that the lists name has no text |
+| Git on Windows | `licences/mingit.txt`: every part of MinGit with its text and its source | a part is new or gone, or a text is |
+| Git on macOS, Git LFS | their source, with what Git LFS has of others, and Go's library | the texts are not where they were |
+| Libraries from Rocky Linux | their packages (`linux/lay_out.py`) | one has no text |
+| Start of the AppImage | `licences/linux/runtime` | by hand, with a new version in `pins/appimage-tools.txt` |
+| Fonts, icons | `app/resources/fonts/LICENCE.txt`; the icons are our own | |
+
+Under the GPL and LGPL the source is offered as well: on the release page, beside the packages (`release.py`, `pins/*-sources.txt`), and `licences/SOURCES.txt`, which every
+package has, says where.
+
+A small script and not `cargo-about`: the texts of crates are the smaller half of it, it needs nothing to be installed in the four places where packages are made, it works without
+a network, and it never puts a general text, without the names of the authors, in the place of one that is missing.
+
+The list for all systems, as CI makes it at each run, once there is a `Cargo.lock`:
+
+```
+python3 -I packaging/licences.py crates target/licences x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin
+```
+
+The About window (`app/src/bridge/about.rs`) reads the files beside the program when somebody chooses one. A build from source has only our licence and that of the fonts
+inside, and says how the list is made.
+
 ## Releasing
 
 Only on the owner's word. What the owner makes once, on GitHub, in this order: first the environment `release`, only for tags `v*`, with the owner as its reviewer;

@@ -61,6 +61,13 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+      # Each package makes its own list when it is built. This is the same, for all systems at once: a crate without a text, or with a licence that deny.toml
+      # doesn't allow, shows here and not at a release.
+      - name: Every crate that is shipped has its licence text
+        run: >-
+          python3 -I packaging/licences.py crates "$RUNNER_TEMP/licences"
+          x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin
+
       # With shellcheck, which the runner has, over the commands in the workflows too.
       - name: The workflows and scripts are right
         run: |

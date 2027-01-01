@@ -1,0 +1,9 @@
+# The crates that bring no licence text of their own, with the text from their project, which was looked up by hand. A crate that brings none and is not here
+# stops every package and CI (licences.py). Several names may stand for one family; `*` is for any end.
+#
+# <file in crates/> <crate>...
+#
+# https://github.com/KDAB/cxx-qt and https://github.com/KDAB/clang-format-rs: MIT or Apache-2.0; the names are from the heads of their files.
+kdab.txt cxx-qt cxx-qt-* qt-build-utils clang-format
+# https://github.com/madsmtm/objc2: MIT, some of them also Zlib or Apache-2.0.
+objc2.txt objc2 objc2-* block2

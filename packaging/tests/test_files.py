@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
+import zipfile
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -259,16 +260,84 @@ class Licences(unittest.TestCase):
         with self.assertRaises(licences.LicenceError):
             licences.shipped(metadata, ("app", "gone"))
 
-    def test_a_crate_without_a_text_gets_the_general_one_or_stops_the_build(self):
+    def test_a_crate_without_a_text_stops_the_build(self):
         with tempfile.TemporaryDirectory() as folder:
-            crate = {"name": "one", "version": "1.0.0", "license": "MIT OR Apache-2.0", "authors": ["Somebody"], "manifest_path": f"{folder}/Cargo.toml"}
-            general = PACKAGING / "licences" / "texts"
-            (name,) = licences.texts_of_crate(crate, general)
-            self.assertIn("Somebody", name)
-            with self.assertRaises(licences.LicenceError):
-                licences.texts_of_crate(crate | {"license": "Unheard-Of-1.0"}, general)
+            root = Path(folder)
+            crate = {"name": "one-more", "version": "1.0.0", "license": "MIT", "manifest_path": f"{folder}/Cargo.toml", "repository": "https://example.org"}
+            (root / "src").mkdir()
+            # Neither a program nor the text of a part is the licence of the whole.
+            (root / "license.rs").write_text("fn main() {}", encoding="utf-8")
+            (root / "src" / "LICENSE").write_text("of a part", encoding="utf-8")
+            (root / "COPYING").touch()
+            for families in ([], [("kdab.txt", ["one", "two-*"])]):
+                with self.assertRaises(licences.LicenceError):
+                    licences.texts_of_crate(crate, families, PACKAGING / "licences" / "crates")
+            found = licences.texts_of_crate(crate, [("kdab.txt", ["one-*"])], PACKAGING / "licences" / "crates")
+            self.assertEqual((found["src/LICENSE"], "KDAB" in found["kdab.txt"]), ("of a part", True))
+            (root / "LICENSE-MIT").write_text("its own\n", encoding="utf-8")
+            self.assertEqual(licences.texts_of_crate(crate, [], root), {"LICENSE-MIT": "its own", "src/LICENSE": "of a part"})
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as second:
             Path(folder, "LICENSE-MIT").write_text("its own", encoding="utf-8")
-            self.assertEqual(licences.texts_of_crate(crate, general), {"LICENSE-MIT": "its own"})
+            Path(second, "LICENSE").write_text("its  own\n", encoding="utf-8")
+            crate = {"name": "one-more", "version": "1.0.0", "license": "MIT", "manifest_path": f"{folder}/Cargo.toml"}
+            other = crate | {"name": "two", "manifest_path": f"{second}/Cargo.toml"}
+            text = licences.rust_list([crate, other], [], Path(folder))
+            self.assertEqual(text.count("its own"), 1)
+            self.assertIn("one-more 1.0.0: LICENSE-MIT\ntwo 1.0.0: LICENSE\n", text)
+
+    def test_the_texts_that_were_looked_up_are_there_and_used(self):
+        families = licences.without_text((PACKAGING / "licences" / "crates-without-text.txt").read_text(encoding="utf-8"))
+        self.assertEqual({file for file, _ in families}, {file.name for file in (PACKAGING / "licences" / "crates").iterdir()})
+        self.assertEqual(licences.unused([("a", ["one-*"]), ("b", ["two"])], [{"name": "one-more"}]), ["b"])
+
+    def test_licences_are_read_as_cargo_deny_reads_them(self):
+        allowed = {"MIT", "ISC", "Apache-2.0 WITH LLVM-exception"}
+        for good in ("MIT", "MIT/Apache-2.0", "GPL-2.0 OR MIT AND ISC", "(GPL-2.0 OR MIT) AND ISC", "Apache-2.0 WITH LLVM-exception OR GPL-2.0"):
+            self.assertTrue(licences.satisfied(good, allowed), good)
+        for bad in ("Apache-2.0", "MIT AND GPL-2.0", "(MIT OR ISC) AND GPL-2.0", "GPL-2.0 AND MIT"):
+            self.assertFalse(licences.satisfied(bad, allowed), bad)
+        for wrong in ("", "MIT ISC", "(MIT"):
+            with self.assertRaises(licences.LicenceError):
+                licences.satisfied(wrong, allowed)
+
+    def test_every_part_of_mingit_has_its_text_and_its_source(self):
+        known = licences.parts_of_mingit((PACKAGING / "licences" / "mingit.txt").read_text(encoding="utf-8"))
+        parts = dict(line.split() for line in (PACKAGING / "pins" / "mingit-parts.txt").read_text(encoding="utf-8").splitlines() if line)
+        self.assertEqual(known.keys(), parts.keys())
+        offered = {file for _, _, file in pins("git-sources")}
+        own = {text[1:] for _, texts in known.values() for text in texts if text.startswith("+")} - {"GPL-3.0.txt"}
+        self.assertEqual(own | {"Go.txt"}, {file.name for file in (PACKAGING / "licences" / "git").iterdir()})
+        for part, (source, texts) in known.items():
+            # Git's own parts are numbered otherwise than its source.
+            begin = source if source.startswith("git-for-windows") else f"{source}-{re.sub(r'^[0-9]+~', '', parts[part])}."
+            self.assertTrue(not source or any(file.startswith(begin) for file in offered), part)
+            if any(re.search(r"[GL]?GPL|COPYING3|COPYING\.LIB", text) for text in texts):
+                self.assertTrue(source, f"{part} is under the GPL or LGPL and has no source")
+
+    def test_a_new_part_of_mingit_stops_the_build(self):
+        known = licences.parts_of_mingit((PACKAGING / "licences" / "mingit.txt").read_text(encoding="utf-8"))
+        texts = {text for _, wanted in known.values() for text in wanted if not text.startswith("+")}
+        versions = "".join(f"{part} 1-1\n" for part in known)
+        for more, without, is_good in (("", "", True), ("newcomer 1-1\n", "", False), ("", "usr/share/licenses/zlib/LICENSE", False)):
+            with tempfile.TemporaryDirectory() as folder:
+                archive = Path(folder, "mingit.zip")
+                with zipfile.ZipFile(archive, "w") as packed:
+                    packed.writestr("etc/package-versions.txt", versions + more)
+                    for text in texts - {without}:
+                        packed.writestr(text, "text")
+                if is_good:
+                    licences.mingit(archive, Path(folder, "out"))
+                    self.assertTrue(Path(folder, "out", "GPL-3.0.txt").is_file())
+                else:
+                    with self.assertRaises(licences.LicenceError):
+                        licences.mingit(archive, Path(folder, "out"))
+
+    def test_the_about_window_knows_the_files_of_the_packages(self):
+        about = (ROOT / "app" / "src" / "bridge" / "about.rs").read_text(encoding="utf-8")
+        script = (PACKAGING / "licences.py").read_text(encoding="utf-8") + (PACKAGING / "linux" / "lay_out.py").read_text(encoding="utf-8")
+        for file in ("rust-libraries.txt", "parts-of-MinGit.txt", "libraries.txt", "ICU.txt", "SOURCES.txt"):
+            self.assertIn(file, about)
+            self.assertIn(file, script)
 
     def test_qts_lists_are_read(self):
         text = ("PackageName: zlib\nPackageLicenseConcluded: Zlib AND (MIT OR LicenseRef-Own)\n"

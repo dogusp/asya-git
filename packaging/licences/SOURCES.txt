@@ -26,6 +26,11 @@ The page of the release this package is from has the source of that very version
 
 - The libraries from Rocky Linux in the packages for Linux, named in libraries.txt: https://download.rockylinux.org has their source.
 
-The Rust libraries in the programs are in rust-libraries.txt. The packages have a folder or a file for each of the others.
+- Microsoft's libraries for C++ (vcruntime140.dll, msvcp140.dll and the like), in the package for Windows: unchanged, as Microsoft allows for programs built
+  with Visual Studio. They have no source.
+
+The icons of Asya for Git were drawn for it and are under its licence.
+
+The Rust libraries in the programs are in rust-libraries.txt, Rust's own library is in rust-standard-library.html. The packages have a folder or a file for each of the others.
 
 Git is a registered trademark of Software Freedom Conservancy, Inc. Asya for Git is not affiliated with the Git project.

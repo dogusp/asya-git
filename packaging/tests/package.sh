@@ -54,7 +54,7 @@ else
 fi
 
 say "the files are there"
-for file in bin/asya-for-git bin/asya-for-git-helper licences/{asya-for-git,Ubuntu-Sans,SOURCES,rust-libraries,libraries,ICU}.txt licences/qt/LGPL-3.0-only.txt; do
+for file in bin/asya-for-git bin/asya-for-git-helper licences/{asya-for-git,Ubuntu-Sans,SOURCES,rust-libraries,libraries,ICU}.txt licences/qt/LGPL-3.0-only.txt licences/rust-standard-library.html; do
   test -s "$app/$file" || fail "no $file"
 done
 [[ $(cat "$app/share/asya-for-git/package") == "$kind" ]] || fail "it does not know which package it is"

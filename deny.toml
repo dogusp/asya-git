@@ -29,6 +29,9 @@ ignore = []
 allow = [
     "Apache-2.0",
     "BSD-3-Clause",
+    # BSL-1.0 (2027-01-01), the Boost licence: xxhash-rust, which notify brings (crates/watch). The FSF calls it compatible with the GNU GPL
+    # (gnu.org/licenses/license-list.html#boost).
+    "BSL-1.0",
     # CC0-1.0 (2026-12-31): notify, which crates/watch watches folders with. The FSF calls it compatible with the GNU GPL
     # (gnu.org/licenses/license-list.html#CC0), and Creative Commons says the same.
     "CC0-1.0",
