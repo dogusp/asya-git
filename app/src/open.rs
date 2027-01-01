@@ -497,7 +497,14 @@ pub(crate) fn set_seen(is_seen: bool) {
 static IS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn set_active(is_active: bool) {
-    IS_ACTIVE.store(is_active, Ordering::Release);
+    let was_active = IS_ACTIVE.swap(is_active, Ordering::AcqRel);
+    // Perhaps from the page where they opened a pull request.
+    if is_active
+        && !was_active
+        && let Some(repo) = repo()
+    {
+        repo.ask_service_soon();
+    }
 }
 
 pub(crate) fn is_active() -> bool {

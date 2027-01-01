@@ -69,6 +69,8 @@ pub(crate) struct Shared {
     left: CancellationToken,
     /// The user sees the window.
     pub(crate) is_seen: AtomicBool,
+    /// The service is to be asked before its time.
+    pub(crate) wanted: tokio::sync::Notify,
     pub(crate) now: Mutex<Now>,
     watch: Mutex<Option<Watch>>,
     /// What follows the watch, and how it is stopped.
@@ -119,6 +121,7 @@ impl Repo {
             looks: AtomicU64::default(),
             left: CancellationToken::new(),
             is_seen: AtomicBool::new(true),
+            wanted: tokio::sync::Notify::new(),
             now: Mutex::new(Now { selection, ..Now::default() }),
             watch: Mutex::default(),
             following: Mutex::default(),
@@ -614,6 +617,16 @@ impl Repo {
         self.look_at_branches().await;
         if let Err(failure) = &answer {
             tracing::info!(kind = kind_name(failure), "a command failed");
+        } else if matches!(
+            command,
+            Command::Fetch(_)
+                | Command::Pull(_)
+                | Command::PullInto(..)
+                | Command::Push { .. }
+                | Command::ForcePush { .. }
+                | Command::Publish(..)
+        ) {
+            self.ask_service_soon();
         }
         answer
     }

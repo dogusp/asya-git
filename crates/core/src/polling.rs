@@ -1,17 +1,20 @@
 //! News of the user's own pull requests in the open repository. There is no server of ours, so the service is asked now and then (docs/ARCHITECTURE.md
-//! §8): every 5 minutes while the window is seen, every 15 otherwise, and not while the service wants to be left alone.
+//! §8): every 5 minutes while the window is seen, every 15 otherwise, and not while the service wants to be left alone. In between, what is shown is asked
+//! for again when the user comes back to the window, perhaps from the page where they opened a pull request, and after a fetch, pull or push.
 
 use std::time::{Duration, SystemTime};
 
 use asya_for_git_model::{CheckState, Failure, FailureKind, PullRequest, PullRequestState, RepositoryId, ReviewVerdict};
 use asya_for_git_services::Talk;
 use asya_for_git_store::Notifications;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep_until};
 
 use crate::{Event, Part, Repo};
 
 const SEEN: Duration = Duration::from_mins(5);
 const UNSEEN: Duration = Duration::from_mins(15);
+/// What is shown is asked for again at most this often, however often the user comes and goes.
+const SHOWN: Duration = Duration::from_secs(10);
 /// So many of the user's pull requests are looked at each time, the last changed first.
 const MOST: usize = 10;
 
@@ -77,9 +80,35 @@ impl Repo {
                 Err(failure) => tracing::debug!(kind = crate::repo::kind_name(&failure), "no news from the service"),
             }
             let wait = if self.is_seen() { SEEN } else { UNSEEN };
-            let rest = self.known_service().and_then(|service| service.rest()).unwrap_or_default();
-            sleep(wait.max(rest)).await;
+            let mut told = Instant::now();
+            let next = told + wait.max(self.rest());
+            loop {
+                tokio::select! {
+                    () = sleep_until(next) => break,
+                    () = self.0.wanted.notified() => {}
+                }
+                sleep_until(told + SHOWN.max(self.rest())).await;
+                told = Instant::now();
+                // Whoever wanted it in the meantime gets this one.
+                tokio::select! {
+                    biased;
+                    () = self.0.wanted.notified() => {}
+                    () = std::future::ready(()) => {}
+                }
+                // Whoever shows something of the service asks for it.
+                self.tell(Event::Changed(self.0.id, Part::Service));
+            }
         }
+    }
+
+    /// How long the service wants to be left alone.
+    fn rest(&self) -> Duration {
+        self.known_service().and_then(|service| service.rest()).unwrap_or_default()
+    }
+
+    /// What is shown of the service may be out of date, as the user comes from somewhere else, perhaps from its page. [`Part::Service`] is told soon.
+    pub fn ask_service_soon(&self) {
+        self.0.wanted.notify_one();
     }
 
     /// `is_first`: a verdict without a time may be an old one, so it is only remembered.

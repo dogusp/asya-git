@@ -446,6 +446,20 @@ async fn news_come_over_time_and_each_of_them_once() {
 
     times(1).await;
     assert_eq!(news(), 0);
+
+    // The user comes back to the window, twice: what is shown is asked for again, once, and not what others said.
+    let told = || yard.events.lock().unwrap().iter().filter(|event| matches!(event, Event::Changed(_, Part::Service))).count();
+    let before = told();
+    repo.ask_service_soon();
+    repo.ask_service_soon();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(told(), before, "not at once: it was asked just now");
+    later(Duration::from_secs(10)).await;
+    yard.until(|| told() == before + 1).await;
+    later(Duration::from_secs(20)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!((told(), asked(&mock, "pullRequest(number").await), (before + 1, 1));
+
     is_reviewed.store(true, Ordering::Relaxed);
     later(minutes(5)).await;
     yard.until(|| news() == 1).await;

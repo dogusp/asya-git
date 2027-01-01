@@ -227,6 +227,7 @@ name. Words differ (`merge request` at GitLab) and come with the service.
 - Paging to the end or a stated limit; `ETag` where there is one; `Retry-After` and limit headers obeyed; back-off with jitter; at most 4 calls at a time
   for each host.
 - Polling, as there is no server of ours: the open repository only, every 5 minutes while the window is seen, 15 otherwise, not offline.
+  What is shown (the branch's pull request, the lists) is asked for again when the user comes back to the window and after a fetch, pull or push, at most every 10 seconds.
 - Remote addresses are taken apart in one place, `model::RemoteAddress`: HTTPS, SSH and `scp` forms, ports, GitLab's nested groups, Data
   Center's `/scm/`.
 
