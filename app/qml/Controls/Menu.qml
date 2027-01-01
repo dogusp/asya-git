@@ -119,9 +119,10 @@ T.Menu {
                 control.goTo(-1, 1)
             else if (event.key === Qt.Key_End)
                 control.goTo(control.count, -1)
-            else if (event.key === Qt.Key_Tab)
+            // Qt's own way up from the first entry closes the menu.
+            else if (event.key === Qt.Key_Tab || (plain && event.key === Qt.Key_Down))
                 control.goTo(control.currentIndex, 1)
-            else if (event.key === Qt.Key_Backtab)
+            else if (event.key === Qt.Key_Backtab || (plain && event.key === Qt.Key_Up))
                 control.goTo(control.currentIndex < 0 ? control.count : control.currentIndex, -1)
             else if (!plain || event.text.trim().length !== 1 || !control.goToLetter(event.text))
                 return

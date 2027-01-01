@@ -101,6 +101,19 @@ TestCase {
         keyClick(Qt.Key_Escape)
     }
 
+    function test_the_page_of_a_commit_needs_a_service() {
+        const pane = make(paneMaker)
+        Commands.set("view-at-service", { usable: false, reason: "This repository is at no service" })
+        mouseClick(pane.list.view.itemAtIndex(2), 20, 20, Qt.RightButton)
+        const find = () => findChild(pane, "menuAtService") ?? findChild(testCase.Window.window.contentItem, "menuAtService")
+        tryVerify(() => find()?.visible)
+        const entry = find()
+        verify(!entry.enabled)
+        compare(entry.reason, "This repository is at no service")
+        keyClick(Qt.Key_Escape)
+        Commands.reset()
+    }
+
     function test_the_menu_is_about_its_row() {
         const pane = make(paneMaker)
         waitForPolish(testCase.Window.window)

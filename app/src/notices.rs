@@ -163,6 +163,7 @@ const fn words(way: WayOut) -> &'static str {
         WayOut::Locate => "Find the folder…",
         WayOut::OpenWorktree => "Open the worktree",
         WayOut::RemoveLock => "Remove the lock…",
+        WayOut::UseFolder => "Use this folder",
     }
 }
 

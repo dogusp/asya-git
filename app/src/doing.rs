@@ -281,6 +281,16 @@ fn ways(repo: &Repo, command: &Command, failure: &Failure, stays: bool) -> Vec<(
             let (repo, path) = (repo.clone(), path.clone());
             ways.push((WayOut::RemoveLock, std::sync::Arc::new(move || look_at_lock(&repo, path.clone()))));
         }
+        FailureKind::FolderNotChosen(_) => {
+            let (on, repo) = (again(repo, command.clone()), repo.clone());
+            ways.push((
+                WayOut::UseFolder,
+                std::sync::Arc::new(move || {
+                    repo.use_folder();
+                    on();
+                }),
+            ));
+        }
         FailureKind::Conflicts(_) => ways.push((WayOut::SolveConflicts, std::sync::Arc::new(there(repo, "solve-conflicts", "")))),
         FailureKind::NoPermission => ways.push((WayOut::Fork, std::sync::Arc::new(there(repo, "fork-repository", "")))),
         // Opening it again asks for it.
@@ -359,6 +369,11 @@ pub(crate) fn ago(age: Duration) -> String {
 /// "1 file", "3 files".
 pub(crate) fn files(number: usize) -> String {
     format!("{number} {}", if number == 1 { "file" } else { "files" })
+}
+
+/// "1 commit that is", "3 commits that are".
+fn those(number: usize) -> String {
+    format!("{} that {}", commits(number), if number == 1 { "is" } else { "are" })
 }
 
 /// "1 commit", "3 commits".
@@ -447,9 +462,9 @@ fn question(repo: &Repo, command: &Command, ask: Ask) -> Question {
         Ask::Diverged { branch, ahead, behind } => Question::new(
             "Merge or rebase?",
             format!(
-                "You have {} that are not at the remote, and it has {} that are not here. A merge joins both with one more commit; a rebase makes yours again after the others.",
-                commits(ahead as usize),
-                commits(behind as usize)
+                "You have {} not at the remote, and it has {} not here. A merge joins both with one more commit; a rebase makes yours again after the others.",
+                those(ahead as usize),
+                those(behind as usize)
             ),
         )
         .way("Merge", runs(repo, vec![Command::PullInto(branch.clone(), Pull::Merge)]))

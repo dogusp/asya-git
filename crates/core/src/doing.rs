@@ -115,6 +115,19 @@ fn joined(joined: Joined, words: impl Into<String>) -> Result<Outcome, Failure> 
     }
 }
 
+/// What is over when it went on to its end.
+fn ended_words(waiting: &Waiting) -> String {
+    let branch = waiting.operation.branch.as_ref().or(waiting.branch.as_ref());
+    match waiting.operation.kind {
+        OperationKind::Merge | OperationKind::Squash => branch.map_or_else(|| "Merged.".to_owned(), |name| format!("Merged into {name}.")),
+        OperationKind::Rebase => branch.map_or_else(|| "The rebase is finished.".to_owned(), |name| format!("{name} was rebased.")),
+        OperationKind::CherryPick => "The cherry-pick is finished.".to_owned(),
+        OperationKind::Revert => "The revert is finished.".to_owned(),
+        // We drive neither.
+        OperationKind::Bisect | OperationKind::ApplyMail => "It is finished.".to_owned(),
+    }
+}
+
 /// A stash was to be made where there is one already. `again` is the same with the user's word that it may be replaced.
 fn or_replace<T>(answer: Result<T, Failure>, carry: Carry, again: impl FnOnce(Carry) -> Command) -> Result<Result<T, Ask>, Failure> {
     match answer {
@@ -388,11 +401,11 @@ impl Repo {
                 if let Some(message) = message {
                     self.forget_message(message, waiting, git).await;
                 }
-                joined(ended, "It is done.")
+                joined(ended, ended_words(waiting))
             }
             Command::Skip(waiting) => {
                 still_waits(git, waiting).await?;
-                joined(git.skip(control).await?, "It is done.")
+                joined(git.skip(control).await?, ended_words(waiting))
             }
             // What was solved is kept, but there is no way back in one step, so none is offered.
             Command::GiveUp(waiting) => {

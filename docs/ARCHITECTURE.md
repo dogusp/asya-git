@@ -157,7 +157,7 @@ A clone starts none either, its checkout included, since LFS and submodules fetc
   get the token.
 - Git's owner check (`safe.directory`) stays on; the app explains it and adds one folder only on the user's word. Bare repositories inside
   a working tree are not entered (`safe.bareRepository=explicit`).
-- Protocols: `https`, `ssh`, `http` after a warning, and local paths the user chose. `ext::` and the like are refused, for submodules too.
+- Protocols: `https`, `ssh`, `http` after a warning, and local paths the user chose: when cloning, as an address in the settings, or in the dialog that says that the remote is a folder. `ext::` and the like are refused, for submodules too.
 - Text from a repository is shown as plain text. Bidirectional and invisible characters are made visible in diffs, names and messages.
 - Links in messages open only as `https`, after the address was taken apart; other schemes are not links.
 - Pictures are decoded with limits on bytes and pixels; SVG is shown as text.

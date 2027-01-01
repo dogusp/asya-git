@@ -26,6 +26,7 @@ ListModel {
     property string text: ""
 
     function choose(row: int) { current = row }
+    function tick() {}
 
     // Of the stand-in only.
     ListElement { folder: "sails/"; name: "mast.rs"; change: "modified"; added: 3; removed: 1; spoken: "sails/mast.rs, modified" }

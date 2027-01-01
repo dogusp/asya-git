@@ -263,7 +263,7 @@ impl Course<'_> {
             return Ok(command.reaches(false));
         }
         if !self.control.folders {
-            return Err(Failure::new(FailureKind::AccessDenied(PathBuf::from(address.to_git()))));
+            return Err(Failure::new(FailureKind::FolderNotChosen(PathBuf::from(address.to_git()))));
         }
         // The user chose this folder, but not those that its submodules name.
         Ok(command.reaches(true).option("--recurse-submodules=no"))

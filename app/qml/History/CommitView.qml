@@ -14,7 +14,10 @@ FocusScope {
     readonly property bool empty: details.state === "nothing" || details.state === "apart"
 
     function shownTime(): string {
-        return new Date(details.time).toLocaleString(Qt.locale(), Locale.LongFormat)
+        // The long form of a time names its zone in words, which is longer than all the rest of the line. Our font lacks the narrow space that stands before
+        // "PM" in some languages, and the line would sit lower with a letter of another one.
+        const time = new Date(details.time)
+        return time.toLocaleDateString(Qt.locale(), Locale.LongFormat) + " " + time.toLocaleTimeString(Qt.locale(), Locale.ShortFormat).replace(/\u202f/g, "\u00a0")
     }
 
     CommitDetails {
@@ -22,6 +25,13 @@ FocusScope {
 
         onCurrentChanged: if (current >= 0) fileList.currentIndex = current
         onCommitIdChanged: words.contentY = 0
+    }
+
+    Timer {
+        interval: 60000
+        repeat: true
+        running: commitView.visible && details.state === "one"
+        onTriggered: details.tick()
     }
 
     // Long messages are read by scrolling, so that the files always have room.
@@ -101,12 +111,18 @@ FocusScope {
                         width: Math.min(implicitWidth, head.width - avatar.width - Theme.space6)
                     }
                 }
-                Label { textStyle: Label.Md; tone: Label.Muted; text: details.email; width: Math.min(implicitWidth, head.width); elide: Text.ElideMiddle }
-                Label { textStyle: Label.Md; tone: Label.Muted; text: commitView.shownTime() + " (" + details.when + ")" }
+                Label { textStyle: Label.Md; tone: Label.Muted; text: details.email; height: avatar.height; verticalAlignment: Text.AlignVCenter; width: Math.min(implicitWidth, head.width); elide: Text.ElideMiddle }
+                Label {
+                    textStyle: Label.Md
+                    tone: Label.Muted
+                    text: commitView.shownTime() + " (" + details.when + ")"
+                    height: avatar.height
+                    verticalAlignment: Text.AlignVCenter
+                }
                 LinkButton {
                     objectName: "commitId"
                     small: true
-                    implicitHeight: Theme.textMdLine
+                    implicitHeight: avatar.height
                     font.family: Theme.monoFontFamily
                     text: details.shortId
                     Accessible.name: "Copy the id " + details.shortId

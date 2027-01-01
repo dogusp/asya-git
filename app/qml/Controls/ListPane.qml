@@ -75,6 +75,17 @@ FocusScope {
         shown.openAt(item, left, top, byKeyboard)
     }
 
+    Component {
+        id: heading
+
+        GroupHeading {
+            required property string section
+
+            width: ListView.view.width
+            text: section
+        }
+    }
+
     readonly property int rowsInSight: Math.max(1, Math.floor(rows.height / Math.max(1, rows.currentItem?.height ?? Theme.rowList)) - 1)
 
     // Arrows and the like; what is left is not for a list.
@@ -202,12 +213,8 @@ FocusScope {
         currentIndex: -1
 
         section.property: pane.groupRole
-        section.delegate: GroupHeading {
-            required property string section
-
-            width: ListView.view.width
-            text: section
-        }
+        // Over a plain list of words Qt makes a group of every word, also without a role.
+        section.delegate: pane.groupRole.length > 0 ? heading : null
 
         T.ScrollBar.vertical: ScrollBar {}
 

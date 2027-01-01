@@ -66,7 +66,7 @@ FocusScope {
         commits.see(first, first + Math.ceil(view.height / Theme.rowCommit))
     }
     function shownTime(time: real, ago: string): string {
-        return commits.absolute ? new Date(time).toLocaleString(Qt.locale(), Locale.ShortFormat) : ago
+        return commits.absolute ? new Date(time).toLocaleString(Qt.locale(), Locale.ShortFormat).replace(/\u202f/g, "\u00a0") : ago
     }
 
     CommitList {

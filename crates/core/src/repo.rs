@@ -200,6 +200,12 @@ impl Repo {
         }
     }
 
+    /// The user agreed to a remote that is a folder of this computer ([`FailureKind::FolderNotChosen`](asya_for_git_model::FailureKind::FolderNotChosen)).
+    /// It is remembered until the repository has no such remote any more.
+    pub fn use_folder(&self) {
+        self.0.core.change_saved(self.0.id, |saved| saved.folder_remotes = true);
+    }
+
     pub(crate) fn stop(&self) {
         self.0.left.cancel();
     }

@@ -83,6 +83,10 @@ pub mod qobject {
         /// Shows the diff of a file.
         #[qinvokable]
         fn choose(self: Pin<&mut CommitDetails>, row: i32);
+
+        /// A minute went by: "4 minutes ago" is another time now.
+        #[qinvokable]
+        fn tick(self: Pin<&mut CommitDetails>);
     }
 
     unsafe extern "RustQt" {
@@ -333,6 +337,15 @@ impl qobject::CommitDetails {
         self.as_mut().rust_mut().current = if target.is_some() { row } else { -1 };
         diff::show(Spot::History, target);
         self.shown_changed();
+    }
+
+    fn tick(mut self: Pin<&mut Self>) {
+        let Some(Chosen::One(row)) = &self.chosen else { return };
+        let words = QString::from(&when(row.commit.author.time));
+        if self.when != words {
+            self.as_mut().rust_mut().when = words;
+            self.shown_changed();
+        }
     }
 }
 

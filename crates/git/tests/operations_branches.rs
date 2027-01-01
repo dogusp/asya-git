@@ -160,8 +160,8 @@ async fn a_folder_is_opened_only_if_the_user_chose_it() {
     let (ours, server, _) = fleet(&harbour);
     let repository = harbour.open(&ours).await;
     let fetched = repository.fetch(None, true, &Control::default()).await.unwrap();
-    assert_eq!(fetched[0].failure.as_ref().unwrap().kind, FailureKind::AccessDenied(server.root.clone()));
-    assert!(matches!(kind(repository.push(&push_main(), &Control::default()).await), FailureKind::AccessDenied(_)));
+    assert_eq!(fetched[0].failure.as_ref().unwrap().kind, FailureKind::FolderNotChosen(server.root.clone()));
+    assert!(matches!(kind(repository.push(&push_main(), &Control::default()).await), FailureKind::FolderNotChosen(_)));
     assert_eq!(repository.fetch(None, true, &folders()).await.unwrap()[0].failure, None);
 }
 

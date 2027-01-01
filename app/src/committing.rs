@@ -427,7 +427,8 @@ pub(crate) fn question_of_amending(is_pushed: bool, writes_over: bool, go_on: im
 /// A question before the commit, if there is a reason for one. `hidden`: how many chosen files the filter hides.
 pub(crate) fn question_of_hidden(hidden: usize, go_on: impl Fn() + Send + Sync + 'static) -> Question {
     let what = if hidden == 1 { "1 file that the filter hides".to_owned() } else { format!("{hidden} files that the filter hides") };
-    Question::new(format!("Commit {what} as well?"), "It is included, but not in the list as you see it now.")
+    let text = if hidden == 1 { "It is included, but" } else { "They are included, but" };
+    Question::new(format!("Commit {what} as well?"), format!("{text} not in the list as you see it now."))
         .way("Commit all", go_on)
         .with_never_again(|settings| settings.prompts.commit_hidden_files = false)
 }

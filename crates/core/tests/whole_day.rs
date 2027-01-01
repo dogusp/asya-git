@@ -124,7 +124,8 @@ async fn a_day_of_work_loses_nothing() {
     repo.refresh().await.unwrap();
     assert_eq!(repo.status().unwrap().conflicts().count(), 0);
     let waiting = repo.waiting().unwrap();
-    done(&repo, Command::GoOn { waiting, message: None, without_hooks: false }).await;
+    let ended = done(&repo, Command::GoOn { waiting, message: None, without_hooks: false }).await;
+    assert_eq!(ended.words, "Merged into main.");
     assert!(repo.waiting().is_none());
     seen.look(&yard, &here);
 

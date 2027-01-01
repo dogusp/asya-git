@@ -155,6 +155,27 @@ TestCase {
         mouseClick(testCase, 600, 450)
         tryVerify(() => !holder.menu.visible)
     }
+    // Up from the first entry goes to the last, as Down goes back from there.
+    function test_arrows_go_round_the_ends_data() { return [{ tag: "by keyboard", byKeyboard: true }, { tag: "by pointer", byKeyboard: false }] }
+    function test_arrows_go_round_the_ends(data) {
+        const holder = make(menuMaker)
+        if (data.byKeyboard) {
+            holder.opener.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+        } else {
+            mouseClick(holder.opener)
+        }
+        tryVerify(() => holder.menu.opened)
+        keyClick(Qt.Key_Home)
+        const first = holder.menu.currentIndex
+        keyClick(Qt.Key_Up)
+        verify(holder.menu.opened)
+        const last = holder.menu.currentIndex
+        verify(last > first)
+        keyClick(Qt.Key_Down)
+        compare(holder.menu.currentIndex, first)
+        keyClick(Qt.Key_Escape)
+    }
     function test_a_submenu() {
         const holder = make(menuMaker)
         holder.opener.forceActiveFocus(Qt.TabFocusReason)

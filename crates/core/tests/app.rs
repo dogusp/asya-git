@@ -7,7 +7,7 @@ mod common;
 use std::{fs, time::Duration};
 
 use asya_for_git_core::{Arrival, ChangeFilter, Checkout, CloneRequest, Command, Event, Opening, OwnSettings, Revoked};
-use asya_for_git_model::{Account, AccountId, FailureKind, Host, RemoteAddress, Revision, ServiceKind};
+use asya_for_git_model::{Account, AccountId, FailureKind, Host, RemoteAddress, RemoteName, Revision, ServiceKind};
 use asya_for_git_system::{secrets::SecretStore as _, single::Request};
 use common::{Yard, branch, commit, done, path, run, yard, yard_with};
 use serde_json::json;
@@ -200,7 +200,7 @@ async fn remotes_are_remembered_over_a_restart() {
         let Opening::Ready(repo) = yard.core.open(id).await.unwrap() else { panic!("it starts nothing") };
         done(&repo, Command::Fetch(None)).await;
         let Opening::Ready(repo) = yard.core.open(other).await.unwrap() else { panic!("it starts nothing") };
-        assert!(matches!(run(&repo, Command::Fetch(None)).await.unwrap_err().kind, FailureKind::AccessDenied(_)));
+        assert!(matches!(run(&repo, Command::Fetch(None)).await.unwrap_err().kind, FailureKind::FolderNotChosen(_)));
     }
 
     fs::remove_dir_all(yard.path("copy")).unwrap();
@@ -216,6 +216,29 @@ async fn remotes_are_remembered_over_a_restart() {
     let refused = yard.core.clone_again(3, other, CancellationToken::new()).await;
     assert_eq!(refused.unwrap_err().kind, FailureKind::NotFound);
     assert!(!strange.exists());
+}
+
+/// The user's word for a folder that the configuration names lasts over a restart, and no longer than the remote.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_is_a_remote_once_the_user_agrees() {
+    let yard = yard();
+    let (root, strange) = (yard.boat("lamp", &[("a", "one\n")]), yard.boat("strange", &[]));
+    yard.git(&strange, &["remote", "add", "origin", root.to_str().unwrap()]);
+    let id = {
+        let repo = yard.open(&strange).await;
+        assert_eq!(run(&repo, Command::Fetch(None)).await.unwrap_err().kind, FailureKind::FolderNotChosen(root.clone()));
+        repo.use_folder();
+        done(&repo, Command::Fetch(None)).await;
+        repo.id()
+    };
+
+    let yard = yard.again().await;
+    let Opening::Ready(repo) = yard.core.open(id).await.unwrap() else { panic!("it starts nothing") };
+    done(&repo, Command::Fetch(None)).await;
+    done(&repo, Command::RemoveRemote(RemoteName::origin())).await;
+    yard.git(&strange, &["remote", "add", "origin", root.to_str().unwrap()]);
+    repo.refresh().await.unwrap();
+    assert_eq!(run(&repo, Command::Fetch(None)).await.unwrap_err().kind, FailureKind::FolderNotChosen(root));
 }
 
 #[tokio::test(flavor = "multi_thread")]

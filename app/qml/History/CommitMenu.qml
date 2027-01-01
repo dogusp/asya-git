@@ -20,6 +20,8 @@ Menu {
     readonly property string whyNot: history.comparing ? "Stop comparing first" : history.whyNotRewrite.length > 0 ? history.whyNotRewrite : "Empty the search first"
     readonly property bool resettable: !history.comparing && history.whyNotReset.length === 0
     readonly property int many: history.chosenCount
+    // The page of the repository can be opened, so that of a commit can too.
+    readonly property var service: Commands.entries["view-at-service"]
 
     function placeOf(item: Item): int {
         for (let index = 0; index < count; ++index) {
@@ -85,5 +87,5 @@ Menu {
     MenuSeparator {}
     MenuItem { text: commitMenu.many > 1 ? "Copy the ids" : "Copy the id"; onTriggered: commitMenu.act("copy-id") }
     MenuItem { text: commitMenu.tags.length > 1 ? "Copy the tags" : "Copy the tag"; visible: commitMenu.tags.length > 0 && commitMenu.many < 2; onTriggered: Shell.copy(commitMenu.tags.join("\n")) }
-    MenuItem { text: "View at the service"; enabled: commitMenu.many < 2; reason: "Choose one commit"; onTriggered: commitMenu.act("at-service") }
+    MenuItem { objectName: "menuAtService"; text: "View at the service"; enabled: commitMenu.service.usable && commitMenu.many < 2; reason: commitMenu.service.usable ? "Choose one commit" : commitMenu.service.reason; onTriggered: commitMenu.act("at-service") }
 }

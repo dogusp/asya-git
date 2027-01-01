@@ -75,6 +75,8 @@ pub enum FailureKind {
     DiskFull,
     /// The system did not allow it.
     AccessDenied(PathBuf),
+    /// The remote is this folder of the computer, and only the repository's configuration names it: the user has not chosen it.
+    FolderNotChosen(PathBuf),
     /// There is no trash for this folder.
     NoTrash,
     /// The files changed while this was being done, so it was not finished.
@@ -118,6 +120,8 @@ pub enum WayOut {
     OpenWorktree,
     /// Remove the lock.
     RemoveLock,
+    /// Agree to the folder that the remote is.
+    UseFolder,
 }
 
 /// Something went wrong.
@@ -161,6 +165,7 @@ impl Failure {
             K::NoIdentity => &[WayOut::SetIdentity],
             K::Hook(_) => &[WayOut::Retry, WayOut::WithoutHooks],
             K::BranchElsewhere(_) => &[WayOut::OpenWorktree],
+            K::FolderNotChosen(_) => &[WayOut::UseFolder],
             K::Cancelled
             | K::Certificate(_)
             | K::HostUnknown(_)
@@ -223,7 +228,11 @@ impl fmt::Display for Failure {
             K::LfsMissing => write!(f, "This repository needs Git LFS, which is not installed."),
             K::LargeFileMissing(file) => write!(f, "The content of the large file {file} is not on this computer."),
             K::DiskFull => write!(f, "The disk is full."),
+            K::AccessDenied(path) if path.as_os_str().is_empty() => write!(f, "The system does not allow access to a file that is needed."),
             K::AccessDenied(path) => write!(f, "The system does not allow access to {}.", path.display()),
+            K::FolderNotChosen(folder) => {
+                write!(f, "The remote is a folder on this computer, {}. Use it only if you know whose it is.", folder.display())
+            }
             K::NoTrash => write!(f, "There is no trash for this folder."),
             K::ChangedMeanwhile => write!(f, "The files changed in the meantime. Nothing was done."),
             K::Wait(seconds) => {
@@ -253,12 +262,14 @@ mod tests {
         assert_eq!(say(FailureKind::FileTooLarge(vec![file("a"), file("b")])), "2 files are too large for the service.");
         assert_eq!(say(FailureKind::Conflicts(Vec::new())), "There are conflicts.");
         assert_eq!(say(FailureKind::Wait(1)), "The service asks to wait for 1 second.");
+        assert_eq!(say(FailureKind::AccessDenied("".into())), "The system does not allow access to a file that is needed.");
     }
 
     #[test]
     fn the_best_way_out_comes_first() {
         assert_eq!(Failure::new(FailureKind::BehindRemote).ways_out(), [WayOut::Pull]);
         assert_eq!(Failure::new(FailureKind::Hook("pre-commit".into())).ways_out()[0], WayOut::Retry);
+        assert_eq!(Failure::new(FailureKind::FolderNotChosen("/srv/boat.git".into())).ways_out(), [WayOut::UseFolder]);
         assert!(Failure::new(FailureKind::HostChanged("git.example".into())).ways_out().is_empty());
     }
 

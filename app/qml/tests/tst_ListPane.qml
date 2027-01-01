@@ -50,6 +50,21 @@ TestCase {
             }
         }
     }
+    Component {
+        id: wordsMaker
+
+        ListPane {
+            width: 280
+            height: 300
+            name: "Files"
+            model: ["lamp", "wick"]
+            delegate: ListRow {
+                required property string modelData
+
+                spoken: modelData
+            }
+        }
+    }
     Component { id: spyMaker; SignalSpy {} }
     Component { id: dragMaker; Item { width: 10; height: 10; Drag.keys: ["commit"]; Drag.active: false } }
 
@@ -80,6 +95,13 @@ TestCase {
         verify(pane.view.contentItem.children.length < 60, pane.view.contentItem.children.length)
         pane.goTo(9999, ListPane.Only)
         tryVerify(() => pane.view.currentItem?.spoken === "branch-9999")
+    }
+    function test_a_list_of_words_has_no_headings() {
+        const pane = createTemporaryObject(wordsMaker, testCase)
+        waitForRendering(pane)
+        compare(pane.count, 2)
+        compare(pane.view.itemAtIndex(0).y, 0)
+        compare(pane.view.itemAtIndex(1).y, pane.view.itemAtIndex(0).height)
     }
     function test_arrows_home_end_and_pages() {
         const pane = make(100).pane
