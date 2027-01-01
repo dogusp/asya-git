@@ -332,7 +332,10 @@ async fn round(ready: &Ready, known: &mut HashMap<String, Vec<u8>>, at: Option<(
     }
     if (at.is_some() || what == What::DiscardLines) && is_whole && said.contains(REFUSED) {
         // With the limit on one step the way back is free, and chosen lines need no way back. "Refused" has to mean that nothing has changed.
-        assert!(boat.id("HEAD") == ready.head && files(boat) == ready.files, "{place} left something else");
+        let now = files(boat);
+        let others: Vec<_> = now.iter().filter(|file| ready.files.get(file.0) != Some(file.1)).map(|(name, _)| name).collect();
+        let gone: Vec<_> = ready.files.iter().filter(|file| now.get(file.0) != Some(file.1)).map(|(name, _)| name).collect();
+        assert!(boat.id("HEAD") == ready.head && now == ready.files, "{place} left {others:?} instead of {gone:?}, at {}", boat.id("HEAD"));
     }
     // The next run of the app can work with what it finds.
     let repository = harbour.open(boat).await;

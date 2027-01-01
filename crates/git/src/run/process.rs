@@ -578,7 +578,8 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let (ready, ended) = (folder.path().join("ready"), folder.path().join("ended"));
             let script =
-                format!("(trap 'touch {1}; exit' TERM; touch {0}; while :; do sleep 0.05; done) & wait", ready.display(), ended.display());
+                // Git waits for what it started as well. Whatever is left when the first one has ended is ended at once.
+                format!("trap : TERM; (trap 'touch {1}; exit' TERM; touch {0}; while :; do sleep 0.05; done) & wait; wait", ready.display(), ended.display());
             let running = tokio::spawn(launch(shell(&script)));
             until(|| ready.exists()).await;
             running.abort();

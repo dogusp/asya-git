@@ -402,7 +402,9 @@ impl Course<'_> {
             let Some(place) = bytes::in_folder(&root, &name) else { continue };
             let there = place.symlink_metadata().is_ok_and(|found| !found.is_dir());
             let is_whole = differ.binary_search(&name).is_err();
-            let is_gits = is_whole || (touched.binary_search(&name).is_ok() && self.is_begun(to, &name, &place).await);
+            // One that is new in the other commit is in no comparison with the old one. Nothing of the user stood there, or git would not have begun.
+            let may_be_begun = was.is_none() || touched.binary_search(&name).is_ok();
+            let is_gits = is_whole || (may_be_begun && self.is_begun(to, &name, &place).await);
             if is_file(is) && there && is_gits {
                 std::fs::remove_file(&place).map_err(|error| of_system(&place, &error))?;
                 back.insert(name, was.clone());

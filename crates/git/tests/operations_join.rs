@@ -134,8 +134,7 @@ async fn a_conflict_is_solved_or_given_up() {
 /// What an operation kept of the file `a`.
 async fn kept_of_a(boat: &Boat, repository: &Repository, number: u64) -> String {
     let kept = repository.kept(number).await.unwrap();
-    let [file] = &kept.files[..] else { panic!("{kept:?}") };
-    assert_eq!(file.path, path("a"));
+    let file = kept.files.iter().find(|file| file.path == path("a")).unwrap();
     boat.git(&["cat-file", "blob", file.object.as_str()])
 }
 
