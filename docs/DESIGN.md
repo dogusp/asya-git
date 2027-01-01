@@ -232,6 +232,12 @@ Data Center the application secret its administrator hands out, beside the appli
 - A small dialog stays until its command succeeded and keeps what was typed if it failed.
 - When the chosen account is signed out, no other is chosen for the user.
 
+**Decided while the preview of a pull request was written** (2027-01-01):
+- It compares with the base as the remote had it at the last fetch. Only the base can be changed: the branch is always the one that is checked out.
+- A conflict does not stop a pull request from being created. A base that is only on this computer can be previewed, but not used.
+- If the branch has diverged or needs a force push, nothing is sent first; the page shows what the remote has.
+- Discarding a repository among the files is always asked, also when the question is turned off.
+
 ## 6. Settings
 
 Accounts (15), Integrations (editor, terminal, own commands), Git (name, email, default branch, which Git), Appearance (system, light, dark; accent; text size; tab size; date
