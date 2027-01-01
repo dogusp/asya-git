@@ -51,11 +51,11 @@ jobs:
       run:
         shell: bash
     steps:
-      # It is Flatpak's own SDK and has no package manager: what the build and the test need is there, or this says what is not.
+      # It is Flatpak's own SDK and has no package manager: what the build needs is there, or this says what is not.
       - name: Look for the tools
         run: |
           missing=0
-          for tool in git python3 readelf objdump flatpak flatpak-builder dbus-run-session pkill diff; do
+          for tool in git python3 readelf objdump flatpak flatpak-builder; do
             command -v "$tool" || { echo "::error::no $tool"; missing=1; }
           done
           exit "$missing"
@@ -71,17 +71,38 @@ jobs:
       - name: Build
         run: packaging/build-flatpak.sh "$GITHUB_WORKSPACE/target/flatpak"
 
-      - name: Install, start and remove
-        env:
-          ASYA_FOR_GIT_THROWAWAY_MACHINE: "yes"
-        run: packaging/test-flatpak.sh "$GITHUB_WORKSPACE/target/flatpak/packages"
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-flatpak
           path: target/flatpak/packages/*
           retention-days: 5
           if-no-files-found: error
+
+  # On a system as users have it: in the image above the services of Flatpak and of the bus are not where they belong.
+  flatpak-test:
+    name: Flatpak, test
+    needs: flatpak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-flatpak
+          path: target/flatpak/packages
+
+      - name: Install Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends flatpak dbus-daemon
+
+      - name: Install, start and remove
+        env:
+          ASYA_FOR_GIT_THROWAWAY_MACHINE: "yes"
+        run: packaging/test-flatpak.sh "$GITHUB_WORKSPACE/target/flatpak/packages"
 
   windows:
     name: Windows
