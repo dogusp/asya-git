@@ -74,6 +74,8 @@ Window {
     // While nobody looks, nothing is looked at now and then. A window under others still counts: no system says that reliably.
     readonly property bool seen: visible && visibility !== Window.Minimized
     onSeenChanged: Repository.setSeen(seen)
+    // News of pull requests are notifications of the system unless the user works in this very window.
+    onActiveChanged: Repository.setActive(active)
     onVisibilityChanged: {
         if (visible)
             WindowFrame.dress()
@@ -148,6 +150,7 @@ Window {
             "worktrees": worktreesFoldout
         })
         dialogs: ({
+            "about": aboutDialog,
             "add-repository": addDialog,
             "cherry-pick": cherryPickDialog,
             "clone-repository": cloneDialog,
@@ -166,6 +169,8 @@ Window {
             "rename-branch": renameBranchDialog,
             "set-identity": identityDialog,
             "rename-repository": renameDialog,
+            "repository-settings": repositorySettingsDialog,
+            "settings": settingsDialog,
             "sign-in": signInDialog,
             "sign-in-again": signInDialog,
             "solve-conflicts": solveDialog,
@@ -194,6 +199,9 @@ Window {
     Component { id: solveDialog; SolveDialog {} }
     Component { id: tagDialog; TagDialog {} }
     Component { id: forkDialog; ForkDialog {} }
+    Component { id: aboutDialog; AboutDialog {} }
+    Component { id: settingsDialog; SettingsDialog {} }
+    Component { id: repositorySettingsDialog; RepositorySettingsDialog {} }
     Component { id: addDialog; AddDialog {} }
     Component { id: cherryPickDialog; CherryPickDialog {} }
     Component { id: commitMessageDialog; CommitMessageDialog {} }

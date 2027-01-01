@@ -27,8 +27,8 @@ mod changing;
 pub mod commands;
 mod committing;
 pub mod desk;
-pub mod doing;
 pub mod diff;
+pub mod doing;
 pub mod ending;
 pub mod environment;
 mod history;
@@ -52,6 +52,7 @@ mod start;
 mod stashing;
 mod syncing;
 pub mod system;
+mod telling;
 mod window;
 
 pub use start::run;

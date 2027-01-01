@@ -9,6 +9,7 @@
 // For QML a function belongs to its object even when it needs nothing of it.
 #![allow(clippy::unused_self)]
 
+mod about;
 mod accounts;
 mod at_service;
 mod branch_choices;
@@ -24,11 +25,7 @@ mod commit_wording;
 mod diff_list;
 mod folder_picker;
 pub(crate) mod frame;
-mod about;
 mod git_choice;
-mod preferences;
-mod program_choice;
-mod repository_settings;
 mod git_form;
 mod identity;
 mod item_list;
@@ -36,6 +33,8 @@ mod join_preview;
 mod mentions;
 mod notices;
 mod pictures;
+mod preferences;
+mod program_choice;
 mod publisher;
 mod questions;
 mod remote_button;
@@ -44,6 +43,7 @@ mod repository;
 mod repository_finder;
 mod repository_list;
 mod repository_maker;
+mod repository_settings;
 mod session;
 mod shell;
 mod shortcuts;

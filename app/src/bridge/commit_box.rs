@@ -142,6 +142,8 @@ pub struct CommitBoxRust {
     asking_identity: Asking,
     asking_picture: Asking,
     hooks: Hooks,
+    /// Their last words when it was not made.
+    last_words: Vec<String>,
 }
 
 /// Whether what hooks say is about the commit of this box: a push and others have hooks as well.
@@ -241,7 +243,8 @@ impl qobject::CommitBox {
 
     /// The picture of the user at the service. Another address has none: it may be somebody else's.
     fn ask_picture(mut self: Pin<&mut Self>) {
-        let Some((email, account, core)) = self.identity.as_ref().and_then(|(_, email)| Some((email.clone(), account()?, open::core()?))) else {
+        let Some((email, account, core)) = self.identity.as_ref().and_then(|(_, email)| Some((email.clone(), account()?, open::core()?)))
+        else {
             return;
         };
         if !pictures::of(&email).is_empty() || committing::unknown_address(&email, Some(&account)).is_some() {
@@ -493,8 +496,10 @@ impl qobject::CommitBox {
     }
 
     /// After another repository has come it is not about this box any more.
-    fn hooks_ended(self: Pin<&mut Self>, is_done: bool) {
+    fn hooks_ended(mut self: Pin<&mut Self>, is_done: bool) {
         if self.hooks == Hooks::Run {
+            let words = open::repo().map(|repo| repo.hook_lines()).unwrap_or_default();
+            self.as_mut().rust_mut().last_words = words;
             self.set_hooks(if is_done { Hooks::Silent } else { Hooks::Refused });
         }
     }
@@ -551,8 +556,9 @@ impl cxx_qt::Initialize for qobject::CommitBox {
             Event::Running(id) if open::is_open(id) => {
                 // An undone commit gives its message back as the draft.
                 let is_idle = open::repo().is_some_and(|repo| repo.running().is_none());
-                if !is_idle && object.hooks == Hooks::Refused {
-                    // The user's next command, or a fetch in the background; what the hooks said is in the dialog as well.
+                // The user's next command made the core forget them. One in the background leaves them.
+                let is_other = object.hooks == Hooks::Refused && open::repo().is_none_or(|repo| repo.hook_lines() != object.last_words);
+                if is_other {
                     object.as_mut().rust_mut().hooks = Hooks::Silent;
                 }
                 if is_idle && object.held.amends.is_none() && object.as_mut().take_draft() {

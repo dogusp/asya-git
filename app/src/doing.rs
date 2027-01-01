@@ -431,6 +431,12 @@ mod tests {
     }
 
     #[test]
+    fn where_discarded_work_is_is_always_said() {
+        assert!(was_done(&Command::Discard(Vec::new())).contains("in the trash"));
+        assert_eq!(was_done(&Command::Fetch(None)), "");
+    }
+
+    #[test]
     fn hooks_are_left_out_only_where_that_is_possible() {
         let commit = Command::Commit(CommitText::default(), CommitOptions { sign_off: true, ..CommitOptions::default() });
         let Some(Command::Commit(_, options)) = without_hooks(&commit) else { panic!("a commit has hooks") };

@@ -74,7 +74,8 @@ pub(crate) fn of_people(people: Vec<Mention>, for_co_author: bool) -> Vec<Sugges
 }
 
 pub(crate) fn of_issues(issues: Vec<Issue>) -> Vec<Suggestion> {
-    let suggestion = |issue: Issue| Suggestion { insert: format!("#{}", issue.number), name: format!("#{}", issue.number), detail: issue.title };
+    let suggestion =
+        |issue: Issue| Suggestion { insert: format!("#{}", issue.number), name: format!("#{}", issue.number), detail: issue.title };
     issues.into_iter().map(suggestion).take(MOST).collect()
 }
 
@@ -84,7 +85,11 @@ pub(crate) fn of_emoji(word: &str) -> Vec<Suggestion> {
     let word = word.to_lowercase();
     let begins = EMOJI.iter().filter(|(name, _)| name.starts_with(&word));
     let has = EMOJI.iter().filter(|(name, _)| !name.starts_with(&word) && name.contains(&word));
-    let suggestion = |(name, letter): &(&str, &str)| Suggestion { insert: (*letter).to_owned(), name: (*letter).to_owned(), detail: name.replace('_', " ") };
+    let suggestion = |(name, letter): &(&str, &str)| Suggestion {
+        insert: (*letter).to_owned(),
+        name: (*letter).to_owned(),
+        detail: name.replace('_', " "),
+    };
     begins.chain(has).map(suggestion).take(MOST).collect()
 }
 
@@ -229,7 +234,12 @@ mod tests {
 
     #[test]
     fn people_are_mentioned_or_named_with_their_address() {
-        let person = |login: &str, name: &str, email: Option<&str>| Mention { login: login.into(), name: name.into(), email: email.map(Into::into), avatar: None };
+        let person = |login: &str, name: &str, email: Option<&str>| Mention {
+            login: login.into(),
+            name: name.into(),
+            email: email.map(Into::into),
+            avatar: None,
+        };
         let people = vec![person("mara", "Mara Lind", Some("mara@example.org")), person("tove", "", None)];
         let all = of_people(people.clone(), false);
         assert_eq!(all.iter().map(|one| one.insert.as_str()).collect::<Vec<_>>(), ["@mara", "@tove"]);

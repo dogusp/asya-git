@@ -93,6 +93,10 @@ pub mod qobject {
         /// Whether the user sees the window.
         #[qinvokable]
         fn set_seen(self: &Repository, is_seen: bool);
+
+        /// Whether the user works in the window.
+        #[qinvokable]
+        fn set_active(self: &Repository, is_active: bool);
     }
 
     impl cxx_qt::Threading for Repository {}
@@ -223,6 +227,10 @@ impl qobject::Repository {
 
     fn end_welcome(&self) {
         open::end_welcome();
+    }
+
+    fn set_active(&self, is_active: bool) {
+        open::set_active(is_active);
     }
 
     fn set_seen(&self, is_seen: bool) {

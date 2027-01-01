@@ -8,6 +8,8 @@ FocusScope {
     id: page
 
     property int corner: 0
+    // It is asked for from the start: the menu names its command after the pull request that is there.
+    readonly property string pull: AtService.pull
     readonly property string shows: Stashed.shown ? "stash" : !ChangeList.ready ? "waiting" : ChangeList.clean ? "nothing" : ChangeList.selected === 1 ? "diff" : "several"
 
     Loader {

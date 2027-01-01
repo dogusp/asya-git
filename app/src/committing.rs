@@ -164,8 +164,8 @@ pub(crate) fn unknown_address(email: &str, account: Option<&Account>) -> Option<
     let email = email.to_lowercase();
     // GitHub's first form of the address that hides the real one; it is in no list.
     let hidden = format!("{}@users.noreply.github.com", account.login.to_lowercase());
-    let is_known = account.emails.iter().any(|known| known.to_lowercase() == email)
-        || account.id.service == ServiceKind::GitHub && email == hidden;
+    let is_known =
+        account.emails.iter().any(|known| known.to_lowercase() == email) || account.id.service == ServiceKind::GitHub && email == hidden;
     let service = account.id.service.name();
     (!is_known).then(|| format!("{service} does not know {email} as an address of yours, so it will not show these commits as yours."))
 }

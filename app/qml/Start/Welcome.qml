@@ -75,6 +75,12 @@ StartPage {
             title: identity.noGit ? "Asya for Git needs Git 2.39 or newer" : ""
             text: identity.problem + (!identity.noGit ? "" : Session.system === "linux" ? " Install the package \"git\" of your system, then look again." : " Install it from git-scm.com, then look again.")
         }
+        GitProgram {
+            objectName: "welcomeGit"
+            width: parent.width
+            visible: identity.noGit
+            git: GitChoice { onTaken: identity.look() }
+        }
         Flow {
             anchors.right: parent.right
             spacing: Theme.space8

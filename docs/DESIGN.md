@@ -240,6 +240,12 @@ The welcome comes once and ends with name and email or "Not now".
 - An error says what happened, what became of the work, and what to do; Git's text is under "Details", which can be copied.
 - Offline: the button says "Offline · last fetched yesterday"; nothing pops up. What runs in the background never shows a dialog.
 
+**Decided while suggestions and news were written** (2027-01-01):
+- After a discard the banner says that the work is in the trash; its button says "Bring back what was staged", since that is all it can do.
+- An emoji goes into the message as the character, not as `:name:`: every service and terminal shows it. In suggestions nothing is chosen at first, so Enter and Tab do what they always do.
+- News comes as a system notification while the window is not active, otherwise as a banner. A new version is told once per start.
+- Cards for the service are hidden when they can't be used; the menu still gives the reason.
+
 ## 9. Menus and shortcuts
 
 GitHub Desktop's, with `Cmd` for `Ctrl` on macOS and its usual places there.

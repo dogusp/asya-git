@@ -291,4 +291,5 @@ QtObject {
     readonly property int resizeBand: 5
     readonly property int resizeCorner: 14
     readonly property int settingWidth: 200
+    readonly property int settingsHeight: 560
 }

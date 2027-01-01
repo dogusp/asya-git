@@ -19,9 +19,14 @@ use std::{
 include!("../qml_module.rs");
 
 /// The objects of the bridge that have a stand-in, and whether there is one of each.
-const STAND_INS: [(&str, bool); 34] = [
+const STAND_INS: [(&str, bool); 39] = [
     ("ChangeList", true),
     ("Accounts", true),
+    ("AboutApp", false),
+    ("GitChoice", false),
+    ("Preferences", true),
+    ("ProgramChoice", false),
+    ("RepositorySettings", false),
     ("AtService", true),
     ("BranchChoices", false),
     ("CheckedOut", true),

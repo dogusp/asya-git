@@ -14,6 +14,7 @@ use asya_for_git_store::{Notice, Opened, Store};
 use asya_for_git_system::{
     appearance::{self, Following},
     folders::Folders,
+    notify::Notifier,
     single::{self, BadRequest, Instance, Request, SingleError, Start},
 };
 use tokio::{runtime::Runtime, sync::oneshot};
@@ -23,7 +24,7 @@ use crate::{
     bridge::start as qt,
     desk, ending, environment, log,
     notices::{self, Banner, Kind},
-    open,
+    open, telling,
 };
 
 /// How often it is looked whether a file that was held came free. The store itself tries once a minute.
@@ -188,6 +189,10 @@ fn show(program: &OsStr, runtime: &Runtime, ready: Ready, request: Result<Reques
     let arriving = runtime.spawn(arrivals::follow(instance, is_closed));
     runtime.spawn(follow_the_desktop(following));
     runtime.spawn(follow_the_disk());
+    // Before Qt's loop: a Mac tells a click that started the app only to who listens by then.
+    let (notifier, clicks) = runtime.block_on(Notifier::open());
+    runtime.spawn(telling::follow(notifier, clicks));
+    runtime.spawn(telling::look_for_versions());
     // Windows closes the windows of a session itself.
     #[cfg(unix)]
     runtime.spawn(follow_signals());

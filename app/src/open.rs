@@ -13,7 +13,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use asya_for_git_core::{Arrival, Core, Event, Install, Opening, Parts, Repo, TrustQuestion};
@@ -425,6 +428,17 @@ pub(crate) fn set_seen(is_seen: bool) {
     if let Some(repo) = repo {
         repo.set_seen(is_seen);
     }
+}
+
+/// Whether the user works in the window. One that lies under others is not looked at, though no system says so.
+static IS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_active(is_active: bool) {
+    IS_ACTIVE.store(is_active, Ordering::Release);
+}
+
+pub(crate) fn is_active() -> bool {
+    IS_ACTIVE.load(Ordering::Acquire)
 }
 
 /// Looks at all of the list in the background, for its marks and for where each comes from.

@@ -10,7 +10,10 @@ QtObject {
 
     signal shownChanged()
 
+    function signOut(key: string) { signedOut = [...signedOut, key] }
+
     // Of the stand-in only.
+    property var signedOut: []
     function signIn(login: string, server: string) {
         logins = [...logins, login]
         servers = [...servers, server]
@@ -18,6 +21,7 @@ QtObject {
         shownChanged()
     }
     function reset() {
+        signedOut = []
         keys = []
         logins = []
         servers = []

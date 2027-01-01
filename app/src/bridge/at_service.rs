@@ -94,7 +94,8 @@ impl qobject::AtService {
             let mut object = self.as_mut().rust_mut();
             object.name = QString::from(service.map(ServiceKind::name).unwrap_or_default());
             object.pull_word = QString::from(service.map(|service| service.words().pull_request).unwrap_or_default());
-            object.pull = QString::from(&service.zip(request).map(|(service, request)| at_service::named(service, &request)).unwrap_or_default());
+            object.pull =
+                QString::from(&service.zip(request).map(|(service, request)| at_service::named(service, &request)).unwrap_or_default());
             object.into = QString::from(&into);
         }
         // The command has its name from it.

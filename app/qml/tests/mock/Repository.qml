@@ -28,9 +28,11 @@ QtObject {
     function want(dialog: string, text: string) { wanted(dialog, text) }
     function endWelcome() { calls = [...calls, "end welcome"] }
     function setSeen(isSeen: bool) { calls = [...calls, "seen " + isSeen] }
+    function setActive(isActive: bool) { active = isActive }
 
     // Of the stand-in only.
     property var calls: []
+    property bool active: false
     property var names: ({ "1": "lamp", "2": "bow" })
     function reset() {
         page = "repository"

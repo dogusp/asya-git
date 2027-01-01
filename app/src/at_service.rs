@@ -204,8 +204,13 @@ mod tests {
             local: local.map(branch),
             tip: ObjectId::parse(&"a".repeat(40)).unwrap(),
             committed: SystemTime::UNIX_EPOCH,
-            upstream: upstream
-                .map(|(name, exists)| Upstream { remote: RemoteName::origin(), branch: branch(name), exists, ahead: 0, behind: 0 }),
+            upstream: upstream.map(|(name, exists)| Upstream {
+                remote: RemoteName::origin(),
+                branch: branch(name),
+                exists,
+                ahead: 0,
+                behind: 0,
+            }),
             is_current: false,
             elsewhere: None,
             has_stash: false,
