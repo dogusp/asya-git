@@ -35,6 +35,7 @@ pub mod qobject {
         #[qproperty(QString, theirs, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_go_on, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_skip, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, stuck, READ, NOTIFY = shown_changed)]
         type CheckedOut = super::CheckedOutRust;
 
         /// Something of it is another than before.
@@ -78,6 +79,7 @@ pub struct CheckedOutRust {
     theirs: QString,
     can_go_on: bool,
     can_skip: bool,
+    stuck: QString,
 }
 
 impl From<Standing> for CheckedOutRust {
@@ -93,6 +95,7 @@ impl From<Standing> for CheckedOutRust {
             theirs: QString::from(standing.theirs),
             can_go_on: standing.can_go_on,
             can_skip: standing.can_skip,
+            stuck: QString::from(&standing.stuck),
             standing,
             repo: None,
         }
@@ -118,7 +121,7 @@ impl qobject::CheckedOut {
 
     fn go_on(&self) {
         if let Some((repo, waiting)) = self.what_waits() {
-            branching::go_on(repo, waiting);
+            branching::go_on(repo, waiting, None, false, |_| {});
         }
     }
 

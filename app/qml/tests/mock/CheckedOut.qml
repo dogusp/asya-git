@@ -14,6 +14,7 @@ QtObject {
     property string theirs: ""
     property bool canGoOn: false
     property bool canSkip: false
+    property string stuck: ""
 
     signal shownChanged()
 
@@ -37,7 +38,7 @@ QtObject {
         caption = "Current branch"
         worktree = "Main"
         waits = canGoOn = canSkip = false
-        title = words = ours = theirs = ""
+        title = words = ours = theirs = stuck = ""
         calls = []
     }
 }

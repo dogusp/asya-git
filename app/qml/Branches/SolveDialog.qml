@@ -14,9 +14,24 @@ Dialog {
     // One that is staged already has nothing to solve.
     readonly property bool solvable: row !== null && !row.has("staged")
 
+    // The file that gets its side now. Once it is solved the next one is chosen, and it stays so if that fails.
+    property string solving
+
     function act(verb: string) {
-        if (row)
-            items.act(row.key, verb)
+        if (!row)
+            return
+        solving = verb === "open" ? "" : row.key
+        items.act(row.key, verb)
+    }
+    function goToNext() {
+        const isThere = solving.length > 0 && items.placeOf(solving) >= 0
+        if (solving.length === 0 || isThere && row?.key === solving && solvable)
+            return
+        // The user went to another one meanwhile.
+        const went = isThere && row?.key !== solving
+        solving = ""
+        if (!went)
+            files.currentIndex = items.first
     }
 
     ofRepository: true
@@ -29,7 +44,11 @@ Dialog {
     }
 
     readonly property ItemList items: ItemList {
-        onShownChanged: if (files.currentIndex < 0) files.currentIndex = first
+        onShownChanged: {
+            if (files.currentIndex < 0)
+                files.currentIndex = first
+            Qt.callLater(dialog.goToNext)
+        }
     }
     readonly property Connections news: Connections {
         target: CheckedOut
@@ -104,6 +123,8 @@ Dialog {
             visible: CheckedOut.canGoOn
             kind: Button.Primary
             text: "Go on"
+            enabled: CheckedOut.stuck.length === 0
+            reason: CheckedOut.stuck
             onClicked: {
                 dialog.close()
                 CheckedOut.goOn()

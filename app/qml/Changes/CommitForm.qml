@@ -21,7 +21,14 @@ FocusScope {
     function typed() {
         CommitBox.typed(summary.text, description.text)
     }
+    // Something waits for files to be solved: that is the next step, and its dialog the way there.
+    readonly property bool solving: CommitBox.waiting && CheckedOut.stuck.length > 0
+
     function commit() {
+        if (solving) {
+            Repository.want("solve-conflicts", "")
+            return
+        }
         if (CommitBox.reason.length > 0)
             return
         // Somebody who was typed and not added would be missing in the commit, and nobody would be told.
@@ -283,10 +290,10 @@ FocusScope {
             objectName: "commitButton"
             width: parent.width
             kind: Button.Primary
-            text: CommitBox.words
-            subject: CommitBox.branch
+            text: form.solving ? "Solve conflicts…" : CommitBox.words
+            subject: form.solving ? "" : CommitBox.branch
             keys: "Ctrl+Return"
-            enabled: CommitBox.reason.length === 0
+            enabled: form.solving || CommitBox.reason.length === 0
             reason: CommitBox.reason
             onClicked: form.commit()
         }

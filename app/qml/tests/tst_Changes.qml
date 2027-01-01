@@ -17,6 +17,7 @@ TestCase {
     function cleanup() {
         ChangeList.reset()
         CommitBox.reset()
+        CheckedOut.reset()
         Mentions.leave()
         Stashed.reset()
         AtService.reset()
@@ -239,6 +240,23 @@ TestCase {
         CommitBox.waiting = true
         mouseClick(findChild(make(paneMaker), "commitGiveUp"))
         compare(CommitBox.calls, ["give up"])
+    }
+    function test_the_button_leads_to_the_conflicts_while_there_are_some() {
+        CommitBox.waiting = true
+        CommitBox.words = "Go on with the merge"
+        CommitBox.reason = "1 file still has a conflict"
+        CheckedOut.stuck = "1 file still has a conflict"
+        const button = findChild(make(paneMaker), "commitButton")
+        const wanted = createTemporaryQmlObject("import QtTest; SignalSpy { signalName: 'wanted' }", this)
+        wanted.target = Repository
+        compare(button.text, "Solve conflicts…")
+        mouseClick(button)
+        compare(wanted.signalArguments.map((of) => of[0]), ["solve-conflicts"])
+        compare(CommitBox.calls, [])
+        CommitBox.reason = CheckedOut.stuck = ""
+        compare(button.text, "Go on with the merge")
+        mouseClick(button)
+        compare(CommitBox.calls, ["commit 0"])
     }
     function test_in_a_low_window_the_button_stays_in_sight() {
         CommitBox.warnings = ["One.", "Two.", "Three.", "Four."]

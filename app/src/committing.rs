@@ -10,6 +10,7 @@ use asya_for_git_model::{
 use asya_for_git_store::Draft;
 
 use crate::{
+    branching,
     doing::{self, files},
     listed,
     notices::{self, Act, Banner, Kind},
@@ -271,7 +272,7 @@ pub(crate) fn known(repo: &Repo) -> Known {
     Known {
         chosen: count,
         only,
-        waits: waits.map(|operation| (operation.kind, status.conflicts().count())),
+        waits: waits.map(|operation| (operation.kind, branching::unsolved(&status))),
         branch: status.head.branch().map(ToString::to_string),
         head: status.head.commit().cloned(),
         changes: changes.map(Arc::new),
@@ -289,7 +290,7 @@ pub(crate) const fn operation(kind: OperationKind) -> &'static str {
     match kind {
         OperationKind::Merge | OperationKind::Squash => "merge",
         OperationKind::Rebase => "rebase",
-        OperationKind::CherryPick => "copying of commits",
+        OperationKind::CherryPick => "cherry-pick",
         OperationKind::Revert => "revert",
         OperationKind::Bisect => "search",
         OperationKind::ApplyMail => "patches",
@@ -315,8 +316,7 @@ pub(crate) fn button(known: &Known, typed: &Typed) -> Button {
             (true, _) => "Something is running".into(),
             (_, 0) if lacks_summary(typed, kind) => "Write a summary too, or what you typed would not be in the commit".into(),
             (_, 0) => String::new(),
-            (_, 1) => "1 file still has a conflict".into(),
-            (_, left) => format!("{left} files still have conflicts"),
+            (_, left) => branching::stuck(left),
         };
         return Button { words: format!("Go on with the {}", operation(kind)), branch: String::new(), reason };
     }
@@ -491,7 +491,7 @@ fn message(typed: &Typed, kind: OperationKind) -> Option<String> {
 pub(crate) fn go_on(repo: Repo, typed: &Typed, ended: impl FnOnce(bool) + Send + 'static) {
     let Some(waiting) = repo.waiting() else { return ended(false) };
     let message = message(typed, waiting.operation.kind);
-    doing::run_then(repo, Command::GoOn { waiting, message, without_hooks: typed.without_hooks }, ended);
+    branching::go_on(repo, waiting, message, typed.without_hooks, ended);
 }
 
 /// Gives up what waits, after a question: what was solved so far goes with it.

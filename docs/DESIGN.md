@@ -159,7 +159,8 @@ files and diff. Several chosen: their joint diff with "3 commits chosen". Compar
 **Decided while Changes and the remote button were written** (2027-01-01):
 - The arrow beside the remote button is always there and also holds "Stop". What takes less than 300 ms is not shown in the button.
 - With a single included file, an empty summary becomes "Update bow.rs". After a commit or discard, the file that moved into that place is selected.
-- While a merge or the like waits, the commit button says "Go on with the merge" and "Give it up…" stands under it.
+- While a merge or the like waits, the commit button says "Go on with the merge" and "Give it up…" stands under it. As long as a file has a conflict it says "Solve conflicts…" and opens
+  their dialog, so the way there is found after a restart too.
 - Ignoring is only offered for files Git doesn't know yet.
 - Leaving out hooks and the empty commit count for one commit; sign-off stays on until the repository or worktree changes.
 - While amending, what is typed isn't kept over a restart; the draft of the next commit comes back afterwards.
@@ -182,7 +183,7 @@ While a foldout is open the toolbar still works: one click goes to the next one.
 - A new branch is switched to by default. Creating and switching are two steps, so open changes are asked about as with any switch.
 - "Delete at origin too" is a button of its own. The default branch can't be deleted from the list.
 - A new worktree goes beside the main one, as `lamp-longer-bow`.
-- In a rebase the sides are called "Keep the other branch" and "Take your commit". "Go on" takes files without conflict marks as solved; the core asks about the others.
+- In a rebase the sides are called "Keep the other branch" and "Take your commit". "Go on" takes files without conflict marks as solved, and waits for the others: it says how many there are.
 - A bisect or patches from mails are only shown, and go on in the terminal. At most ten pages of pull requests are read.
 - Checks open as a dialog, not beside: the worst first, each with the step that runs or failed; its page has the rest. They are asked about again every 15 seconds while one runs.
 - A branch at the remote is offered for deletion only if it has the same name as the local one: `bow` that follows `origin/main` must never offer to delete `main`.

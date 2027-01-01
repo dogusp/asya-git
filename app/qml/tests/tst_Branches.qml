@@ -154,8 +154,30 @@ TestCase {
         part(dialog, "solveOurs").click()
         part(dialog, "solveGiveUp").click()
         verify(dialog.visible, "it asks first")
+        CheckedOut.stuck = "1 file still has a conflict"
+        verify(!part(dialog, "solveGoOn").enabled)
+        compare(part(dialog, "solveGoOn").reason, "1 file still has a conflict")
+        CheckedOut.stuck = ""
         part(dialog, "solveGoOn").click()
         compare(CheckedOut.calls, ["load conflicts", "theirs hull.txt", "ours keel.png", "give up", "go on"])
+    }
+    function test_after_a_solved_file_comes_the_next() {
+        CheckedOut.rebase()
+        const dialog = open(solveMaker)
+        const list = part(dialog, "solveList")
+        part(dialog, "solveTheirs").click()
+        dialog.items.shownChanged()
+        wait(0)
+        compare(dialog.row.key, "hull.txt", "it is not solved yet")
+        dialog.items.setProperty(0, "traits", "staged")
+        dialog.items.move(0, 2, 1)
+        dialog.items.shownChanged()
+        tryVerify(() => dialog.row.key === "keel.png")
+        // Nothing was solved: what the user chose stays.
+        list.goTo(2, ListPane.Only)
+        dialog.items.shownChanged()
+        wait(0)
+        compare(dialog.row.key, "hull.txt")
     }
     function test_a_staged_file_has_no_side_to_choose() {
         CheckedOut.rebase()

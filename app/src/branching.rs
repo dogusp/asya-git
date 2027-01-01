@@ -30,6 +30,8 @@ pub(crate) struct Standing {
     /// It goes on from here; a search for a bad commit and patches from mails only in the terminal.
     pub(crate) can_go_on: bool,
     pub(crate) can_skip: bool,
+    /// Why it can't go on yet. Empty if it can.
+    pub(crate) stuck: String,
     /// What waits, as it was when it was shown. Going on and giving up are about that, and about nothing that came after it.
     pub(crate) waiting: Option<Waiting>,
 }
@@ -46,8 +48,26 @@ fn standing(status: Option<&Status>, folder: &Path, main: &Path) -> Standing {
     };
     let standing = Standing { branch, caption, worktree, ..Standing::default() };
     match &status.operation {
-        Some(operation) => waiting(operation, standing),
+        Some(operation) => Standing { stuck: stuck(unsolved(status)), ..waiting(operation, standing) },
         None => standing,
+    }
+}
+
+/// How many files still have a conflict. One without marks is solved: going on tells Git so.
+pub(crate) fn unsolved(status: &Status) -> usize {
+    status.conflicts().filter(|change| !is_solved(change)).count()
+}
+
+fn is_solved(change: &Change) -> bool {
+    change.conflict.is_some_and(|conflict| conflict.marks == Some(0))
+}
+
+/// Why what waits can't go on with so many files that have a conflict. Empty for none.
+pub(crate) fn stuck(unsolved: usize) -> String {
+    match unsolved {
+        0 => String::new(),
+        1 => "1 file still has a conflict".to_owned(),
+        left => format!("{left} files still have conflicts"),
     }
 }
 
@@ -96,17 +116,14 @@ pub(crate) fn main_folder(repo: &Repo) -> PathBuf {
     saved.map_or_else(|| repo.folder(), |saved| saved.main_worktree.clone().unwrap_or_else(|| saved.folder.clone()))
 }
 
-/// Goes on with what waits. Files that have no marks left are taken as solved first.
-pub(crate) fn go_on(repo: Repo, waiting: Waiting) {
-    let is_done = |change: &&Change| change.conflict.as_ref().is_some_and(|conflict| conflict.marks == Some(0));
-    let files: Vec<_> = repo
-        .status()
-        .iter()
-        .flat_map(|status| status.changes.iter().filter(is_done).map(|change| change.path.clone()).collect::<Vec<_>>())
-        .collect();
+/// Goes on with what waits. Files that have no marks left are taken as solved first. Without a message Git's own stays.
+pub(crate) fn go_on(repo: Repo, waiting: Waiting, message: Option<String>, without_hooks: bool, ended: impl FnOnce(bool) + Send + 'static) {
+    let status = repo.status();
+    let files: Vec<_> =
+        status.iter().flat_map(|status| status.conflicts()).filter(|change| is_solved(change)).map(|change| change.path.clone()).collect();
     let solve = (!files.is_empty()).then_some(Command::MarkSolved { files, anyway: false });
-    let go_on = Command::GoOn { waiting, message: None, without_hooks: false };
-    doing::run_all(repo, solve.into_iter().chain([go_on]).collect(), |_| {});
+    let go_on = Command::GoOn { waiting, message, without_hooks };
+    doing::run_all(repo, solve.into_iter().chain([go_on]).collect(), ended);
 }
 
 /// Leaves out the commit that waits.
@@ -314,7 +331,7 @@ pub(crate) fn foresee(how: How, ahead: &Ahead) -> Foreseen {
 
 #[cfg(test)]
 mod tests {
-    use asya_for_git_model::RepoPath;
+    use asya_for_git_model::{ChangeKind, Conflict, ConflictSide, RepoPath, Tracking};
 
     use super::*;
 
@@ -364,6 +381,27 @@ mod tests {
         let merge = shown(OperationKind::Merge, Head::Branch(branch("bow"), commit()));
         assert!(merge.can_go_on && !merge.can_skip && merge.ours == "Keep bow");
         assert!(!shown(OperationKind::Bisect, Head::Detached(commit())).can_go_on);
+    }
+
+    #[test]
+    fn it_goes_on_once_every_file_is_solved() {
+        let change = |name: &str, marks| Change {
+            path: RepoPath::new(name).unwrap(),
+            from: None,
+            kind: ChangeKind::Conflicted,
+            tracking: Tracking::Tracked,
+            submodule: None,
+            staged: false,
+            conflict: Some(Conflict { ours: ConflictSide::Modified, theirs: ConflictSide::Modified, marks }),
+        };
+        let stuck = |changes| {
+            let operation = Operation { kind: OperationKind::Merge, branch: None, other: None, before: None, step: None };
+            let status = Status { changes, ..status(Head::Branch(branch("bow"), commit()), Some(operation)) };
+            standing(Some(&status), Path::new("/a"), Path::new("/a")).stuck
+        };
+        assert_eq!(stuck(vec![change("a", Some(0)), change("b", Some(0))]), "", "no marks are left");
+        assert_eq!(stuck(vec![change("a", Some(0)), change("b", Some(2))]), "1 file still has a conflict");
+        assert_eq!(stuck(vec![change("a", None), change("b", Some(1))]), "2 files still have conflicts", "a side has to be chosen");
     }
 
     #[test]
