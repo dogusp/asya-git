@@ -60,11 +60,16 @@ fn main() {
         .files(BRIDGE_FILES.iter().copied())
         .cpp_files(SHIM_FILES.iter().chain(system_shims(&system)).copied())
         .qrc_resources(RESOURCES.iter().copied());
-    // SAFETY: the closure only adds folders to look for headers in, which the build of cxx-qt does not depend on.
+    let is_msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
+    // SAFETY: the closure adds folders to look for headers in and the encoding of the sources, which the build of cxx-qt does not depend on.
     #[allow(unsafe_code)]
     let builder = unsafe {
         builder.cc_builder(|compiler| {
             compiler.includes(&private);
+            // What Qt makes of the QML is UTF-8, which this compiler takes for the system's own code page (see `shims/start.cpp`).
+            if is_msvc {
+                compiler.flag("/utf-8");
+            }
         })
     };
     builder.build();

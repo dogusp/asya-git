@@ -18,6 +18,9 @@
 
 #include "asya-for-git/src/bridge/start.cxxqt.h"
 
+// The compiler reads the sources as UTF-8 (`/utf-8` in app/build.rs for MSVC), or the texts in what Qt makes of our QML would be others.
+static_assert(u"−"[0] == 0x2212 && u"−"[1] == 0);
+
 namespace asyaforgit {
 
 namespace {
