@@ -7,7 +7,7 @@
 //! - Hear the core's events through [`events()`], in `initialize`: `open::events().listen(self.qt_thread(), |object, event| …)`. An
 //!   `Event::Changed(id, part)` counts only if [`is_open`] says so of its id.
 //! - To go somewhere else: [`open()`], [`open_worktree`]. What goes wrong there is told from here, and so is the question of trust.
-//! - A dialog that Rust wants open: [`want`]. `Repository.wanted(dialog, text)` tells QML, and WindowBody opens what stands in `dialogs` under that
+//! - A dialog that Rust wants open: [`want`]. `Repository.wanted(dialog, text)` tells QML, and `WindowBody` opens what stands in `dialogs` under that
 //!   name, with `text` in the dialog's property `start`.
 //! - What is shown is acted on in the repository it was read from: keep that [`Repo`] with the rows and ask [`is_here`] before a click counts. A dialog
 //!   about the open repository has `ofRepository: true`, and a question `.of(Spot::of(&repo))`: both go when another one or another worktree opens.
@@ -321,14 +321,14 @@ fn go(id: RepositoryId, worktree: Option<PathBuf>) {
             None => core.open(id).await,
         };
         match answer {
-            Ok(Opening::Ready(repo)) => is_there(turn, repo),
+            Ok(Opening::Ready(repo)) => is_there(turn, &repo),
             Ok(Opening::Trust(question)) => ask(turn, Question::Programs(question, worktree)),
             Err(failure) => did_not_open(turn, id, worktree, &failure),
         }
     });
 }
 
-fn is_there(turn: u64, repo: Repo) {
+fn is_there(turn: u64, repo: &Repo) {
     let (before, is_seen) = {
         let mut place = place();
         (place.arrive(turn, repo.clone()), place.is_seen)

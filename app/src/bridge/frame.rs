@@ -268,9 +268,10 @@ impl qobject::WindowFrame {
     }
 
     fn set_pane(&self, name: &QString, width: i32) {
-        match Pane::named(&name.to_string()) {
-            Some(pane) => panes::set(pane, width),
-            None => tracing::error!(%name, "there is no such pane"),
+        if let Some(pane) = Pane::named(&name.to_string()) {
+            panes::set(pane, width);
+        } else {
+            tracing::error!(%name, "there is no such pane");
         }
     }
 

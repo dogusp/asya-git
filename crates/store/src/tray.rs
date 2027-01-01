@@ -35,6 +35,7 @@ impl Default for Pace {
 }
 
 /// A document in memory and when it is to be written.
+#[allow(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 pub(crate) struct Tray<T> {
     paper: Arc<T>,
     /// The first and the last change that is not written yet.

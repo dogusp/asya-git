@@ -722,7 +722,7 @@ mod tests {
         drop(other);
         assert!(matches!(work.await, Ok(Outcome::Done(_))));
         assert_eq!(yard.git(&root, &["show", "--format=%s", "--name-only"]), "Both\n\na\nb");
-        assert!(repo.draft() == Some(Draft::new("The next one", "", Vec::new())));
+        assert_eq!(repo.draft(), Some(Draft::new("The next one", "", Vec::new())));
     }
 
     #[test]

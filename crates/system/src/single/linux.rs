@@ -104,7 +104,9 @@ impl Application {
     }
 
     /// The desktop entry has no actions.
-    fn activate_action(&self, _name: String, _parameter: Vec<OwnedVariant>, _more: HashMap<String, OwnedVariant>) -> zbus::fdo::Result<()> {
+    #[allow(clippy::unused_self, clippy::needless_pass_by_value, reason = "the interface of the desktop has them")]
+    fn activate_action(&self, name: String, parameter: Vec<OwnedVariant>, more: HashMap<String, OwnedVariant>) -> zbus::fdo::Result<()> {
+        let _ = (name, parameter, more);
         Err(Fdo::NotSupported("there are no actions".to_owned()))
     }
 }

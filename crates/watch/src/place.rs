@@ -111,6 +111,7 @@ fn in_git_folder(path: &Path, is_own: bool, is_shared: bool) -> Changes {
     let parts: Vec<_> = path.iter().map(OsStr::to_string_lossy).collect();
     let parts: Vec<&str> = parts.iter().map(|part| &**part).collect();
     // Git writes such a file beside another one and gives it that one's name at the end.
+    #[allow(clippy::case_sensitive_file_extension_comparisons, reason = "git writes it like this")]
     if parts.last().is_some_and(|name| name.ends_with(".lock")) {
         return Changes::NONE;
     }

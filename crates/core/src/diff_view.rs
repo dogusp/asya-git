@@ -111,7 +111,7 @@ impl DiffView {
         let pairs = hunks.iter().map(both_ways).collect();
         let rows = Rows::new(file, look.view, whole.as_ref().map(|whole| whole.count()));
         let text = TextOptions { tab_width: look.tab_width.max(1), ..TextOptions::default() };
-        Self { rows, whole, encodings, text, language, open, open_in_file, pairs, diff }
+        Self { diff, rows, whole, encodings, text, language, open, open_in_file, pairs }
     }
 
     /// The file, what happened to it, and what there is to show when it is no text.

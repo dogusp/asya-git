@@ -63,6 +63,7 @@ pub mod qobject {
 }
 
 /// Behind [`qobject::RemoteButton`].
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own that the interface asks for")]
 pub struct RemoteButtonRust {
     kind: QString,
     action: QString,
@@ -126,7 +127,7 @@ impl qobject::RemoteButton {
         let repo = open::repo();
         let runs = repo.as_ref().is_some_and(|repo| repo.running().is_some());
         let is_new = runs && self.since.is_none();
-        let fetched = repo.as_ref().and_then(|repo| repo.fetched());
+        let fetched = repo.as_ref().and_then(asya_for_git_core::Repo::fetched);
         {
             let mut object = self.as_mut().rust_mut();
             object.since = if runs { object.since.or_else(|| Some(Instant::now())) } else { None };
@@ -140,7 +141,7 @@ impl qobject::RemoteButton {
             let thread = self.qt_thread();
             desk::spawn(async move {
                 tokio::time::sleep(syncing::QUIET).await;
-                let _ = thread.queue(|object| object.look_again());
+                let _ = thread.queue(qobject::RemoteButton::look_again);
             });
         }
         let is_told = self.since.is_some_and(|since| since.elapsed() >= syncing::QUIET);
@@ -182,7 +183,7 @@ impl cxx_qt::Initialize for qobject::RemoteButton {
         desk::spawn(async move {
             loop {
                 tokio::time::sleep(LOOK).await;
-                if thread.queue(|object| object.look_again()).is_err() {
+                if thread.queue(qobject::RemoteButton::look_again).is_err() {
                     return;
                 }
             }

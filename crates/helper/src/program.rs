@@ -43,7 +43,6 @@ const ANSWERED: Duration = Duration::from_mins(15);
 const LOOK: Duration = Duration::from_millis(50);
 
 /// Runs it with the arguments and variables of this process.
-#[must_use]
 pub fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
     let (Some(argument), None) = (arguments.next(), arguments.next()) else {

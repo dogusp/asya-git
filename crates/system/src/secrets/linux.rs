@@ -1,4 +1,4 @@
-//! Linux: the freedesktop Secret Service (GNOME Keyring, KWallet, KeePassXC and others). In Flatpak the secret portal: it gives the app a key
+//! Linux: the freedesktop Secret Service (GNOME Keyring, `KWallet`, `KeePassXC` and others). In Flatpak the secret portal: it gives the app a key
 //! that the host's store keeps, and the secrets are a file in the app's own folder that only this key opens. Where a sandbox has no such portal,
 //! the Secret Service is asked there too.
 //!
@@ -67,17 +67,16 @@ impl Kept {
         // Held while the user is asked, so that they are asked once.
         let mut known = self.keyring.lock().await;
         let was_known = known.is_some();
-        let keyring = match &*known {
-            Some(keyring) => Arc::clone(keyring),
-            None => {
-                let found = match &self.bus {
-                    Some(bus) => Keyring::host_with_connection(bus.clone()).await?,
-                    // Unchecked: when the host's store lost our key, what the old key closed is lost, and must not stand in the way of a new
-                    // sign-in. Such items are simply not found.
-                    None => Keyring::new_unchecked().await?,
-                };
-                Arc::clone(known.insert(Arc::new(found)))
-            }
+        let keyring = if let Some(keyring) = &*known {
+            Arc::clone(keyring)
+        } else {
+            let found = match &self.bus {
+                Some(bus) => Keyring::host_with_connection(bus.clone()).await?,
+                // Unchecked: when the host's store lost our key, what the old key closed is lost, and must not stand in the way of a new
+                // sign-in. Such items are simply not found.
+                None => Keyring::new_unchecked().await?,
+            };
+            Arc::clone(known.insert(Arc::new(found)))
         };
         if let Err(error) = open(&keyring).await {
             *known = None;
@@ -154,7 +153,7 @@ impl SecretStore for LinuxStore {
 
 fn attributes(key: &str) -> HashMap<&'static str, String> {
     let hash = Sha256::digest(key.as_bytes());
-    let hash = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hash = hash.iter().fold(String::new(), |hash, byte| hash + &format!("{byte:02x}"));
     HashMap::from([(XDG_SCHEMA_ATTRIBUTE, format!("{}.Token", crate::APP_ID)), ("application", crate::APP_ID.to_owned()), ("key", hash)])
 }
 

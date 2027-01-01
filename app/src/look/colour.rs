@@ -147,9 +147,10 @@ mod tests {
         fn a_colour_survives_the_way_there_and_back(red: u8, green: u8, blue: u8) {
             let colour = Rgb { red, green, blue };
             let back = Oklch::of(colour).to_rgb();
-            prop_assert!(back.is_some_and(|back| {
+            let is_same = back.is_some_and(|back| {
                 [(back.red, red), (back.green, green), (back.blue, blue)].iter().all(|(one, other)| one.abs_diff(*other) <= 1)
-            }));
+            });
+            prop_assert!(is_same);
         }
     }
 }

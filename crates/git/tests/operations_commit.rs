@@ -283,9 +283,9 @@ async fn a_look_sees_commits_without_a_log_and_what_only_the_index_has() {
     let look = async |name: &str| repository.look_at(&[path(name)]).await.unwrap();
 
     let before = look("inner").await;
-    assert!(before == look("inner").await);
+    assert_eq!(before, look("inner").await);
     let second = inner.commit("Two");
-    assert!(before != look("inner").await);
+    assert_ne!(before, look("inner").await);
 
     let blob = boat.git(&["rev-parse", "HEAD:a"]);
     boat.write("other", "other\n");
@@ -293,7 +293,7 @@ async fn a_look_sees_commits_without_a_log_and_what_only_the_index_has() {
     assert_ne!(blob, other);
     for (name, entry) in [("not here", format!("160000,{second},not here")), ("out/b", format!("100644,{other},out/b"))] {
         let before = look(name).await;
-        assert!(before == look(name).await);
+        assert_eq!(before, look(name).await);
         boat.git(&["update-index", "--cacheinfo", &entry]);
         assert!(before != look(name).await, "{name}");
     }
@@ -355,7 +355,7 @@ async fn a_hook_that_says_no_leaves_everything_as_it_was() {
         assert_eq!(failure.kind, FailureKind::Hook(name.into()));
         assert!(failure.details.contains("not today"));
         assert_eq!((boat.id("HEAD"), boat.git(&["ls-files", "--stage"])), (first, index));
-        assert_eq!(repository.undos().await.unwrap(), []);
+        assert!(repository.undos().await.unwrap().is_empty());
         repository.commit(&CommitRequest { hooks: false, ..wanted }, &Control::default()).await.unwrap();
         assert_eq!(boat.git(&["show", ":b"]), "staged");
     }
@@ -400,7 +400,7 @@ async fn a_hook_may_change_files_and_one_that_waits_is_stopped() {
     let repository = harbour.open(&boat).await;
     commit(&repository, "Two", &["a"]).await.unwrap();
     assert_eq!((boat.git(&["show", "HEAD:a"]), read(&boat, "a").as_str()), ("formatted".into(), "formatted\n"));
-    assert_eq!(status(&repository).await.changes, []);
+    assert!(status(&repository).await.changes.is_empty());
 
     let second = boat.id("HEAD");
     assert_ne!(first, second);
@@ -440,7 +440,7 @@ async fn an_index_that_is_locked_does_not_undo_the_commit() {
     assert!(!lock.exists());
     assert_eq!(repository.look_at_lock(&boat.root.join("a")), None);
     repository.unstage(&[path("a")], &Control::default()).await.unwrap();
-    assert_eq!(status(&repository).await.changes, []);
+    assert!(status(&repository).await.changes.is_empty());
 }
 
 #[tokio::test]
@@ -472,7 +472,7 @@ async fn discarded_files_are_in_the_trash() {
     let to_trash = trash(harbour.path("trash"));
     let files = changes(&repository, &["changed", "new/deep/file", "gone", "renamed", "staged"]).await;
     let done = repository.discard(&files, Gone::Trash(&to_trash), &Control::default()).await.unwrap();
-    assert_eq!(done.no_trash, []);
+    assert!(done.no_trash.is_empty());
     let left: Vec<_> = status(&repository).await.changes.into_iter().map(|change| change.path).collect();
     assert_eq!(left, [path("folder/kept")]);
     assert!(!boat.root.join("new").exists() && boat.root.join("old").exists());
@@ -762,7 +762,7 @@ async fn the_old_name_of_a_renamed_file_goes_however_much_it_changed() {
     repository.commit(&wanted, &Control::default()).await.unwrap();
     assert_eq!(boat.git(&["ls-tree", "--name-only", "HEAD"]), "new");
     assert_eq!(boat.git(&["show", "HEAD:new"]), "nothing of it is left");
-    assert_eq!(status(&repository).await.changes, []);
+    assert!(status(&repository).await.changes.is_empty());
 }
 
 #[tokio::test]

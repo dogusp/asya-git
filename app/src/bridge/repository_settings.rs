@@ -250,7 +250,7 @@ impl qobject::RepositorySettings {
             let thread = self.qt_thread();
             doing::run_all(repo, commands, move |_| {
                 // The window may be closed by then.
-                let _ = thread.queue(|object| object.read());
+                let _ = thread.queue(qobject::RepositorySettings::read);
             });
         }
         self.change(|object| object.identity_problem = QString::from(problem));
@@ -306,7 +306,7 @@ impl cxx_qt::Initialize for qobject::RepositorySettings {
         open::events().listen(self.qt_thread(), |object, event| match event {
             // What is changed in files is nothing of this.
             Event::Changed(id, Part::Settings | Part::Refs | Part::Service) if object.repo.as_ref().is_some_and(|repo| repo.id() == id) => {
-                object.read()
+                object.read();
             }
             Event::Accounts => object.read(),
             _ => {}

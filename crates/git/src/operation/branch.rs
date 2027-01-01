@@ -376,12 +376,11 @@ impl Course<'_> {
         let to = there.as_ref().map(|branch| branch.to_ref_at(&request.remote));
         self.fetch_one(&request.remote, &request.source, to.as_ref()).await?;
         if self.at(Some(&request.name.to_ref())).await?.is_none() {
-            let from = match &to {
-                Some(to) => Revision::Ref(to.clone()),
-                None => {
-                    let answer = self.repository.command("rev-parse").option("--verify").value(&Words("FETCH_HEAD")).done().await?;
-                    Revision::Object(bytes::id(bytes::one_answer(&answer.stdout)).ok_or_else(|| Failure::new(FailureKind::NotFound))?)
-                }
+            let from = if let Some(to) = &to {
+                Revision::Ref(to.clone())
+            } else {
+                let answer = self.repository.command("rev-parse").option("--verify").value(&Words("FETCH_HEAD")).done().await?;
+                Revision::Object(bytes::id(bytes::one_answer(&answer.stdout)).ok_or_else(|| Failure::new(FailureKind::NotFound))?)
             };
             self.create_branch(&request.name, Some(&from), to.is_some()).await?;
         }

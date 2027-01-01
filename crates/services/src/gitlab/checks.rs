@@ -71,6 +71,7 @@ struct Status {
     #[serde(rename = "ref")]
     at: Option<String>,
     name: Option<String>,
+    #[allow(clippy::struct_field_names, reason = "it is the name at the service")]
     status: String,
     description: Option<String>,
     target_url: Option<String>,

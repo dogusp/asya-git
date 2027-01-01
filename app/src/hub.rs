@@ -63,7 +63,7 @@ mod tests {
         hub.hear(move |news: &u8| one.send(*news).is_ok());
         hub.hear(move |news: &u8| other.send(*news).is_ok());
         hub.tell(&1);
-        drop(first.recv());
+        assert_eq!(first.recv(), Ok(1));
         drop(first);
         hub.tell(&2);
         assert_eq!(second.try_iter().collect::<Vec<_>>(), [1, 2]);

@@ -101,13 +101,14 @@ impl Course<'_> {
             (Ok(_), None) => Err(Failure::new(FailureKind::NothingToCommit)),
             (Err(failure), None) => Err(failure),
             // It was made, and then a file could not be taken away or written: some changes are gone from the disk and some are not.
-            (Err(failure), Some(stash)) => match self.stash_back(&stash).await {
-                Ok(()) => Err(failure),
-                Err(_) => {
+            (Err(failure), Some(stash)) => {
+                if self.stash_back(&stash).await.is_ok() {
+                    Err(failure)
+                } else {
                     let details = format!("{}\nThe changes are kept in the stash {stash}.", failure.details);
                     Err(Failure { details, ..failure })
                 }
-            },
+            }
         }
     }
 

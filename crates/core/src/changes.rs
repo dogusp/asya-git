@@ -173,7 +173,9 @@ mod tests {
             operation: None,
         };
         let mut selection = Selection::default();
-        without.iter().for_each(|name| selection.set(&RepoPath::new(*name).unwrap(), false));
+        for name in without {
+            selection.set(&RepoPath::new(*name).unwrap(), false);
+        }
         Changes::new(Arc::new(status), Arc::new(selection), filter)
     }
 

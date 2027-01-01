@@ -178,7 +178,7 @@ impl GitHub {
     }
 
     /// Owner and name for a question.
-    fn names<'a>(repository: &'a RemoteRepository) -> Result<(&'a str, &'a str), Failure> {
+    fn names(repository: &RemoteRepository) -> Result<(&str, &str), Failure> {
         found(repository.key.split_once('/'))
     }
 

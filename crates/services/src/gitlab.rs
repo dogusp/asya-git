@@ -71,6 +71,7 @@ struct Project {
     #[serde(default)]
     archived: bool,
     empty_repo: Option<bool>,
+    #[allow(clippy::struct_field_names, reason = "it is the name at the service")]
     forked_from_project: Option<Parent>,
     permissions: Option<Permissions>,
     import_status: Option<String>,

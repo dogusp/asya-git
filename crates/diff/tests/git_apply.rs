@@ -144,7 +144,7 @@ fn round(old: &str, new: &str, wanted: &[usize]) -> (String, String) {
 
 #[test]
 fn chosen_lines_of_several_hunks() {
-    let old: String = (1..=30).map(|line| format!("{line}\n")).collect();
+    let old: String = (1..=30).fold(String::new(), |text, line| text + &format!("{line}\n"));
     let new = old.replace("\n3\n", "\nx\ny\n").replace("\n15\n", "\n").replace("\n28\n", "\n28\nz\n");
     // -3 +x +y, -15, +z
     let (staged, left) = round(&old, &new, &[2, 4]);
@@ -193,7 +193,7 @@ fn a_deleted_file_by_lines() {
 #[test]
 fn a_renamed_file_by_lines() {
     let repository = Repository::new();
-    let old: String = (1..=20).map(|line| format!("{line}\n")).collect();
+    let old: String = (1..=20).fold(String::new(), |text, line| text + &format!("{line}\n"));
     repository.write("o ld", &old);
     repository.commit_all();
     fs::rename(repository.path().join("o ld"), repository.path().join("new")).unwrap();

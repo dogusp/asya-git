@@ -70,6 +70,7 @@ pub mod qobject {
 
         /// Only files with this text in their path, and of the kinds that are on; none on shows all.
         #[qinvokable]
+        #[allow(clippy::fn_params_excessive_bools, reason = "one for each box of the filter")]
         fn filter(self: Pin<&mut ChangeList>, text: &QString, is_new: bool, changed: bool, deleted: bool, chosen: bool);
 
         /// Selects rows, as `ListPane.chosen` tells it.
@@ -184,6 +185,7 @@ const ROLES: [&str; 9] = ["folder", "name", "before", "change", "submodule", "ti
 
 /// Behind [`qobject::ChangeList`].
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own that the interface asks for")]
 pub struct ChangeListRust {
     /// How many rows the view knows of.
     count: usize,
@@ -325,7 +327,7 @@ impl qobject::ChangeList {
             // It fails only if the app ends.
             tokio::task::spawn_blocking(move || answer(changes, &shown)).await.ok()
         };
-        self.as_mut().rust_mut().asking.ask(thread, question, |object, answer| object.take(answer));
+        self.as_mut().rust_mut().asking.ask(thread, question, qobject::ChangeList::take);
     }
 
     fn take(mut self: Pin<&mut Self>, answer: Option<Answer>) {
@@ -428,6 +430,7 @@ impl qobject::ChangeList {
         self.shown_changed();
     }
 
+    #[allow(clippy::fn_params_excessive_bools, reason = "one for each box of the filter")]
     fn filter(mut self: Pin<&mut Self>, text: &QString, is_new: bool, changed: bool, deleted: bool, chosen: bool) {
         self.as_mut().rust_mut().filter = ChangeFilter { text: text.to_string(), new: is_new, changed, deleted, chosen };
         self.look_again();

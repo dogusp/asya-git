@@ -413,6 +413,7 @@ impl Ways {
     }
 
     /// When to try again after this, if at all.
+    #[allow(clippy::needless_pass_by_value, reason = "the answer of the store ends here")]
     fn unstored(&self, written: Result<(), AuthError>, before: Option<Unstored>) -> Option<Unstored> {
         let waited = match written {
             Ok(()) => return None,

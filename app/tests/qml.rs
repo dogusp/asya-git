@@ -141,7 +141,9 @@ fn imports() -> &'static Path {
             let name = Path::new(file).file_stem().unwrap().to_str().unwrap();
             writeln!(qmldir, "{}{name} 1.0 {file}", if is_singleton { "singleton " } else { "" }).unwrap();
         }
-        RESOURCES.iter().for_each(|file| copy(file));
+        for file in RESOURCES {
+            copy(file);
+        }
         fs::write(module.join("qmldir"), qmldir).unwrap();
         root
     })
@@ -208,6 +210,7 @@ fn the_module_has_every_file() {
     }
     let resources: BTreeSet<_> = files("resources", "svg").into_iter().chain(files("resources", "ttf")).collect();
     let listed: BTreeSet<_> =
+        #[allow(clippy::case_sensitive_file_extension_comparisons, reason = "they are our own files")]
         RESOURCES.iter().map(|file| (*file).to_owned()).filter(|file| file.ends_with(".svg") || file.ends_with(".ttf")).collect();
     assert_eq!(resources, listed);
 }

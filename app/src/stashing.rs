@@ -76,7 +76,7 @@ mod tests {
         Stash {
             commit: ObjectId::parse(&letter.repeat(40)).unwrap(),
             origin,
-            time: SystemTime::UNIX_EPOCH,
+            made: SystemTime::UNIX_EPOCH,
             files: vec![RepoPath::new("bow.rs").unwrap()],
         }
     }

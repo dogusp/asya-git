@@ -65,14 +65,14 @@ impl Repository {
                 }
             }
         }
-        if let Err(failure) = course.move_to(seen, &to, kind).await {
-            if course.at(None).await?.as_ref() == Some(seen) {
-                if let Some(away) = &kept.record.away {
-                    course.give_back(away).await?;
-                }
-                course.forget(&kept).await?;
-                return Err(failure);
+        if let Err(failure) = course.move_to(seen, &to, kind).await
+            && course.at(None).await?.as_ref() == Some(seen)
+        {
+            if let Some(away) = &kept.record.away {
+                course.give_back(away).await?;
             }
+            course.forget(&kept).await?;
+            return Err(failure);
         }
         course.finish(kept).await
     }

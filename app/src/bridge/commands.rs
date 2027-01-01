@@ -95,9 +95,10 @@ fn facts(names: &[String]) -> Option<EditorFacts> {
 
 impl qobject::Commands {
     fn run(&self, name: &QString) {
-        match CommandId::named(&name.to_string()) {
-            Some(id) => desk::run_command(id),
-            None => tracing::error!(%name, "there is no such command"),
+        if let Some(id) = CommandId::named(&name.to_string()) {
+            desk::run_command(id);
+        } else {
+            tracing::error!(%name, "there is no such command");
         }
     }
 

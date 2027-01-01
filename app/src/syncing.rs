@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn offline_is_said_by_the_button() {
-        assert_eq!(last(Some(Duration::from_secs(86_400)), true), "Offline · last fetched 1 day ago");
+        assert_eq!(last(Some(Duration::from_hours(24)), true), "Offline · last fetched 1 day ago");
         assert_eq!([last(None, false), last(None, true)], ["Not fetched yet", "Offline"]);
     }
 }

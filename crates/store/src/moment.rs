@@ -70,7 +70,7 @@ mod tests {
     #[test]
     fn a_time_comes_back_to_the_second() {
         let time = UNIX_EPOCH + Duration::from_millis(1_798_712_100_900);
-        assert_eq!(Moment::from(time).time(), UNIX_EPOCH + Duration::from_secs(1_798_712_100));
+        assert_eq!(Moment::from(time).time(), UNIX_EPOCH + Duration::from_mins(29_978_535));
         assert_eq!(Moment::from(UNIX_EPOCH - Duration::from_secs(5)), Moment(0));
     }
 

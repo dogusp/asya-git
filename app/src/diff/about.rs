@@ -85,9 +85,10 @@ fn of_file(file: &FileDiff, is_hiding: bool) -> About {
     let words = |title: &str, text: String| About { state: State::Words, title: title.to_owned(), text, ..About::default() };
     let mut about = match &file.content {
         DiffContent::Text { hunks, .. } if hunks.is_empty() => nothing(file, is_hiding),
-        DiffContent::Text { hunks, long_lines } => match large_file(hunks) {
-            Some((old, new)) => words("Kept with Git LFS", sizes(old, new)),
-            None => {
+        DiffContent::Text { hunks, long_lines } => {
+            if let Some((old, new)) = large_file(hunks) {
+                words("Kept with Git LFS", sizes(old, new))
+            } else {
                 if *long_lines {
                     notes.push("Very long lines are cut. The whole file opens in your editor.".to_owned());
                 }
@@ -96,7 +97,7 @@ fn of_file(file: &FileDiff, is_hiding: bool) -> About {
                 }
                 About { state: State::Text, ..About::default() }
             }
-        },
+        }
         DiffContent::Binary { old, new } => {
             let is_picture = file.path.extension().is_some_and(|end| PICTURES.contains(&end.to_lowercase().as_str()));
             let words = words("This file is not text", sizes(*old, *new));

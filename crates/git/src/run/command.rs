@@ -403,7 +403,7 @@ impl Command {
             limit: self.limit,
             into: self.into,
             progress: self.progress,
-            live: self.lines.map(|lines| Live::new(lines, key.as_ref().map(|key| key.expose_secret()))),
+            live: self.lines.map(|lines| Live::new(lines, key.as_ref().map(secrecy::ExposeSecret::expose_secret))),
             cancel: self.cancel,
             host: self.git.found.host.clone(),
         })

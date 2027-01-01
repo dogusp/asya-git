@@ -158,6 +158,7 @@ impl Ask<'_> {
         }
         #[derive(Deserialize)]
         struct Email {
+            #[allow(clippy::struct_field_names, reason = "it is the name at the service")]
             email: String,
             #[serde(default)]
             is_primary: bool,

@@ -10,8 +10,8 @@ use tokio::time::sleep;
 
 use crate::{Event, Part, Repo};
 
-const SEEN: Duration = Duration::from_secs(5 * 60);
-const UNSEEN: Duration = Duration::from_secs(15 * 60);
+const SEEN: Duration = Duration::from_mins(5);
+const UNSEEN: Duration = Duration::from_mins(15);
 /// So many of the user's pull requests are looked at each time, the last changed first.
 const MOST: usize = 10;
 

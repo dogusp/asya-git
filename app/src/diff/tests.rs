@@ -317,6 +317,7 @@ fn a_place_is_found_again_in_other_rows() {
 
 #[test]
 fn what_is_discarded_is_the_line_or_the_hunk_of_the_row() {
+    #[allow(clippy::type_complexity, reason = "it is what the sheet gives")]
     let lines = |choice: Option<(Vec<(usize, Vec<usize>)>, bool)>| crate::changing::by_hunk(2, choice.unwrap().0);
     let mut sheet = unified();
     // Whether they are in the commit counts for nothing.

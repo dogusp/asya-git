@@ -351,7 +351,7 @@ impl CommitListRust {
         let mut missing =
             (self.seen.start.saturating_sub(PIECE / 2).min(count - 1) / PIECE..=last).filter(|piece| !self.pieces.contains_key(piece));
         let first = missing.next()?;
-        Some(first * PIECE..(missing.last().unwrap_or(first) + 1) * PIECE)
+        Some(first * PIECE..(missing.next_back().unwrap_or(first) + 1) * PIECE)
     }
 
     fn cell(&self, row: usize, role: &str) -> QVariant {

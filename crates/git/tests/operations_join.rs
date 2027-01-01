@@ -44,6 +44,7 @@ fn side() -> RefName {
     RefName::new("refs/heads/side").unwrap()
 }
 
+#[allow(clippy::needless_pass_by_value, reason = "it takes what an operation gives")]
 fn done(joined: Joined) -> u64 {
     let Joined::Done { undo } = joined else { panic!("{joined:?}") };
     undo
@@ -471,7 +472,7 @@ async fn work_after_a_solution_is_not_written_over() {
     boat.git(&["add", "a"]);
     repository.take_back(number, &control).await.unwrap();
     assert_eq!(read(&boat, "a"), "typed\n");
-    assert!(!stages(&boat).is_empty());
+    assert_ne!(stages(&boat), "");
 }
 
 #[tokio::test]

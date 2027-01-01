@@ -250,7 +250,7 @@ async fn commits_in_the_submodules_of_a_worktree_are_told_of() {
     fs::remove_dir_all(harbour.path("empty")).unwrap();
     repository.prune_worktrees(&Control::default()).await.unwrap();
     let left: Vec<_> = repository.worktrees().await.unwrap().into_iter().skip(1).map(|worktree| worktree.folder).collect();
-    assert_eq!(left, [side.root.clone()]);
+    assert_eq!(left, std::slice::from_ref(&side.root));
     let found = repository.leaving(&side.root).await.unwrap();
     assert!(found.submodules);
     assert!(matches!(repository.remove_worktree(&side.root, found, gone, &Control::default()).await.unwrap(), Removed::Done(_)));

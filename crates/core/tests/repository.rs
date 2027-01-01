@@ -120,7 +120,7 @@ async fn a_switch_with_changes_asks_and_loses_nothing() {
     let switch = |to: &str, carry| Command::Switch { to: Switch::Branch(branch(to)), carry };
     assert_eq!(run(&repo, switch("bow", None)).await, Ok(Outcome::Ask(Ask::Changes)));
     let stash = Some(Carry::Stash { replace: false });
-    assert!(!done(&repo, switch("bow", stash)).await.words.is_empty());
+    assert_ne!(done(&repo, switch("bow", stash)).await.words, "");
     assert_eq!(repo.status().unwrap().head.branch(), Some(&branch("bow")));
     let list = repo.branches("").await.unwrap();
     assert!(list.default.unwrap().has_stash);
@@ -143,7 +143,7 @@ async fn a_new_branch_that_has_to_wait_for_an_answer_is_not_made_twice() {
     fs::write(root.join("a"), "three\n").unwrap();
     let switch = Some(Carry::Stash { replace: false });
     let answer = done(&repo, Command::CreateBranch { name: branch("bow"), from: None, follow: false, switch }).await;
-    assert!(!answer.words.is_empty());
+    assert_ne!(answer.words, "");
     let Some(Ask::ReplaceStash(again)) = answer.ask else { panic!("there is a stash") };
     assert_eq!(repo.branch(), Some(branch("main")));
     done(&repo, *again).await;
@@ -543,7 +543,7 @@ async fn the_message_of_a_merge_is_no_draft_afterwards() {
         let go_on = Command::GoOn { waiting: repo.waiting().unwrap(), message: Some(message.clone()), without_hooks: false };
         done(&repo, go_on).await;
         assert_eq!(yard.git(&root, &["log", "-1", "--format=%B"]), message.trim());
-        assert_eq!(repo.draft().map(|draft| draft.summary), typed_since.then(|| next.summary));
+        assert_eq!(repo.draft().map(|draft| draft.summary), typed_since.then_some(next.summary));
     }
 }
 
@@ -565,7 +565,7 @@ async fn a_commit_after_a_question_has_what_was_seen_or_is_not_made() {
         let (hunk, line) = leave.unwrap();
         repo.choose_lines(&diff, hunk, &[line], false);
         let seen = repo.seen().await.unwrap();
-        assert!(repo.seen().await.unwrap() == seen);
+        assert_eq!(repo.seen().await.unwrap(), seen);
         assert!(!format!("{seen:?}").contains("keep"));
 
         match meanwhile {

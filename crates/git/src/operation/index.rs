@@ -142,7 +142,7 @@ fn take_place(own: &Path, index: &Path, seen: &Seen) -> std::io::Result<bool> {
 
 impl Course<'_> {
     /// A copy of the user's index.
-    pub(super) async fn own_index(&self) -> Result<OwnIndex, Failure> {
+    pub(super) fn own_index(&self) -> Result<OwnIndex, Failure> {
         let own = OwnIndex { space: self.space()? };
         let (from, to) = (self.repository.layout().git_dir.join("index"), own.file());
         match std::fs::copy(&from, &to) {
@@ -168,7 +168,7 @@ impl Course<'_> {
 
     /// The tree of what is staged in the user's index. It fails while files are in conflict.
     pub(super) async fn staged_tree(&self) -> Result<ObjectId, Failure> {
-        let own = self.own_index().await?;
+        let own = self.own_index()?;
         self.tree_of(&own).await
     }
 
@@ -179,7 +179,7 @@ impl Course<'_> {
 
     /// What is staged, with these files as they stand on the disk now: a tree that keeps what a conflict was solved with, or what a reset takes away.
     pub(super) async fn tree_with_disk(&self, files: &[RepoPath]) -> Result<ObjectId, Failure> {
-        let own = self.own_index().await?;
+        let own = self.own_index()?;
         self.take_from_disk(Some(&own), files).await?;
         self.tree_of(&own).await
     }
@@ -233,7 +233,7 @@ impl Course<'_> {
     /// [`take_from_disk`](Self::take_from_disk) tells them.
     pub(super) async fn on_disk(&self, files: &[RepoPath]) -> Result<(HashMap<RepoPath, Entry>, Vec<RepoPath>), Failure> {
         // A copy and not an empty one: line ends are read with a look at what the index has.
-        let own = self.own_index().await?;
+        let own = self.own_index()?;
         let stays = self.take_from_disk(Some(&own), files).await?;
         let known = self.indexed(Some(&own), files).await?;
         let entry = |file: &RepoPath| known.get(file).and_then(|known| known.entry.clone());
@@ -327,7 +327,7 @@ impl Course<'_> {
         let refused = |error: std::io::Error| of_system(&place, &error);
         for wait in LOCK_WAITS.into_iter().map(Some).chain([None]) {
             let seen = Seen::of(&place).map_err(refused)?;
-            let own = self.own_index().await?;
+            let own = self.own_index()?;
             let marked = self.marked(names).await?;
             own.with(self.tidy("update-index")).options(&["-z", "--index-info"]).input(lines.to_vec()).done().await?;
             own.with(self.tidy("update-index")).options(&["--skip-worktree", "-z", "--stdin"]).input(listed(&marked)).done().await?;
@@ -426,7 +426,7 @@ impl Course<'_> {
 
     /// The files that do not stand on the disk as a commit has them, in order. New ones are not among them.
     pub(super) async fn differ_from(&self, commit: &ObjectId) -> Result<Vec<RepoPath>, Failure> {
-        let own = self.own_index().await?;
+        let own = self.own_index()?;
         self.reset_index(&own, Some(commit)).await?;
         // 1: some differ. That is what is asked.
         own.with(self.tidy("update-index")).options(&["-q", "--refresh"]).run().await?;

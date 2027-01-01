@@ -155,6 +155,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init, reason = "it is one range")]
     fn letters_of_other_scripts() {
         let all = |line: &str, text: &str| ranges(line, &text.chars().flat_map(char::to_lowercase).collect::<Vec<_>>()).collect::<Vec<_>>();
         assert_eq!(all("SÜß süß", "süß"), [0..5, 6..11]);

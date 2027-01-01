@@ -18,8 +18,11 @@ pub(crate) type Answer = Result<Option<PathBuf>, String>;
 /// Opens the dialog of Windows or macOS with a number, a title and a folder to begin at. False if there is none.
 pub(crate) type Open = fn(i32, &str, &str) -> bool;
 
+/// The number of a dialog, and who waits for it.
+type Asked = (i32, oneshot::Sender<Answer>);
+
 /// Who waits for a dialog, by the number of the last one and of each.
-static WAITING: Mutex<(i32, Vec<(i32, oneshot::Sender<Answer>)>)> = Mutex::new((0, Vec::new()));
+static WAITING: Mutex<(i32, Vec<Asked>)> = Mutex::new((0, Vec::new()));
 
 #[cfg_attr(target_os = "linux", allow(dead_code, reason = "the portal answers by itself"))]
 fn begin() -> (i32, oneshot::Receiver<Answer>) {

@@ -16,7 +16,7 @@ mod here;
 #[path = "folders/windows.rs"]
 mod here;
 
-/// The folder below the user's own where clones go when nothing else was chosen. Not below "Documents": iCloud and OneDrive take that along to
+/// The folder below the user's own where clones go when nothing else was chosen. Not below "Documents": iCloud and `OneDrive` take that along to
 /// other computers, and half of a repository that is still on its way is a damaged one.
 const REPOSITORIES: &str = "Git";
 

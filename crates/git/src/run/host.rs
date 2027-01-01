@@ -384,8 +384,11 @@ fn parse_look(answer: &[u8]) -> Result<Look, Malformed> {
     Ok(Look { git: git.filter(|git| git.is_absolute()), session })
 }
 
+/// Where a hook is and its hash.
+type Hook = (Option<PathBuf>, Option<String>);
+
 /// Name and hash, each with a zero byte at its end. An empty one is none.
-fn parse_hooks(answer: &[u8]) -> Result<Vec<(Option<PathBuf>, Option<String>)>, Malformed> {
+fn parse_hooks(answer: &[u8]) -> Result<Vec<Hook>, Malformed> {
     let wrong = || Malformed("the hooks at the host");
     let Some(answer) = answer.strip_suffix(&[0]) else { return if answer.is_empty() { Ok(Vec::new()) } else { Err(wrong()) } };
     let parts: Vec<_> = answer.split(|byte| *byte == 0).collect();

@@ -91,7 +91,7 @@ mod tests {
         assert!(!format!("{one:?}").contains(one.verifier()));
         let state = State::new().unwrap();
         assert_eq!(state.text().len(), 43);
-        assert!(state.is(&state.text().to_owned()));
+        assert!(state.is(state.text()));
         assert!(!state.is(""));
         assert!(!state.is(one.verifier()));
         assert!(!format!("{state:?}").contains(state.text()));

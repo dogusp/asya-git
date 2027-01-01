@@ -195,7 +195,7 @@ mod tests {
     proptest! {
         #[test]
         fn nothing_breaks_them(fields in proptest::collection::vec("(refs/(heads|tags)/[a-z.-]{0,3}|[0-9a-f]{40}|tag|commit|\\[ahead [0-9]{1,12}\\]|[ -~]{0,5})", 0..22), bytes in proptest::collection::vec(any::<u8>(), 0..60)) {
-            let text: String = fields.iter().map(|field| format!("{field}\0")).collect();
+            let text: String = fields.iter().fold(String::new(), |text, field| text + field + "\0");
             for answer in [text.as_bytes(), &bytes] {
                 let _ = (parse_branches(answer), parse_tags(answer));
             }

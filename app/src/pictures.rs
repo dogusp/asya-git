@@ -28,6 +28,7 @@ fn with<R>(what: impl FnOnce(&mut Pictures) -> R) -> R {
 
 /// Keeps the picture of `person` (whatever the core knows them by) and gives what `Avatar.picture` is set to. A new picture has a new name, as Qt
 /// remembers what it drew for one.
+#[must_use]
 pub fn give(person: &str, bytes: &[u8]) -> String {
     with(|pictures| pictures.give(person, bytes, LIMIT)).to_string()
 }

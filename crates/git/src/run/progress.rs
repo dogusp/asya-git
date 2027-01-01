@@ -72,6 +72,7 @@ mod tests {
 
     use super::*;
 
+    #[allow(clippy::unnecessary_wraps, reason = "it is what `parse` gives")]
     fn step(stage: Stage, count: Option<(u64, u64)>, bytes: Option<u64>) -> Option<Progress> {
         Some(Progress { stage, count, bytes })
     }

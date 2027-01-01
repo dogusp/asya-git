@@ -140,7 +140,7 @@ impl cxx_qt::Initialize for qobject::Shell {
         self.look_again();
         if desk::take_quit() {
             // Asked for before this was here. QML hears it once it is there itself; if the window is gone already, nothing is left to close.
-            let _ = thread.queue(|object| object.quit_asked());
+            let _ = thread.queue(qobject::Shell::quit_asked);
         }
     }
 }

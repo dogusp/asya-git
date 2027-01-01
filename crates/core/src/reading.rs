@@ -371,7 +371,7 @@ impl Repo {
         let Some(status) = self.status() else { return Ok(Branches::default()) };
         let branches = {
             let state = self.0.core.parts.store.state();
-            let recent = state.repository(self.0.id).map(|saved| saved.recent_branches()).unwrap_or_default();
+            let recent = state.repository(self.0.id).map(asya_for_git_store::SavedRepository::recent_branches).unwrap_or_default();
             let names: Vec<_> = self.remotes().into_iter().map(|remote| remote.name).collect();
             let default = branches::default_of(&refs, self.remote().as_ref().map(|remote| &remote.name));
             Branches::new(&refs, &status.head, &names, default, recent, &stashes)

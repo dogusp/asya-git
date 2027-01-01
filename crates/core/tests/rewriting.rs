@@ -163,7 +163,7 @@ async fn a_tag_comes_goes_and_comes_back() {
     let tags = repo.tags().await.unwrap();
     assert_eq!((tags.len(), &tags[0].commit, tags[0].message.as_deref()), (1, &at, Some("The first")));
     let history = repo.history(&HistoryOf::Here).await.unwrap();
-    assert_eq!(repo.commits(&history, 0, 1).await.unwrap()[0].commit.tags, [name.clone()]);
+    assert_eq!(repo.commits(&history, 0, 1).await.unwrap()[0].commit.tags, std::slice::from_ref(&name));
     let answer = done(&repo, Command::DeleteTag(name, None)).await;
     assert!(repo.tags().await.unwrap().is_empty());
     back(&repo, answer).await;

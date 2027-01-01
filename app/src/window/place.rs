@@ -128,10 +128,11 @@ mod tests {
             prop_assert!(opening.width <= LEFT.width && opening.height <= LEFT.height);
             if let Some((left, top)) = opening.corner {
                 let bar = Area { left, top, width: opening.width, height: REACHABLE.1 };
-                prop_assert!([MAIN, LEFT].iter().any(|room| {
+                let is_reached = [MAIN, LEFT].iter().any(|room| {
                     let (across, down) = bar.shared(*room);
                     across >= REACHABLE.0 && down >= REACHABLE.1
-                }));
+                });
+                prop_assert!(is_reached);
             }
         }
     }

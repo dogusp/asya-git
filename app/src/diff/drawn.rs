@@ -39,6 +39,7 @@ pub(crate) struct Line {
 
 /// A row.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant, reason = "only the rows on the screen are made, and most of them are the large kind")]
 pub(crate) enum RowShown {
     Head {
         hunk: Option<usize>,
@@ -106,7 +107,7 @@ impl From<DiffCell> for Line {
             runs.extend([number(length), number(end.encode_utf16().count()), Ink::Comment as i32]);
             text.push_str(&end);
         }
-        Self { text, length, runs, cell }
+        Self { cell, text, length, runs }
     }
 }
 
@@ -262,6 +263,7 @@ pub(super) mod tests {
     fn colours_words_and_hidden_characters_are_runs() {
         let mut line = cell(LineKind::Added, 1, "ü let\\u{202e}");
         line.colours = vec![(3..6, Class::Keyword)];
+        #[allow(clippy::single_range_in_vec_init, reason = "it is one range")]
         line.words = vec![3..6];
         line.marks = vec![mark(6..14, MarkKind::Direction)];
         let line = Line::from(line);

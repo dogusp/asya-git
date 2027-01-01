@@ -3,6 +3,14 @@
 //!
 //! Needs the packages `dbus-daemon` and `gnome-keyring`.
 
+#![allow(
+    clippy::used_underscore_binding,
+    clippy::needless_pass_by_value,
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    reason = "the interfaces of the desktop say what these functions take"
+)]
+
 use std::{
     collections::HashMap,
     io::{BufRead as _, BufReader, Write as _},

@@ -541,6 +541,7 @@ impl qobject::DiffList {
         self.read();
     }
 
+    #[allow(clippy::needless_pass_by_value, reason = "it is said once, and then it is gone")]
     fn say(mut self: Pin<&mut Self>, about: About) {
         {
             let mut this = self.as_mut().rust_mut();
@@ -601,7 +602,9 @@ impl qobject::DiffList {
                 // The settings can be others since then.
                 let now = self.wish.map_or(asked, |wish| wish.look);
                 if now != asked {
-                    views.iter_mut().for_each(|view| wear(view, now));
+                    for view in &mut views {
+                        wear(view, now);
+                    }
                 }
                 self.as_mut().rust_mut().views = views.into_iter().map(Arc::new).collect();
                 self.show_view();
@@ -664,16 +667,15 @@ impl qobject::DiffList {
         let question = async move { target.repo.pictures(&target.compared, &target.file).await };
         self.as_mut().rust_mut().drawing.ask(thread, question, |mut object, answer: Result<Pictures, Failure>| match answer {
             Ok(pictures) => {
-                let mut this = object.as_mut().rust_mut();
                 let size = |bytes: &Option<Vec<u8>>| {
                     bytes.as_ref().map(|bytes| diff::size(u64::try_from(bytes.len()).unwrap_or(u64::MAX))).unwrap_or_default()
                 };
+                let mut this = object.as_mut().rust_mut();
                 (this.old_size, this.new_size) = (QString::from(&size(&pictures.old)), QString::from(&size(&pictures.new)));
                 let (old, new) = (pictures.old.map(Held::new), pictures.new.map(Held::new));
                 let name = |held: &Option<Held>| QString::from(&held.as_ref().map(Held::name).unwrap_or_default());
                 (this.old_picture, this.new_picture) = (name(&old), name(&new));
                 this.held = old.into_iter().chain(new).collect();
-                drop(this);
                 object.shown_changed();
             }
             Err(failure) => object.say(diff::failed(&failure)),

@@ -212,11 +212,11 @@ pub(crate) fn worktree_folder(main: &Path, branch: &str) -> PathBuf {
 /// What a new worktree checks out for this name: the branch if there is one, and a new one otherwise, which begins at a branch of this name at a
 /// remote or at what is checked out. With a sentence that says so.
 pub(crate) fn checkout(repo: &Repo, name: BranchName) -> Result<(Checkout, String), String> {
-    checkout_of(&rows(repo), &repo.remotes().into_iter().map(|remote| remote.name).collect::<Vec<_>>(), name)
+    checkout_of(&rows(repo), &repo.remotes().into_iter().map(|remote| remote.name).collect::<Vec<_>>(), &name)
 }
 
-fn checkout_of(rows: &[BranchRow], remotes: &[RemoteName], name: BranchName) -> Result<(Checkout, String), String> {
-    if let Some(row) = rows.iter().find(|row| row.local.as_ref() == Some(&name)) {
+fn checkout_of(rows: &[BranchRow], remotes: &[RemoteName], name: &BranchName) -> Result<(Checkout, String), String> {
+    if let Some(row) = rows.iter().find(|row| row.local.as_ref() == Some(name)) {
         return if row.is_current {
             Err("It is checked out here already, and a branch can be in one worktree at a time.".into())
         } else if let Some(folder) = &row.elsewhere {
@@ -400,7 +400,7 @@ mod tests {
             }
         };
         let rows = [row("refs/heads/bow", None), row("refs/heads/mast", Some("/boats/mast")), row("refs/remotes/origin/sail", None)];
-        let made = |name: &str| checkout_of(&rows, &[RemoteName::origin()], branch(name)).map(|(checkout, _)| checkout);
+        let made = |name: &str| checkout_of(&rows, &[RemoteName::origin()], &branch(name)).map(|(checkout, _)| checkout);
         assert_eq!(made("bow"), Ok(Checkout::Branch(branch("bow"))));
         assert!(made("mast").unwrap_err().contains("The worktree mast"));
         let sail = RefName::new("refs/remotes/origin/sail").unwrap();

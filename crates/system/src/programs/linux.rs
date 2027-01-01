@@ -18,7 +18,7 @@ use crate::linux::is_flatpak;
 /// Flatpak's own program for this, in every sandbox.
 const TO_THE_HOST: &str = "/usr/bin/flatpak-spawn";
 
-/// What an AppImage sets for itself, and what only it can use.
+/// What an `AppImage` sets for itself, and what only it can use.
 const APPIMAGE_OWN: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
 
 /// Folders of programs that every desktop looks in, whatever this program was given.
@@ -80,7 +80,7 @@ fn here(start: &Start, changed: &Changed, image: Option<&OsStr>) -> Command {
     command
 }
 
-/// `value`, a list with `:`, without what is inside of the AppImage: another program would take our libraries for its own. `None` when nothing of
+/// `value`, a list with `:`, without what is inside of the `AppImage`: another program would take our libraries for its own. `None` when nothing of
 /// it is.
 fn without(value: &OsStr, image: &OsStr) -> Option<OsString> {
     let is_ours = |entry: &&[u8]| Path::new(OsStr::from_bytes(entry)).starts_with(image);
@@ -215,8 +215,7 @@ mod tests {
         ];
         let value = |image: Option<&str>, name: &str| {
             let command = here(&start, &changed, image.map(OsStr::new));
-            let found = command.get_envs().find(|(known, _)| *known == name).map(|(_, value)| value.map(OsStr::to_owned));
-            found
+            command.get_envs().find(|(known, _)| *known == name).map(|(_, value)| value.map(OsStr::to_owned))
         };
         assert_eq!(value(None, "QT_PLUGIN_PATH"), Some(Some("/tmp/.mount_a/plugins:/theirs".into())));
         assert_eq!(value(Some("/tmp/.mount_a"), "QT_PLUGIN_PATH"), Some(Some("/theirs".into())));

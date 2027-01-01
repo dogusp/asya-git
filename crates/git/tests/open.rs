@@ -156,7 +156,7 @@ async fn hooks_count_with_their_content() {
     boat.write(".git/hooks/pre-push.sample", "x");
     let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
     let before = found.programs().await.unwrap();
-    assert!(matches!(&before.list()[..], [only] if matches!(&only.starts, Starts::Hook { file, .. } if file.ends_with("pre-commit"))));
+    assert!(matches!(before.list(), [only] if matches!(&only.starts, Starts::Hook { file, .. } if file.ends_with("pre-commit"))));
     assert_eq!(before.hash(), found.programs().await.unwrap().hash());
     program(&boat, ".git/hooks/pre-commit", "something else");
     assert_ne!(before.hash(), found.programs().await.unwrap().hash());
@@ -172,7 +172,7 @@ async fn a_hook_that_leads_to_nothing_is_told() {
     std::os::unix::fs::symlink("../../later", boat.root.join(".git/hooks/pre-push")).unwrap();
     let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
     let before = found.programs().await.unwrap();
-    assert!(matches!(&before.list()[..], [only] if matches!(&only.starts, Starts::Hook { content, .. } if content.is_empty())));
+    assert!(matches!(before.list(), [only] if matches!(&only.starts, Starts::Hook { content, .. } if content.is_empty())));
     program(&boat, "later", "ran");
     assert_ne!(before.hash(), found.programs().await.unwrap().hash());
 }

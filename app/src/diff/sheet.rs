@@ -382,7 +382,7 @@ impl<S: Source> Sheet<S> {
     /// This was found; the search stands at the first from `row` on. Gives its row.
     pub(crate) fn set_found(&mut self, found: Matches, row: usize) -> Option<usize> {
         let first = found.found.partition_point(|one| one.row < row);
-        self.here = (!found.found.is_empty()).then(|| if first < found.found.len() { first } else { 0 });
+        self.here = (!found.found.is_empty()).then_some(if first < found.found.len() { first } else { 0 });
         self.found = found;
         self.row_of_found()
     }

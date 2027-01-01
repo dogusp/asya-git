@@ -274,9 +274,9 @@ mod tests {
         let folder = root.path().join("new");
         std::fs::create_dir(&folder).unwrap();
         let mut heard = heard(root.path());
-        assert_eq!(heard.hear(EventKind::Modify(ModifyKind::Name(RenameMode::To)), &folder).new_folders, [folder.clone()]);
-        assert_eq!(heard.hear(EventKind::Create(CreateKind::Folder), &folder).new_folders, [folder.clone()]);
-        assert_eq!(heard.hear(EventKind::Remove(RemoveKind::Folder), &folder).gone, [folder.clone()]);
+        assert_eq!(heard.hear(EventKind::Modify(ModifyKind::Name(RenameMode::To)), &folder).new_folders, std::slice::from_ref(&folder));
+        assert_eq!(heard.hear(EventKind::Create(CreateKind::Folder), &folder).new_folders, std::slice::from_ref(&folder));
+        assert_eq!(heard.hear(EventKind::Remove(RemoveKind::Folder), &folder).gone, std::slice::from_ref(&folder));
         assert_eq!(heard.hear(EventKind::Modify(ModifyKind::Name(RenameMode::From)), &folder).gone, [folder]);
         let inner = root.path().join("rope/.git");
         std::fs::create_dir_all(&inner).unwrap();

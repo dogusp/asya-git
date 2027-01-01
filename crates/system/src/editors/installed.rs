@@ -174,7 +174,7 @@ pub(crate) fn choose(all: &[Installed], exists: impl Fn(&str) -> bool) -> Vec<(&
     chosen
 }
 
-/// The editor whose beginning fits best: "PyCharm Community Edition 2025.1" begins as "PyCharm" does, too.
+/// The editor whose beginning fits best: `PyCharm Community Edition 2025.1` begins as `PyCharm` does, too.
 fn known(one: &Installed) -> Option<&'static Known> {
     let fits = |known: &Known| {
         let lengths = known.begins.iter().filter(|begins| one.name.starts_with(**begins)).map(|begins| begins.len());

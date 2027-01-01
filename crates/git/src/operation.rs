@@ -78,7 +78,7 @@ pub use worktree::{Checkout, Leaving, Removed};
 /// Folders of ours below the folder of git start with this.
 const SPACE: &str = "asya-for-git-";
 /// One that is older was left by an app that was killed.
-const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+const LEFT_BEHIND: Duration = Duration::from_hours(24);
 /// So many bytes of names go into one command. Windows takes 32 KB.
 const ARGUMENTS: usize = 16 * 1024;
 /// Another program holds a lock for a moment, as every `git status` in a terminal does.

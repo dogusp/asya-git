@@ -274,7 +274,7 @@ impl cxx_qt::Initialize for qobject::Repository {
         // What changed between the first look and now, nobody told.
         self.look_again();
         // Asked for before this was here. QML hears it once it is there itself; if the window is gone already, nobody wants it.
-        let _ = thread.queue(|object| object.pass_on());
+        let _ = thread.queue(qobject::Repository::pass_on);
     }
 }
 

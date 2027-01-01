@@ -72,7 +72,6 @@ struct Ready {
 }
 
 /// Runs the app and gives what the program ends with.
-#[must_use]
 pub fn run() -> ExitCode {
     let mut words = std::env::args_os();
     let program = words.next().unwrap_or_default();

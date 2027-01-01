@@ -499,8 +499,7 @@ mod tests {
 
     #[test]
     fn every_setting_comes_back() {
-        let mut settings = Settings::default();
-        settings.appearance = Appearance {
+        let appearance = Appearance {
             theme: Theme::Light,
             accent: Accent::Graphite,
             text_size: TextSize::new(150),
@@ -509,6 +508,7 @@ mod tests {
             worktrees_in_toolbar: false,
             other: Other::default(),
         };
+        let mut settings = Settings { appearance, ..Settings::default() };
         settings.integrations.editor = Some(Program::Own(OwnProgram::new("/opt/quill/quill", "--wait \"%TARGET_PATH%\"")));
         settings.integrations.terminal = Some(Program::Found("Konsole".into()));
         settings.git.program = Some("/opt/git/bin/git".into());

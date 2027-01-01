@@ -415,7 +415,7 @@ mod tests {
 
         #[test]
         fn what_is_written_is_read_again(host in "[a-z]{1,8}\\.example", owner in "[a-z0-9-]{1,8}", name in "[a-z0-9._]{1,8}") {
-            prop_assume!(!owner.starts_with('-') && !name.starts_with('.') && !name.ends_with(".git"));
+            prop_assume!(!owner.starts_with('-') && !name.starts_with('.') && !name.to_lowercase().ends_with(".git"));
             for text in [format!("https://{host}/{owner}/{name}"), format!("git@{host}:{owner}/{name}.git")] {
                 let address = read(&text);
                 prop_assert_eq!(address.repository(), [owner.clone(), name.clone()]);

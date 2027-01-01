@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_token_is_renewed_before_its_end() {
-        let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let start = UNIX_EPOCH + Duration::from_hours(500_000);
         let token = grant(Some((start + minutes(60), minutes(60))));
         for (after, fresh, alive) in [(0, true, true), (54, true, true), (55, false, true), (59, false, true), (60, false, false)] {
             assert_eq!(token.is_fresh(start + minutes(after)), fresh, "{after}");
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_clock_set_back_makes_nothing_fresh() {
-        let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let start = UNIX_EPOCH + Duration::from_hours(500_000);
         let token = grant(Some((start + minutes(60), minutes(60))));
         assert!(token.is_fresh(start - Duration::from_secs(30)));
         assert!(!token.is_fresh(start - minutes(2)));
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn it_survives_the_store() {
-        let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let start = UNIX_EPOCH + Duration::from_hours(500_000);
         for ends in [None, Some((start, minutes(120)))] {
             let before = grant(ends);
             let after = Grant::from_stored(&before.to_stored()).unwrap();

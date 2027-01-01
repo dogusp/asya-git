@@ -84,7 +84,9 @@ pub(crate) fn grouped(
             None => groups.push(RepositoryGroup { title, rows: vec![row] }),
         }
     }
-    groups.iter_mut().for_each(|group| group.rows.sort_by_cached_key(|row| (row.name.to_lowercase(), row.id)));
+    for group in &mut groups {
+        group.rows.sort_by_cached_key(|row| (row.name.to_lowercase(), row.id));
+    }
     groups.sort_by_cached_key(|group| (group.title == "On this computer", group.title.to_lowercase()));
     if text.is_empty() && repositories.len() > RECENT {
         let mut recent: Vec<_> = repositories.iter().filter(|saved| saved.opened.is_some()).collect();

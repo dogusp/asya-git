@@ -25,15 +25,18 @@ use crate::{
 };
 
 /// Nothing but done: it is seen anyway.
+#[allow(clippy::unnecessary_wraps, reason = "it is the last word of an arm, and all of those give this")]
 fn done() -> Result<Outcome, Failure> {
     Ok(Outcome::Done(Done::default()))
 }
 
+#[allow(clippy::unnecessary_wraps, reason = "it is the last word of an arm, and all of those give this")]
 fn said(words: impl Into<String>, undo: Option<u64>) -> Result<Outcome, Failure> {
     Ok(Outcome::Done(Done { words: words.into(), undo, ..Done::default() }))
 }
 
 /// The engine keeps what was there, but can't put it back in one step.
+#[allow(clippy::unnecessary_wraps, reason = "it is the last word of an arm, and all of those give this")]
 fn only_kept(words: impl Into<String>, kept: Option<u64>) -> Result<Outcome, Failure> {
     Ok(Outcome::Done(Done { words: words.into(), kept, ..Done::default() }))
 }
@@ -499,12 +502,11 @@ impl Repo {
         git: &Repository,
         control: &Control,
     ) -> Result<Outcome, Failure> {
-        let (on, seen, files, looked) = match &options.seen {
-            Some(seen) => (seen.branch(), seen.head(), seen.picks().to_vec(), Some(seen.looked().clone())),
-            None => {
-                let head = &taken.status().ok_or_else(changed_meanwhile)?.head;
-                (head.branch(), head.commit(), taken.picks().ok_or_else(changed_meanwhile)?, None)
-            }
+        let (on, seen, files, looked) = if let Some(seen) = &options.seen {
+            (seen.branch(), seen.head(), seen.picks().to_vec(), Some(seen.looked().clone()))
+        } else {
+            let head = &taken.status().ok_or_else(changed_meanwhile)?.head;
+            (head.branch(), head.commit(), taken.picks().ok_or_else(changed_meanwhile)?, None)
         };
         if options.amend.is_some() && options.amend.as_ref() != seen {
             return Err(changed_meanwhile());
@@ -555,6 +557,7 @@ impl Repo {
         }
     }
 
+    #[allow(clippy::unnecessary_wraps, reason = "it is the last word of an arm, and all of those give this")]
     fn switched(&self, switched: Switched) -> Result<Outcome, Failure> {
         if let Head::Branch(name, _) = &switched.head {
             self.0.core.change_saved(self.0.id, |saved| saved.use_branch(name.clone()));

@@ -159,7 +159,9 @@ fn hash(pieces: &[Piece]) -> String {
         add(kind);
         add(name);
         add(&exact.len().to_le_bytes());
-        exact.iter().for_each(|part| add(part));
+        for part in exact {
+            add(part);
+        }
     }
     bytes::hex(&hasher.finalize())
 }
@@ -427,8 +429,7 @@ fn starts_program(section: &str, middle: Option<&str>, name: &str, value: &str) 
         | ("trailer", Some(_), "command" | "cmd")
         | ("remote", Some(_), "uploadpack" | "receivepack" | "vcs") => true,
         // A strategy that Git does not know is started as `git merge-<name>`, and that can be an alias. A rebase that waits names its own.
-        ("alias", None, name) => name.starts_with("merge-"),
-        ("alias", Some(name), "command") => name.starts_with("merge-"),
+        ("alias", None, name) | ("alias", Some(name), "command") => name.starts_with("merge-"),
         ("filter", Some(_), "clean" | "smudge" | "process") => !is_git_lfs(value),
         ("submodule", Some(_), "update") => value.starts_with('!'),
         ("lfs", Some(middle), "path") => middle.starts_with("customtransfer."),
@@ -470,8 +471,7 @@ fn loosens(section: &str, middle: Option<&str>, name: &str, value: &str) -> bool
             | "delegation"
             | "followredirects",
         ) => true,
-        ("remote", "proxy") => middle.is_some(),
-        ("gpg", "allowedsignersfile" | "revocationfile") => middle.is_some(),
+        ("remote", "proxy") | ("gpg", "allowedsignersfile" | "revocationfile") => middle.is_some(),
         ("protocol", "allow") => !value.eq_ignore_ascii_case("never"),
         _ => false,
     }

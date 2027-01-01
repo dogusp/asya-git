@@ -329,7 +329,7 @@ impl qobject::PullPreview {
         }
         self.as_mut().shown_changed();
         let thread = self.qt_thread();
-        self.rust_mut().asking.ask(thread, read(repo, base), |object, answer| object.answered(answer));
+        self.rust_mut().asking.ask(thread, read(repo, base), qobject::PullPreview::answered);
     }
 
     fn answered(mut self: Pin<&mut Self>, answer: Result<(Ahead, Vec<FileChange>), Failure>) {

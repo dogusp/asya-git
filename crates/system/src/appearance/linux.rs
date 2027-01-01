@@ -156,7 +156,7 @@ fn factor(value: &Variant<'_>) -> Option<f64> {
 mod tests {
     use zbus::interface;
 
-    use super::*;
+    use super::{super::Following, *};
     use crate::linux::test_bus::TestBus;
 
     fn owned<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
@@ -223,6 +223,7 @@ mod tests {
 
     #[interface(name = "org.freedesktop.portal.Settings")]
     impl Settings {
+        #[allow(clippy::needless_pass_by_value, reason = "zbus gives what it has read")]
         fn read_all(&self, groups: Vec<String>) -> Known {
             assert!(groups.contains(&APPEARANCE.to_owned()));
             known(&[(APPEARANCE, "color-scheme", owned(self.0))])

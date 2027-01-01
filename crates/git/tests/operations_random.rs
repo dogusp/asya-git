@@ -158,9 +158,9 @@ async fn step(
             let stashes = repository.stashes().await?;
             if let Some(stash) = stashes.get(one % stashes.len().max(1)) {
                 if two == 0 {
-                    repository.drop_stash(&stash.commit, control).await.map(|_| ())?
+                    repository.drop_stash(&stash.commit, control).await.map(|_| ())?;
                 } else {
-                    repository.unstash(&stash.commit, control).await.map(|_| ())?
+                    repository.unstash(&stash.commit, control).await.map(|_| ())?;
                 }
             }
         }

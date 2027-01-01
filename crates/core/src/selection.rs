@@ -195,10 +195,13 @@ fn every_line(hunks: &[Hunk]) -> Vec<Vec<usize>> {
     hunks.iter().map(changed).collect()
 }
 
+/// Which of the lines with one text were chosen, and how many of them were found.
+type Known = (Vec<bool>, usize);
+
 /// The same lines in another diff of the file. A line is the same if it says the same, was added or deleted as before, and is as many-th of its kind.
 fn found_again<'a>(old: &'a [Hunk], chosen: &[Vec<usize>], new: &'a [Hunk], new_ones: bool) -> Vec<Vec<usize>> {
     // For each text whether each of its lines was chosen, and how many of them were found.
-    let mut before: HashMap<(LineKind, &'a [u8]), (Vec<bool>, usize)> = HashMap::new();
+    let mut before = HashMap::<(LineKind, &'a [u8]), Known>::new();
     for (number, hunk) in old.iter().enumerate() {
         for (place, line) in hunk.lines.iter().enumerate().filter(|(_, line)| line.kind != LineKind::Context) {
             let is_chosen = chosen.get(number).is_some_and(|list| list.binary_search(&place).is_ok());

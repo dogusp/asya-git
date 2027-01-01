@@ -30,6 +30,7 @@ struct Protection {
 
 #[derive(Deserialize)]
 struct Level {
+    #[allow(clippy::struct_field_names, reason = "it is the name at the service")]
     access_level: Option<u64>,
     user_id: Option<u64>,
     group_id: Option<u64>,

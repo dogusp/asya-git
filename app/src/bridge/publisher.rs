@@ -77,6 +77,7 @@ pub mod qobject {
 }
 
 /// Behind [`qobject::Publisher`].
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own that the interface asks for")]
 pub struct PublisherRust {
     asking: Asking,
     /// The one that was open when the dialog opened, whatever is open later.

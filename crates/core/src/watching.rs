@@ -15,9 +15,9 @@ use crate::{Command, Event, Repo, lock, repo::kind_name};
 /// What is ignored is asked at most this often while files come and go. It takes as long as a look at the status.
 const IGNORED_EVERY: Duration = Duration::from_secs(30);
 /// How old the last fetch is when the next one is due, as in GitHub Desktop.
-const FETCH_EVERY: Duration = Duration::from_secs(60 * 60);
+const FETCH_EVERY: Duration = Duration::from_hours(1);
 /// How often it is looked whether one is due.
-const FETCH_LOOK: Duration = Duration::from_secs(5 * 60);
+const FETCH_LOOK: Duration = Duration::from_mins(5);
 
 /// What is ignored, for the watcher's own thread.
 type Known = Arc<Mutex<Arc<IgnoredPaths>>>;
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn a_fetch_is_due_after_an_hour_if_it_is_wanted() {
         assert!(is_fetch_due(None, true) && is_fetch_due(Some(FETCH_EVERY), true));
-        assert!(!is_fetch_due(Some(FETCH_EVERY - Duration::from_secs(1)), true));
+        assert!(!is_fetch_due(Some(FETCH_EVERY.saturating_sub(Duration::from_secs(1))), true));
         assert!(!is_fetch_due(None, false));
     }
 

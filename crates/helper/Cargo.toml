@@ -49,6 +49,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# As the workspace has them.
+assert_is_empty = "allow"
+similar_names = "allow"
+format_push_string = "allow"
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"

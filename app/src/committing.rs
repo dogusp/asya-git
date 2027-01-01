@@ -671,7 +671,7 @@ mod tests {
         // The news of the new commit can be here before the command has ended.
         let made = commit("b", "A longer bow", "It was short.\n\nSigned-off-by: Mara Lind <mara@example.org>");
         assert_eq!(held.end_amending(&filled, kept.clone(), Some(&made)), None);
-        assert_eq!((held.draft(), held.amends.as_ref()), (kept.unwrap(), None));
+        assert_eq!((held.draft(), held.amends.as_ref()), (Draft::new("The next one", "Not yet", Vec::new()), None));
         assert_eq!(held.end_amending(&filled, None, None), None);
         assert_eq!(held.summary, "The next one", "it is over only once");
     }

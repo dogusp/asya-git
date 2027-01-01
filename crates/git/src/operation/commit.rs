@@ -153,7 +153,7 @@ impl Course<'_> {
             seen => seen.iter().cloned().collect(),
         };
 
-        let own = self.own_index().await?;
+        let own = self.own_index()?;
         let staged = self.tree_of(&own).await?;
         self.reset_index(&own, wanted.seen.as_ref()).await?;
         let fresh = fresh_kinds(&status);

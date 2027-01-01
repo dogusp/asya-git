@@ -23,6 +23,7 @@ struct Rule {
 /// The older protection, as it holds for this account.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools, reason = "it is what GitHub answers")]
 struct Protection {
     required_approving_review_count: Option<u64>,
     #[serde(default)]

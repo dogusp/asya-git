@@ -10,6 +10,7 @@ use std::{
 use tokio::net::{UnixListener, UnixStream};
 
 pub(super) struct Listener {
+    #[allow(clippy::struct_field_names, reason = "it is the listener of the system")]
     listener: UnixListener,
     address: String,
     folder: PathBuf,

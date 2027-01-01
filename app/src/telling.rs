@@ -18,10 +18,10 @@ use crate::{
 };
 
 /// A newer version is looked for once in this time.
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const DAY: Duration = Duration::from_hours(24);
 
 /// So often it is looked whether a day has passed: the clock that waits stands still while the computer sleeps.
-const LOOK: Duration = Duration::from_secs(60 * 60);
+const LOOK: Duration = Duration::from_hours(1);
 
 /// Shows what is new as long as the app runs.
 pub(crate) async fn follow(notifier: Notifier, mut clicks: Clicks) {

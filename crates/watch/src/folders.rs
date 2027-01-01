@@ -118,7 +118,9 @@ mod tests {
     use super::*;
 
     fn make(root: &Path, folders: &[&str]) {
-        folders.iter().for_each(|folder| fs::create_dir_all(root.join(folder)).unwrap());
+        for folder in folders {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
     }
 
     fn layout(root: &Path) -> Layout {

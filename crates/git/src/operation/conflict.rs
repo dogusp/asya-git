@@ -287,7 +287,7 @@ impl Course<'_> {
         if files.is_empty() {
             return Ok(());
         }
-        let own = self.own_index().await?;
+        let own = self.own_index()?;
         self.put_into(&own, &files).await?;
         // The slash at the end makes it a folder.
         let command = own.with(self.changing("checkout-index")).glued("--prefix=", &Folder(&space.join("")));
@@ -316,7 +316,7 @@ impl Course<'_> {
             without_empty_folders(root, &place);
             return Ok(());
         };
-        let own = self.own_index().await?;
+        let own = self.own_index()?;
         self.put_into(&own, &[(file.clone(), Some(link.clone()))].into()).await?;
         own.with(self.changing("checkout-index")).options(&["-z", "--stdin"]).input(super::listed([file])).done().await?;
         Ok(())

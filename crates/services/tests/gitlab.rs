@@ -243,7 +243,10 @@ async fn merge_requests_come_with_their_pipeline_in_one_call() {
     let source = stage.service.source(&here, lost).unwrap();
     assert!(matches!(source, Source::Ref(name) if name.to_string() == "refs/merge-requests/3/head"));
     let faster = branch("faster");
-    assert!(stage.service.pull_requests(&here, Some(&faster), page.next.as_ref()).await.unwrap().items.is_empty());
+    assert_eq!(
+        stage.service.pull_requests(&here, Some(&faster), page.next.as_ref()).await.unwrap().items,
+        [] as [asya_for_git_model::PullRequest; 0]
+    );
     // Switched off, and not to be seen.
     assert!(stage.service.pull_requests(&here, None, None).await.unwrap().items.is_empty());
     assert_eq!(stage.service.pull_requests(&here, None, None).await.unwrap_err().kind, FailureKind::NotFound);
@@ -355,7 +358,10 @@ async fn pipelines_beyond_the_fifth_are_told_too() {
     let checks = stage.service.checks(&here, &commit()).await.unwrap();
     let states: Vec<_> = checks.all.iter().map(|check| (check.key.as_str(), check.state)).collect();
     assert_eq!((states.as_slice(), checks.is_partial), ([("status:100", CheckState::Passed)].as_slice(), false));
-    assert!(stage.queries(&format!("{HERE}/pipelines/14/jobs")).await.is_empty());
+    assert_eq!(
+        stage.queries(&format!("{HERE}/pipelines/14/jobs")).await,
+        [] as [std::vec::Vec<(std::string::String, std::string::String)>; 0]
+    );
 }
 
 #[tokio::test]

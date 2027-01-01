@@ -188,7 +188,7 @@ mod tests {
         }
     }
 
-    /// Cmd+H hides a program and Cmd+` goes to its next window, on every Mac.
+    /// Cmd+H hides a program and Cmd+Backtick goes to its next window, on every Mac.
     #[test]
     fn a_macs_own_keys_stay_its_own() {
         for id in CommandId::ALL {

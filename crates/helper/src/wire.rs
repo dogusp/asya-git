@@ -204,6 +204,7 @@ struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
     /// The outer None: broken off. The inner one: there is no such field.
+    #[allow(clippy::option_option, reason = "the outer one says that the message was cut off, the inner one that the field is empty")]
     fn field(&mut self) -> Option<Option<&'a [u8]>> {
         let (length, rest) = self.0.split_first_chunk::<4>()?;
         let length = u32::from_le_bytes(*length);
@@ -224,6 +225,7 @@ impl<'a> Fields<'a> {
         std::str::from_utf8(self.bytes()?).ok()
     }
 
+    #[allow(clippy::option_option, reason = "the outer one says that the message was cut off, the inner one that the field is empty")]
     fn maybe_text(&mut self) -> Option<Option<&'a str>> {
         self.field()?.map(std::str::from_utf8).transpose().ok()
     }

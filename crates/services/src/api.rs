@@ -294,12 +294,12 @@ impl Api {
                 }
                 // Another refusal may have asked for more.
                 let whole = host.book.quiet(self.user(), ask.budget).map_or(0, |time| self.network.seconds(time)).max(wait.as_secs());
-                let failure = self.failure(&answer, FailureKind::Wait(whole), pass.token().expose());
+                let failure = Self::failure(&answer, FailureKind::Wait(whole), pass.token().expose());
                 return Err(Refusal { status: Some(answer.status), failure });
             }
             if answer.status == 401 && !self.is_known_user(&answer) {
                 if is_renewed {
-                    let failure = self.failure(&answer, FailureKind::SignIn(self.host_name().to_owned()), pass.token().expose());
+                    let failure = Self::failure(&answer, FailureKind::SignIn(self.host_name().to_owned()), pass.token().expose());
                     return Err(Refusal { status: Some(401), failure });
                 }
                 // Nothing was done, so this may be sent again, whatever it is.
@@ -326,7 +326,7 @@ impl Api {
                 tries += 1;
                 continue;
             }
-            let failure = self.failure(&answer, what_it_means(&answer, words), pass.token().expose());
+            let failure = Self::failure(&answer, what_it_means(&answer, words), pass.token().expose());
             return Err(Refusal { status: Some(answer.status), failure });
         }
     }
@@ -343,7 +343,7 @@ impl Api {
     }
 
     /// A failure with the service's own words in its details.
-    fn failure(&self, answer: &Answer, kind: FailureKind, secret: &str) -> Failure {
+    fn failure(answer: &Answer, kind: FailureKind, secret: &str) -> Failure {
         let clean = |words: &str| text::cleaned(words, Some(secret));
         let kind = match kind {
             FailureKind::RefusedByRule(words) => FailureKind::RefusedByRule(clean(&words)),

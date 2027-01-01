@@ -116,13 +116,12 @@ pub(crate) async fn ask(web: &Web, server: &Server, client: &Client, fields: &[(
     let secret = client.secret();
     // Bitbucket wants both in the header. Data Center shows them in the address, where every log on the way would keep them; it reads the form
     // just as well, which Git Credential Manager relies on.
-    let basic = match (server.kind(), secret) {
-        (ServiceKind::Bitbucket, Some(secret)) => Some((client.id(), secret)),
-        _ => {
-            fields.push(("client_id", client.id()));
-            fields.extend(secret.map(|secret| ("client_secret", secret)));
-            None
-        }
+    let basic = if let (ServiceKind::Bitbucket, Some(secret)) = (server.kind(), secret) {
+        Some((client.id(), secret))
+    } else {
+        fields.push(("client_id", client.id()));
+        fields.extend(secret.map(|secret| ("client_secret", secret)));
+        None
     };
     let asked = SystemTime::now();
     let answer = web.post_form(&web.addresses(server).token(), basic, &fields).await.map_err(Refusal::Other)?;

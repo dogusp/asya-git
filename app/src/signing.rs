@@ -162,7 +162,7 @@ pub(crate) fn own_server(kind: ServiceKind, typed: &str) -> Result<Server, Strin
         match error {
             HostError::Unreadable => "This is not the address of a server.",
             HostError::NotHttps => "Only servers with https are used: on any other, everybody on the way could read your sign-in.",
-            _ => "Type only the address of the server, without a name, a password or a page.",
+            HostError::TooMuch => "Type only the address of the server, without a name, a password or a page.",
         }
         .to_owned()
     })?;

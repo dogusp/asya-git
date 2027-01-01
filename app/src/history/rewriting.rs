@@ -397,6 +397,7 @@ async fn leaving(repo: &Repo, to: &ObjectId) -> Result<(usize, bool), Failure> {
     Ok((count, false))
 }
 
+#[allow(clippy::needless_pass_by_value, reason = "what a menu hands over ends here")]
 fn question_of_reset(repo: Repo, to: ObjectId, seen: ObjectId, count: usize, is_pushed: bool) -> Question {
     let spot = open::Spot::of(&repo);
     let branch = repo.branch().map_or_else(|| "what is checked out".to_owned(), |name| name.to_string());
@@ -424,6 +425,7 @@ fn words_of_reset(count: usize, is_pushed: bool) -> String {
 }
 
 /// Copies commits, the oldest first, to another branch, which is checked out for it.
+#[allow(clippy::needless_pass_by_value, reason = "what a menu hands over ends here")]
 pub(crate) fn cherry_pick_to(repo: Repo, commits: Vec<ObjectId>, branch: BranchName) {
     let has_changes = repo.status().is_some_and(|status| !status.is_clean());
     let run = |carry| {

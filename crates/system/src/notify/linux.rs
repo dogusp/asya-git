@@ -158,7 +158,7 @@ impl Shown {
     /// The server tells everybody of everything, so most of it is about notifications of others.
     fn hear(&mut self, signal: &Message, clicked: &mpsc::Sender<Click>) {
         let (header, body) = (signal.header(), signal.body());
-        match header.member().map(|member| member.as_str()) {
+        match header.member().map(zbus::names::MemberName::as_str) {
             Some("ActivationToken") => {
                 let Ok((number, token)) = body.deserialize::<(u32, String)>() else { return };
                 // It goes on to the window system, so it has to look like one.

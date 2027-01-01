@@ -103,6 +103,7 @@ pub mod qobject {
 
 /// Behind [`qobject::CommitBox`].
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own that the interface asks for")]
 pub struct CommitBoxRust {
     words: QString,
     branch: QString,

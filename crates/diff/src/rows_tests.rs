@@ -198,11 +198,12 @@ proptest! {
             for line in 0..content.lines.len() {
                 let place = Place::Hunk { hunk, line };
                 let found = rows.row(rows.row_of(hunk, line).unwrap()).unwrap();
-                prop_assert!(match found {
+                let is_it = match found {
                     Row::Line(at) => at == place,
                     Row::Pair { left, right } => left == Some(place) || right == Some(place),
                     Row::Head { .. } => false,
-                });
+                };
+                prop_assert!(is_it);
             }
             prop_assert_eq!(rows.row_of(hunk, content.lines.len()), None);
         }

@@ -155,9 +155,11 @@ async fn two_worktrees_are_open_at_once() {
     fs::write(root.join("a"), "main\n").unwrap();
     fs::write(linked.join("a"), "oar\n").unwrap();
     let (one, two) = tokio::join!(main.refresh(), oar.refresh());
-    (one.unwrap(), two.unwrap());
+    one.unwrap();
+    two.unwrap();
     let (one, two) = tokio::join!(run(&main, commit("On main")), run(&oar, commit("On oar")));
-    (one.unwrap(), two.unwrap());
+    one.unwrap();
+    two.unwrap();
     assert_eq!(yard.git(&root, &["log", "--format=%s", "main"]), "On main\nfirst");
     assert_eq!(yard.git(&root, &["log", "--format=%s", "oar"]), "On oar\nfirst");
     assert_eq!((read(root.join("a")), read(linked.join("a"))), ("main\n".into(), "oar\n".into()));

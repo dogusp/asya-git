@@ -176,6 +176,7 @@ const ROLES: [&str; 10] = ["key", "group", "name", "note", "glyph", "here", "ahe
 
 /// Behind [`qobject::ItemList`].
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a state of its own that the interface asks for")]
 pub struct ItemListRust {
     rows: Vec<Item>,
     /// Where the rows are from. They are acted on there and nowhere else.

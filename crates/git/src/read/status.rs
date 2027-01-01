@@ -172,6 +172,7 @@ pub(super) struct Read {
     changes: Vec<Change>,
 }
 
+#[allow(clippy::many_single_char_names, reason = "they only stand for their places")]
 pub(super) fn parse(answer: &[u8]) -> Result<Read, Malformed> {
     let mut records = match answer.strip_suffix(b"\0") {
         Some(answer) => answer.split(|&byte| byte == 0),
@@ -486,8 +487,10 @@ mod tests {
         #[test]
         fn every_name_comes_through(name in proptest::collection::vec(1_u8.., 1..20)) {
             prop_assume!(RepoPath::new(name.clone()).is_ok_and(|path| path.as_bytes() == name));
-            let line = [format!("# branch.oid {ID}\0# branch.head main\0? ").as_bytes(), &name, b"\0"].concat();
-            prop_assert_eq!(parse(&line).unwrap().changes[0].path.as_bytes(), &name[..]);
+            let head = format!("# branch.oid {ID}\0# branch.head main\0? ");
+            let line = [head.as_bytes(), &name, b"\0"].concat();
+            let read = parse(&line).unwrap();
+            prop_assert_eq!(read.changes[0].path.as_bytes(), &name[..]);
         }
     }
 }

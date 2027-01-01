@@ -3,7 +3,7 @@
 /// The `ssh` a run may start.
 ///
 /// With `keyboard-interactive` a server words the question itself. Since OpenSSH 8.5 `ssh` puts `(user@host) ` before it (`sshconnect2.c`,
-/// `input_userauth_info_req`; not yet in 8.4). An older one hands on the bare words, and "Enter passphrase for key '/home/mara/.ssh/id_ed25519': "
+/// `input_userauth_info_req`; not yet in 8.4). An older one hands on the bare words, and "Enter passphrase for key '/`home/mara/.ssh/id_ed25519`': "
 /// can come from the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Ssh {
