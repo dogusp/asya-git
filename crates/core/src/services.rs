@@ -8,14 +8,14 @@ use std::{future::Future, sync::Arc, time::SystemTime};
 use asya_for_git_auth::{AuthError, Client, Kept, Revoked, Server, SignIn, Stop};
 use asya_for_git_git::PullBranch;
 use asya_for_git_model::{
-    Account, AccountId, BranchName, Capabilities, Check, Failure, FailureKind, Issue, Mention, NewPullRequest, NewRepository, ObjectId,
-    Owner, PullRequest, RemoteAddress, RemoteName, RemoteRepository, Rules, Transport, Words,
+    Account, AccountId, BranchName, Capabilities, Check, Commit, Failure, FailureKind, Issue, Mention, NewPullRequest, NewRepository,
+    ObjectId, Owner, PullRequest, Remote, RemoteAddress, RemoteName, RemoteRepository, Rules, Transport, Words,
 };
 use asya_for_git_services::{Checks, Mark, Page, Picture, Place, Service, Source, Talk, connect};
 use asya_for_git_store::ForkUse;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Command, Core, Event, Outcome, Part, Repo, app::Inner, lock};
+use crate::{Command, Core, Event, Outcome, Part, Repo, app::Inner, lock, possible::AtService};
 
 /// The repository at its service, as one account sees it.
 #[derive(Clone)]
@@ -56,6 +56,24 @@ pub(crate) fn account_for(chosen: Option<&AccountId>, addresses: &[RemoteAddress
         let own = there.iter().find(|account| account.login.eq_ignore_ascii_case(&owner)).copied();
         Some(own.or_else(|| there.first().copied())?.id.clone())
     })
+}
+
+/// The account whose sign-in git gets for these addresses. A chosen one is kept away from a server that is not its own.
+pub(crate) fn account_at(chosen: Option<&AccountId>, addresses: &[RemoteAddress], accounts: &[Account]) -> Option<AccountId> {
+    account_for(chosen.filter(|chosen| addresses.iter().any(|address| is_of(chosen, address))), addresses, accounts)
+}
+
+/// The name under which a fork remembers where it came from. None if a remote leads there already. An `upstream` of the user's that leads somewhere else
+/// stays as it is, and this one gets a number.
+fn name_for_origin(remotes: &[Remote], of_fork: &RemoteName, came_from: &RemoteAddress) -> Result<Option<RemoteName>, Failure> {
+    let leads_there = |remote: &Remote| remote.fetch.as_ref().is_some_and(|address| address.same_repository(came_from));
+    if remotes.iter().any(|remote| remote.name != *of_fork && leads_there(remote)) {
+        return Ok(None);
+    }
+    let names = std::iter::once("upstream".to_owned()).chain((2..).map(|number| format!("upstream-{number}")));
+    let is_taken = |name: &RemoteName| remotes.iter().any(|remote| remote.name == *name);
+    let free = names.map(RemoteName::new).find(|name| !name.as_ref().is_ok_and(is_taken));
+    free.transpose().map_err(|error| Failure::with_details(FailureKind::Unknown, error.to_string()))
 }
 
 fn is_of(account: &AccountId, address: &RemoteAddress) -> bool {
@@ -146,6 +164,7 @@ impl Core {
             }
         }
         self.0.parts.network.forget(account);
+        lock(&self.0.faces).forget(account);
         let revoked = self.0.accounts.sign_out(account).await.map_err(|error| error.failure(&account.host))?;
         self.0.parts.store.change_state(|state| state.remove_account(account));
         (self.0.parts.tell)(Event::Accounts);
@@ -248,10 +267,7 @@ impl Repo {
         let address = self.remote().and_then(|remote| remote.fetch).ok_or_else(|| Failure::new(FailureKind::NotFound))?;
         let host = address.host().unwrap_or_default().to_owned();
         let account = self.account().ok_or_else(|| Failure::new(FailureKind::SignIn(host)))?;
-        if let Some(at) = lock(&self.0.at).clone()
-            && at.address == address
-            && at.account == account
-        {
+        if let Some(at) = self.known_at(&address, &account) {
             return Ok(at);
         }
         let service = self.0.core.service(&account)?;
@@ -259,6 +275,51 @@ impl Repo {
         let at = At { address, account, service, repository };
         *lock(&self.0.at) = Some(at.clone());
         Ok(at)
+    }
+
+    fn known_at(&self, address: &RemoteAddress, account: &AccountId) -> Option<At> {
+        lock(&self.0.at).clone().filter(|at| at.address == *address && at.account == *account)
+    }
+
+    /// What the service of the remote can do. Nobody is asked for it.
+    pub(crate) fn service_of_remote(&self) -> AtService {
+        let address = self.remote().and_then(|remote| remote.fetch).filter(|address| address.transport() != Transport::Local);
+        let Some(address) = address else { return AtService::Nowhere };
+        let Some(account) = self.account() else { return AtService::SignedOut };
+        let Ok(service) = self.0.core.service(&account) else { return AtService::SignedOut };
+        let is_fork = self.known_at(&address, &account).is_some_and(|at| at.repository.parent.is_some());
+        AtService::Here { capabilities: service.capabilities().clone(), is_fork }
+    }
+
+    /// The picture of a commit's author at the service, by the commit: none if the service knows nobody for the address in it, or has the picture at somebody
+    /// else's server. It is asked once for each address; what fails is asked again the next time.
+    ///
+    /// # Errors
+    /// As in [`Repo::at_service`]. Then the letters of the name stand there.
+    pub async fn author_picture(&self, commit: &Commit) -> Result<Option<Picture>, Failure> {
+        let at = self.at().await?;
+        let email = commit.author.person.email.to_lowercase();
+        if email.is_empty() {
+            return Ok(None);
+        }
+        // The user's own commits are mostly looked at before they are at the service.
+        let own = self.0.core.parts.store.state().accounts().iter().find(|saved| saved.account.id == at.account).and_then(|saved| {
+            let is_own = saved.account.emails.iter().any(|known| known.to_lowercase() == email);
+            saved.account.avatar.clone().filter(|_| is_own)
+        });
+        let key = (at.account.clone(), email);
+        let cell = lock(&self.0.core.faces).of(key);
+        let asked = cell.get_or_try_init(|| async {
+            let address = match own {
+                Some(own) => Some(own),
+                None => self.0.core.told(&at.account, at.service.author_picture(&at.repository, &commit.id)).await?,
+            };
+            match address {
+                Some(address) => at.service.picture(&address).await.map(Some),
+                None => Ok(None),
+            }
+        });
+        asked.await.cloned()
     }
 
     /// The service, if it was asked already.
@@ -440,7 +501,7 @@ impl Repo {
         self.run(Command::Publish(origin, branch), stop).await
     }
 
-    /// Makes a fork and goes on there: `origin` leads to it then, and `upstream` to where it came from.
+    /// Makes a fork and goes on there: `origin` leads to it then, and `upstream` to where it came from, or `upstream-2` if the user has another `upstream`.
     ///
     /// # Errors
     /// What the service and `git` say. Nothing here was changed if the fork was not made.
@@ -455,8 +516,7 @@ impl Repo {
             Transport::Ssh => fork.ssh.clone().unwrap_or_else(|| fork.https.clone()),
             _ => fork.https.clone(),
         };
-        let upstream = RemoteName::new("upstream").map_err(|_| Failure::new(FailureKind::Unknown))?;
-        if self.remotes().iter().all(|remote| remote.name != upstream) {
+        if let Some(upstream) = name_for_origin(&self.remotes(), &remote.name, &at.address)? {
             self.run(Command::AddRemote(upstream, at.address.clone()), CancellationToken::new()).await?;
         }
         self.run(Command::ChangeRemote(remote.name, address), CancellationToken::new()).await?;
@@ -511,5 +571,36 @@ mod tests {
         assert_eq!(chosen(Some(&mara), "https://github.com/harbour/lamp").as_deref(), Some("github.com mara"));
         let gone = account(ServiceKind::GitHub, "github.com", "gone").id;
         assert_eq!(chosen(Some(&gone), "https://github.com/harbour/lamp").as_deref(), Some("github.com Harbour"));
+    }
+
+    #[test]
+    fn a_chosen_account_is_kept_away_from_other_servers() {
+        let accounts = [account(ServiceKind::GitHub, "github.com", "mara"), account(ServiceKind::GitLab, "gitlab.com", "mara")];
+        let at = |addresses: &[&str]| {
+            let addresses: Vec<_> = addresses.iter().map(|address| RemoteAddress::parse(address).unwrap()).collect();
+            account_at(Some(&accounts[0].id), &addresses, &accounts).map(|id| id.host.to_string())
+        };
+        assert_eq!(at(&["https://github.com/a/b"]).as_deref(), Some("github.com"));
+        assert_eq!(at(&["https://gitlab.com/a/b"]).as_deref(), Some("gitlab.com"));
+        assert_eq!(at(&["https://other.example/a/b"]), None);
+    }
+
+    #[test]
+    fn an_upstream_of_the_users_own_stays() {
+        let remote = |name: &str, address: &str| Remote {
+            name: RemoteName::new(name).unwrap(),
+            fetch: Some(RemoteAddress::parse(address).unwrap()),
+            push: None,
+        };
+        let origin = remote("origin", "https://github.com/harbour/lamp.git");
+        let came_from = origin.fetch.clone().unwrap();
+        let name = |more: &[Remote]| {
+            let all: Vec<_> = std::iter::once(&origin).chain(more).cloned().collect();
+            name_for_origin(&all, &origin.name, &came_from).unwrap().map(|name| name.to_string())
+        };
+        assert_eq!(name(&[]).as_deref(), Some("upstream"));
+        assert_eq!(name(&[remote("upstream", "https://github.com/other/lamp")]).as_deref(), Some("upstream-2"));
+        // It is the same repository, however it is written and whatever it is called.
+        assert_eq!(name(&[remote("harbour", "git@github.com:harbour/lamp.git")]), None);
     }
 }

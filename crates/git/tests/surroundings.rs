@@ -6,6 +6,7 @@ mod common;
 
 use std::{fs, path::Path};
 
+use asya_for_git_model::Revision;
 use common::{Harbour, path};
 
 #[tokio::test]
@@ -31,6 +32,25 @@ async fn what_git_ignores_is_known() {
     }
     assert!(found.has(&path("src/a.log"), false) && !found.has(&path("src/new"), false) && !found.has(&path("kept/followed"), false));
     assert!(found.has_same_folders(&repository.ignored_paths().await.unwrap()));
+}
+
+/// Pushed to another branch than the one that is followed, it is still at the remote.
+#[tokio::test]
+async fn a_commit_on_any_branch_of_a_remote_is_there() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    for name in ["One", "Two", "Three"] {
+        boat.write("a", name);
+        boat.commit(name);
+    }
+    let repository = harbour.open(&boat).await;
+    let ids = async |from: Revision, count| repository.on_no_remote(&from, count).await.unwrap();
+    let all = repository.history(&Revision::Head, 9).await.unwrap();
+    assert_eq!((all.len(), ids(Revision::Head, 9).await), (3, all.clone()));
+    assert_eq!(ids(Revision::Head, 2).await, all[..2]);
+    boat.git(&["update-ref", "refs/remotes/origin/other", "HEAD~1"]);
+    assert_eq!(ids(Revision::Head, 9).await, all[..1]);
+    assert_eq!(ids(Revision::Object(all[1].clone()), 9).await, []);
 }
 
 #[tokio::test]

@@ -6,10 +6,10 @@ mod common;
 
 use std::{fs, time::Duration};
 
-use asya_for_git_core::{Arrival, Checkout, CloneRequest, Command, Event, Opening, Revoked};
+use asya_for_git_core::{Arrival, ChangeFilter, Checkout, CloneRequest, Command, Event, Opening, OwnSettings, Revoked};
 use asya_for_git_model::{Account, AccountId, FailureKind, Host, RemoteAddress, Revision, ServiceKind};
 use asya_for_git_system::{secrets::SecretStore as _, single::Request};
-use common::{Yard, branch, commit, done, run, yard, yard_with};
+use common::{Yard, branch, commit, done, path, run, yard, yard_with};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use wiremock::{
@@ -84,6 +84,48 @@ async fn a_worktree_that_is_gone_never_becomes_the_repository_around_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_the_trash_refuses_stays_open() {
+    let yard = yard_with("http://127.0.0.1:9", false);
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let repo = yard.open(&root).await;
+    assert_eq!(yard.core.trash_folder(repo.id()).await.unwrap_err().kind, FailureKind::NoTrash);
+    assert_eq!(yard.core.repositories("").len(), 1);
+    assert!(repo.branches("").await.is_ok());
+    // It is watched again.
+    fs::write(root.join("a"), "two\n").unwrap();
+    yard.until(|| repo.status().is_some_and(|status| !status.is_clean())).await;
+}
+
+/// A secret that was taken out of the commit must not be in it because the user looked at something else.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_taken_out_stays_out_when_the_repository_was_left() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    fs::write(root.join(".env"), "KEY=1\n").unwrap();
+    fs::write(root.join("a"), "two\n").unwrap();
+    let repo = yard.open(&root).await;
+    let id = repo.id();
+    repo.choose(&[path(".env")], false);
+    repo.leave();
+    yard.open(&yard.boat("oar", &[])).await;
+    let Opening::Ready(repo) = yard.core.open(id).await.unwrap() else { panic!("it starts nothing") };
+    assert_eq!(repo.changes(&ChangeFilter::default()).unwrap().chosen(), 1);
+    // A look at the repository while it is open changes nothing in that.
+    repo.refresh().await.unwrap();
+    done(&repo, commit("second")).await;
+    assert_eq!(yard.git(&root, &["show", "--format=", "--name-only"]), "a");
+    // Each worktree has its own.
+    let tree = yard.path("tree");
+    let checkout = Checkout::New { name: branch("oar"), from: Revision::Head };
+    done(&repo, Command::AddWorktree(tree.clone(), checkout)).await;
+    fs::write(tree.join(".env"), "KEY=2\n").unwrap();
+    let Opening::Ready(other) = yard.core.open_worktree(id, &tree).await.unwrap() else { panic!("it starts nothing") };
+    assert_eq!(other.changes(&ChangeFilter::default()).unwrap().chosen(), 1);
+    let Opening::Ready(repo) = yard.core.open_worktree(id, &root).await.unwrap() else { panic!("it starts nothing") };
+    assert_eq!(repo.changes(&ChangeFilter::default()).unwrap().chosen(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn of_two_openings_one_is_left() {
     let yard = yard();
     let id = yard.core.add(&yard.boat("lamp", &[])).await.unwrap();
@@ -111,6 +153,90 @@ async fn a_clone_comes_into_the_list_and_a_stopped_one_leaves_nothing() {
     let stopped = yard.core.clone_repository(2, request("never"), None, stop).await;
     assert_eq!(stopped.unwrap_err().kind, FailureKind::Cancelled);
     assert!(!yard.path("never").exists());
+}
+
+/// What the app remembers of a remote counts after a restart: the folder that the user chose, and where a repository that is gone came from.
+#[tokio::test(flavor = "multi_thread")]
+async fn remotes_are_remembered_over_a_restart() {
+    let yard = yard();
+    let (root, strange) = (yard.boat("lamp", &[("a", "one\n")]), yard.boat("strange", &[]));
+    let request = CloneRequest {
+        address: RemoteAddress::parse(root.to_str().unwrap()).unwrap(),
+        folder: yard.path("copy"),
+        branch: None,
+        submodules: false,
+    };
+    let id = yard.core.clone_repository(1, request, None, CancellationToken::new()).await.unwrap();
+    // Nobody chose this folder: it stands in the configuration.
+    yard.git(&strange, &["remote", "add", "origin", root.to_str().unwrap()]);
+    let other = yard.open(&strange).await.id();
+    yard.core.rename(id, Some("Lighthouse"));
+
+    let yard = yard.again().await;
+    // Whoever holds a repository holds the app that is to end.
+    {
+        let Opening::Ready(repo) = yard.core.open(id).await.unwrap() else { panic!("it starts nothing") };
+        done(&repo, Command::Fetch(None)).await;
+        let Opening::Ready(repo) = yard.core.open(other).await.unwrap() else { panic!("it starts nothing") };
+        assert!(matches!(run(&repo, Command::Fetch(None)).await.unwrap_err().kind, FailureKind::AccessDenied(_)));
+    }
+
+    fs::remove_dir_all(yard.path("copy")).unwrap();
+    fs::remove_dir_all(&strange).unwrap();
+    let yard = yard.again().await;
+    let Err(failure) = yard.core.open(id).await else { panic!("it is gone") };
+    assert!(matches!(failure.kind, FailureKind::RepositoryGone(_)));
+    yard.core.clone_again(2, id, CancellationToken::new()).await.unwrap();
+    assert!(yard.path("copy/a").exists());
+    let row = yard.core.repositories("light").remove(0).rows.remove(0);
+    assert_eq!((row.id, row.name.as_str(), row.is_missing), (id, "Lighthouse", false));
+    assert!(matches!(yard.core.open(id).await.unwrap(), Opening::Ready(_)));
+    let refused = yard.core.clone_again(3, other, CancellationToken::new()).await;
+    assert_eq!(refused.unwrap_err().kind, FailureKind::NotFound);
+    assert!(!strange.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_cloned_over_what_is_there() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    yard.git(&root, &["remote", "add", "origin", "https://git.example/harbour/lamp.git"]);
+    let id = yard.open(&root).await.id();
+    let refused = yard.core.clone_again(1, id, CancellationToken::new()).await;
+    assert!(matches!(refused.unwrap_err().kind, FailureKind::Exists(_)));
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "one\n");
+}
+
+/// The first start and the settings write into the user's own file, and nothing but what they changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_own_settings_need_no_repository() {
+    let yard = yard();
+    let known = yard.core.own_settings().await.unwrap();
+    assert_eq!((known.name.as_deref(), known.default_branch.as_deref()), (Some("Mara"), Some("main")));
+    let new = OwnSettings { name: Some(" Mara Keel ".into()), default_branch: Some(String::new()), ..known.clone() };
+    yard.core.set_own_settings(new).await.unwrap();
+    let now = yard.core.own_settings().await.unwrap();
+    assert_eq!(now, OwnSettings { name: Some("Mara Keel".into()), email: known.email, default_branch: None });
+    for wrong in [
+        OwnSettings { name: Some("Mara <x>".into()), ..now.clone() },
+        OwnSettings { name: Some("Other".into()), email: Some("a@b\nc".into()), ..now.clone() },
+        OwnSettings { name: Some("Other".into()), default_branch: Some("a..b".into()), ..now.clone() },
+    ] {
+        assert!(yard.core.set_own_settings(wrong).await.is_err());
+        assert_eq!(yard.core.own_settings().await.unwrap(), now, "nothing of it was written");
+    }
+}
+
+/// It counts for every program that uses Git, so it stands in the user's own file and is for this folder alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_is_trusted_for_one_folder() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[]);
+    yard.core.trust_owner(&root).await.unwrap();
+    yard.core.trust_owner(&root).await.unwrap();
+    let all = yard.git(&root, &["config", "--global", "--get-all", "safe.directory"]);
+    assert_eq!(all.lines().count(), 1, "{all}");
+    assert!(all.ends_with("lamp"), "{all}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

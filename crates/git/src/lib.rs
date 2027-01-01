@@ -31,6 +31,7 @@ mod owner;
 mod read;
 mod run;
 mod trust;
+mod unpushed;
 
 pub use failure::without_secrets;
 pub use ignored::IgnoredPaths;

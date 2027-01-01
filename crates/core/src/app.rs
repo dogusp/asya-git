@@ -23,9 +23,11 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     Event, Parts, Reply, Repo,
     command::Note,
+    faces::Faces,
     list::{self, Facts, Marks, RepositoryGroup},
     lock,
     questions::{self, Questions},
+    selection::Selection,
     services,
 };
 
@@ -46,6 +48,10 @@ pub(crate) struct Inner {
     pub(crate) writes: TaskTracker,
     pub(crate) repos: Mutex<HashMap<RepositoryId, Repo>>,
     turns: Mutex<HashMap<RepositoryId, Turns>>,
+    /// What is chosen for the next commit in each folder, as long as the app runs. What the user took out must not come back because they looked at another
+    /// repository.
+    pub(crate) selections: Mutex<HashMap<(RepositoryId, PathBuf), Arc<Selection>>>,
+    pub(crate) faces: Mutex<Faces>,
     /// The choice of the settings it was found for, and what was found.
     git: tokio::sync::Mutex<Option<(Option<PathBuf>, Git)>>,
     desk: OnceLock<Option<Desk>>,
@@ -142,6 +148,8 @@ impl Core {
             writes: TaskTracker::new(),
             repos: Mutex::default(),
             turns: Mutex::default(),
+            selections: Mutex::default(),
+            faces: Mutex::default(),
             git: tokio::sync::Mutex::default(),
             desk: OnceLock::new(),
         }))
@@ -226,39 +234,10 @@ impl Core {
         account: Option<AccountId>,
         stop: CancellationToken,
     ) -> Result<RepositoryId, Failure> {
-        let git = self.0.git().await?;
-        let accounts: Vec<_> = self.0.parts.store.state().accounts().iter().map(|saved| saved.account.clone()).collect();
-        let account = account.or_else(|| services::account_for(None, std::slice::from_ref(&request.address), &accounts));
-        let ssh = git.ssh_version().await.map_or(Ssh::Missing, |text| Ssh::read(&text));
-        let attended = questions::attend(&self.0, &git, None, account.clone(), vec![request.address.clone()], ssh, true)?;
-        let (sender, mut progress) = mpsc::unbounded_channel();
-        let control = Control {
-            cancel: stop,
-            progress: Some(sender),
-            asking: attended.as_ref().map(|attended| attended.asking.clone()),
-            folders: false,
-        };
+        let account = account.or_else(|| services::account_for(None, std::slice::from_ref(&request.address), &self.accounts()));
         let address = request.address.clone();
         let is_folder = address.transport() == Transport::Local;
-        let tell = Arc::clone(&self.0.parts.tell);
-        let folder = self
-            .written(async move {
-                let _attended = attended;
-                let mut work = std::pin::pin!(git.clone_repository(&request, &control));
-                let mut told: Option<Instant> = None;
-                loop {
-                    tokio::select! {
-                        folder = &mut work => break folder,
-                        Some(progress) = progress.recv() => {
-                            if told.is_none_or(|told| told.elapsed() >= PROGRESS) {
-                                told = Some(Instant::now());
-                                tell(Event::Cloning(number, progress));
-                            }
-                        }
-                    }
-                }
-            })
-            .await?;
+        let folder = self.clone_into(number, request, account.clone(), stop).await?;
         let id = self.add(&folder).await?;
         self.0.change_saved(id, |saved| {
             saved.remote = Some(address);
@@ -270,8 +249,82 @@ impl Core {
         Ok(id)
     }
 
+    /// The clone alone. The list knows nothing of it yet.
+    async fn clone_into(
+        &self,
+        number: u64,
+        request: CloneRequest,
+        account: Option<AccountId>,
+        stop: CancellationToken,
+    ) -> Result<PathBuf, Failure> {
+        let git = self.0.git().await?;
+        let ssh = git.ssh_version().await.map_or(Ssh::Missing, |text| Ssh::read(&text));
+        let attended = questions::attend(&self.0, &git, None, account, vec![request.address.clone()], ssh, true)?;
+        let (sender, mut progress) = mpsc::unbounded_channel();
+        let control = Control {
+            cancel: stop,
+            progress: Some(sender),
+            asking: attended.as_ref().map(|attended| attended.asking.clone()),
+            folders: false,
+        };
+        let tell = Arc::clone(&self.0.parts.tell);
+        self.written(async move {
+            let mut work = std::pin::pin!(git.clone_repository(&request, &control));
+            let mut told: Option<Instant> = None;
+            let folder = loop {
+                tokio::select! {
+                    folder = &mut work => break folder,
+                    Some(progress) = progress.recv() => {
+                        if told.is_none_or(|told| told.elapsed() >= PROGRESS) {
+                            told = Some(Instant::now());
+                            tell(Event::Cloning(number, progress));
+                        }
+                    }
+                }
+            };
+            if let Some(attended) = attended {
+                attended.finish().await;
+            }
+            folder
+        })
+        .await
+    }
+
+    /// Clones a repository of the list again whose folder is gone: from where it was cloned before, into the same folder. Its name here and what was chosen for it
+    /// stay. Progress and failures are those of [`Core::clone_repository`].
+    ///
+    /// # Errors
+    /// `NotFound` if nobody knows where it came from, `Exists` if there is something in the folder: then it is found again with [`Core::locate`].
+    pub async fn clone_again(&self, number: u64, id: RepositoryId, stop: CancellationToken) -> Result<(), Failure> {
+        let saved = self.0.saved(id)?;
+        // A folder may have been named by the configuration of a stranger's repository. Only one that the user chose is cloned.
+        let address = saved.remote.filter(|address| saved.folder_remotes || address.transport() != Transport::Local);
+        let address = address.ok_or_else(|| Failure::new(FailureKind::NotFound))?;
+        let request = CloneRequest { address: address.clone(), folder: saved.folder, branch: None, submodules: true };
+        let (account, folder) = (saved.account.map(|choice| choice.id), request.folder.clone());
+        // One that was chosen for it is of another server if the remote was changed later.
+        let account = services::account_at(account.as_ref(), std::slice::from_ref(&address), &self.accounts());
+        // A worktree that lay elsewhere knows nothing of the new one.
+        let _one = self.0.turns(id).opens.lock_owned().await;
+        self.clone_into(number, request, account, stop).await?;
+        // One that was open when the folder went knows only the old repository.
+        let open = lock(&self.0.repos).get(&id).cloned();
+        if let Some(repo) = open {
+            repo.leave();
+        }
+        self.0.change_saved(id, |saved| {
+            saved.folder = folder;
+            (saved.last_worktree, saved.main_worktree, saved.missing) = (None, None, false);
+        });
+        (self.0.parts.tell)(Event::List);
+        Ok(())
+    }
+
     /// Runs what writes to its end, even if whoever asked is gone.
-    async fn written<A: Send + 'static>(&self, work: impl Future<Output = Result<A, Failure>> + Send + 'static) -> Result<A, Failure> {
+    pub(crate) async fn written<A: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<A, Failure>> + Send + 'static,
+    ) -> Result<A, Failure> {
         self.0.writes.spawn(work).await.map_err(|error| fell(&error))?
     }
 
@@ -282,28 +335,40 @@ impl Core {
         }
         self.0.parts.store.change_state(|state| state.remove_repository(id));
         lock(&self.0.facts).remove(&id);
+        lock(&self.0.selections).retain(|(of, _), _| *of != id);
         (self.0.parts.tell)(Event::List);
     }
 
-    /// Moves the folder of a repository to the trash and takes it from the list.
+    /// Moves the folder of a repository to the trash and takes it from the list. What writes in it goes on to its end first.
     ///
     /// # Errors
-    /// `NoTrash` if it did not go: it stays in the list then.
+    /// `NoTrash` if it did not go: it stays in the list then, and open if it was. Should the system delete it instead, that comes as [`Event::Background`].
     pub async fn trash_folder(&self, id: RepositoryId) -> Result<(), Failure> {
         let folder = self.0.saved(id)?.folder;
-        // Nothing of it is read or watched while it goes.
-        if let Some(repo) = lock(&self.0.repos).remove(&id) {
-            repo.stop();
-        }
-        let trash = Arc::clone(&self.0.parts.trash);
-        let outcome = self.written(async move { Ok(trash(vec![folder]).await) }).await?;
-        match outcome.stayed.first() {
-            Some(stayed) => Err(Failure::with_details(FailureKind::NoTrash, stayed.why.to_string())),
-            None => {
-                self.remove(id);
-                Ok(())
+        let (core, turns) = (self.clone(), self.0.turns(id));
+        let work = async move {
+            let _opens = turns.opens.lock_owned().await;
+            let _writes = turns.writes.lock_owned().await;
+            // Windows moves no folder that is watched.
+            let open = lock(&core.0.repos).get(&id).cloned();
+            if let Some(repo) = &open {
+                repo.stop_following().await;
             }
-        }
+            let outcome = (core.0.parts.trash)(vec![folder]).await;
+            if let Some(stayed) = outcome.stayed.first() {
+                if let Some(repo) = &open {
+                    repo.start_following();
+                }
+                return Err(Failure::with_details(FailureKind::NoTrash, stayed.why.to_string()));
+            }
+            core.remove(id);
+            if !outcome.deleted.is_empty() {
+                let text = "The system deleted the folder for good instead of moving it to the trash.";
+                (core.0.parts.tell)(Event::Background(None, Failure::with_details(FailureKind::Unknown, text)));
+            }
+            Ok(())
+        };
+        self.written(work).await
     }
 
     /// Gives a repository another name in this app; none gives it that of its folder again.
@@ -591,6 +656,22 @@ mod tests {
             sparse: false,
             partial: false,
         }
+    }
+
+    /// A folder that goes while something writes in it would be in the trash with half of that.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_goes_to_the_trash_after_what_writes_in_it() {
+        let yard = crate::common::yard();
+        let root = yard.boat("lamp", &[]);
+        let id = yard.open(&root).await.id();
+        let writes = yard.core.0.turns(id).writes;
+        let writing = writes.lock().await;
+        let mut going = std::pin::pin!(yard.core.trash_folder(id));
+        assert!(timeout(Duration::from_millis(50), &mut going).await.is_err());
+        assert!(root.exists());
+        drop(writing);
+        assert_eq!(going.await, Ok(()));
+        assert!(!root.exists() && yard.core.repositories("").is_empty());
     }
 
     /// Whenever it is given up, no watch and no question goes on.

@@ -27,6 +27,16 @@ use tokio_util::sync::CancellationToken;
 /// Nobody listens there.
 const NOWHERE: &str = "http://127.0.0.1:9";
 
+/// What a test may have otherwise than all others.
+pub struct Setting<'a> {
+    /// What stands in for the services.
+    pub service: &'a str,
+    /// Without one, nothing goes to the trash.
+    pub has_trash: bool,
+    /// The program that git and ssh ask with.
+    pub helper: Option<PathBuf>,
+}
+
 pub struct Yard {
     pub core: Core,
     pub store: Arc<Store>,
@@ -41,6 +51,10 @@ pub fn yard() -> Yard {
 }
 
 pub fn yard_with(service: &str, has_trash: bool) -> Yard {
+    yard_of(&Setting { service, has_trash, helper: None })
+}
+
+pub fn yard_of(setting: &Setting<'_>) -> Yard {
     let folder = tempfile::tempdir().unwrap();
     let at = |name: &str| folder.path().join(name);
     fs::write(
@@ -51,8 +65,14 @@ pub fn yard_with(service: &str, has_trash: bool) -> Yard {
     .unwrap();
     fs::write(at("system"), "").unwrap();
     fs::create_dir(at("trash")).unwrap();
+    begun(folder, setting, Arc::new(MemoryStore::new()))
+}
+
+/// The app starts over what stands in this folder.
+fn begun(folder: TempDir, setting: &Setting<'_>, secrets: Arc<MemoryStore>) -> Yard {
+    let at = |name: &str| folder.path().join(name);
     let store = Arc::new(Store::open(&at("settings"), &at("state")).unwrap().store);
-    let (secrets, events) = (Arc::new(MemoryStore::new()), Arc::<Mutex<Vec<Event>>>::default());
+    let events = Arc::<Mutex<Vec<Event>>>::default();
     let heard = Arc::clone(&events);
     let install = Install { system_config: Some(at("system")), global_config: Some(at("config")), ..Install::default() };
     let second = Duration::from_millis(5);
@@ -60,12 +80,12 @@ pub fn yard_with(service: &str, has_trash: bool) -> Yard {
     let core = Core::new(Parts {
         store: Shelf::from(Arc::clone(&store)),
         install,
-        helper: None,
+        helper: setting.helper.clone(),
         secrets: Arc::clone(&secrets) as Arc<dyn asya_for_git_system::secrets::SecretStore>,
-        web: Web::stand_in(servers, service, second).unwrap(),
-        network: Network::stand_in(service, second).unwrap(),
+        web: Web::stand_in(servers, setting.service, second).unwrap(),
+        network: Network::stand_in(setting.service, second).unwrap(),
         versions: Versions::new().unwrap(),
-        trash: trash(has_trash.then(|| at("trash"))),
+        trash: trash(setting.has_trash.then(|| at("trash"))),
         tell: Arc::new(move |event| heard.lock().unwrap().push(event)),
     });
     Yard { core, store, secrets, events, folder }
@@ -90,6 +110,23 @@ fn trash(folder: Option<PathBuf>) -> Trash {
 }
 
 impl Yard {
+    /// The app ends and starts again. Only what it wrote is there then, and the credential store.
+    pub async fn again(self) -> Self {
+        self.core.settle().await;
+        self.store.settle().await.unwrap();
+        let Self { core, store, secrets, events, folder } = self;
+        // The folder has no second store while the first one is there.
+        let gone = Arc::downgrade(&store);
+        drop((core, store, events));
+        let ended = async {
+            while gone.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), ended).await.unwrap();
+        begun(folder, &Setting { service: NOWHERE, has_trash: true, helper: None }, secrets)
+    }
+
     pub fn path(&self, name: &str) -> PathBuf {
         let folder = self.folder.path();
         if cfg!(windows) { folder.join(name) } else { folder.canonicalize().unwrap().join(name) }
@@ -137,6 +174,23 @@ impl Yard {
                 repo
             }
         }
+    }
+
+    /// Waits until this is so.
+    pub async fn until(&self, mut is_so: impl FnMut() -> bool) {
+        let so = async {
+            while !is_so() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        assert!(tokio::time::timeout(Duration::from_secs(20), so).await.is_ok(), "{:?}", self.events.lock().unwrap());
+    }
+
+    /// Adds to the user's configuration of git.
+    pub fn configure(&self, text: &str) {
+        let file = self.path("config");
+        let before = fs::read_to_string(&file).unwrap();
+        fs::write(file, before + text).unwrap();
     }
 
     pub fn heard(&self, event: &Event) -> bool {

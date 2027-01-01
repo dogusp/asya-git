@@ -10,7 +10,7 @@ use asya_for_git_model::{FailureKind, RepoPath};
 use asya_for_git_watch::{self as watch, Changes, Event as Seen, Ignores, Options, Watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
-use crate::{Command, Event, Part, Repo, lock, repo::kind_name};
+use crate::{Command, Event, Repo, lock, repo::kind_name};
 
 /// What is ignored is asked at most this often while files come and go. It takes as long as a look at the status.
 const IGNORED_EVERY: Duration = Duration::from_secs(30);
@@ -136,7 +136,7 @@ impl Repo {
             Err(failure) => self.tell(Event::Background(Some(self.0.id), failure)),
         }
         if [Changes::REFS, Changes::HEAD, Changes::WORKTREES].into_iter().any(|kind| changes.contains(kind)) {
-            self.tell(Event::Changed(self.0.id, Part::Refs));
+            self.look_at_branches().await;
         }
         true
     }
@@ -198,6 +198,50 @@ mod tests {
         assert!(is_fetch_due(None, true) && is_fetch_due(Some(FETCH_EVERY), true));
         assert!(!is_fetch_due(Some(FETCH_EVERY - Duration::from_secs(1)), true));
         assert!(!is_fetch_due(None, false));
+    }
+
+    /// A build writes thousands of files that git ignores. None of them is a reason to look at the repository.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_git_ignores_wakes_nobody() {
+        let yard = crate::common::yard();
+        let root = yard.boat("lamp", &[(".gitignore", "build/\n"), ("a", "one\n")]);
+        std::fs::create_dir(root.join("build")).unwrap();
+        std::fs::write(root.join("build/0"), "0").unwrap();
+        let repo = yard.open(&root).await;
+        // Until the watch is there and has nothing more to say about the start.
+        let mut before = 0;
+        while before != repo.looks() {
+            before = repo.looks();
+            sleep(Duration::from_secs(3)).await;
+        }
+        for number in 1..200 {
+            std::fs::write(root.join(format!("build/{number}")), "0").unwrap();
+        }
+        sleep(Duration::from_secs(3)).await;
+        assert_eq!(repo.looks(), before);
+        std::fs::write(root.join("a"), "two\n").unwrap();
+        yard.until(|| repo.status().is_some_and(|status| !status.is_clean())).await;
+    }
+
+    /// Where the system does not tell of changes, they are found all the same, a while later.
+    #[tokio::test]
+    async fn without_a_watch_it_is_looked_now_and_then() {
+        let yard = crate::common::yard();
+        let root = yard.boat("lamp", &[("a", "one\n")]);
+        let repo = yard.open(&root).await;
+        repo.stop_following().await;
+        std::fs::write(root.join("a"), "two\n").unwrap();
+        assert!(repo.status().unwrap().is_clean());
+        tokio::time::pause();
+        let looking = tokio::spawn({
+            let repo = repo.clone();
+            async move { repo.look_now_and_then().await }
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Options::default().poll + Duration::from_millis(1)).await;
+        tokio::time::resume();
+        yard.until(|| !repo.status().unwrap().is_clean()).await;
+        looking.abort();
     }
 
     #[tokio::test(start_paused = true)]

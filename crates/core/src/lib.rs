@@ -15,11 +15,15 @@ mod command;
 mod diff_view;
 mod doing;
 mod event;
+mod faces;
 mod list;
 mod outside;
+mod own_settings;
 mod parts;
 mod polling;
+mod possible;
 mod questions;
+mod reaching;
 mod reading;
 mod repo;
 mod selection;
@@ -50,14 +54,16 @@ pub use asya_for_git_services::{Checks, Mark as PageMark, Page, Picture, Place, 
 pub use self::{
     app::{Added, Core, Opening, TrustQuestion},
     arrival::Arrival,
-    branches::{BranchList, BranchRow},
+    branches::{BranchList, BranchRow, Branches},
     changes::{ChangeFilter, ChangeRow, Changes},
     command::{Ask, Command, CommitOptions, Done, Note, Outcome, Waiting},
     diff_view::{DiffCell, DiffLook, DiffRow, DiffView},
     event::{Event, Part},
     list::{Marks, RepositoryGroup, RepositoryRow},
+    own_settings::OwnSettings,
     parts::{Parts, Shelf, Tell, Trash},
     polling::News,
+    possible::{Action, Possible},
     questions::Reply,
     reading::{CommitRow, DiffWish, History, HistoryOf, Pictures, Replaced},
     repo::{Repo, Running},

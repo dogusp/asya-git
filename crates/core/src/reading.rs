@@ -18,7 +18,7 @@ use asya_for_git_store::Draft;
 
 use crate::{
     Changes, Event, Part, Repo,
-    branches::{self, BranchList},
+    branches::{self, BranchList, Branches},
     changes::ChangeFilter,
     diff_view::{DiffLook, DiffView},
     lock,
@@ -142,11 +142,21 @@ impl Repo {
         Some(Changes::new(status, selection, filter))
     }
 
+    /// The same list, filtered beside the thread that draws: for a text that is typed, as there can be a hundred thousand files.
+    ///
+    /// # Errors
+    /// Only if the app ends.
+    pub async fn filtered_changes(&self, filter: ChangeFilter) -> Result<Option<Changes>, Failure> {
+        let repo = self.clone();
+        tokio::task::spawn_blocking(move || repo.changes(&filter)).await.map_err(|error| crate::app::fell(&error))
+    }
+
     fn change_selection(&self, change: impl FnOnce(&mut crate::selection::Selection, &Status)) {
         {
             let mut now = lock(&self.0.now);
             let Some(status) = now.status.clone() else { return };
             change(Arc::make_mut(&mut now.selection), &status);
+            self.remember_selection(&now);
         }
         self.tell(Event::Changed(self.0.id, Part::Status));
     }
@@ -195,10 +205,11 @@ impl Repo {
         };
         if *compared == Compared::WorkingTree
             && let [one] = diffs.as_slice()
+            && one.lines_can_be_chosen()
         {
-            if one.lines_can_be_chosen() {
-                Arc::make_mut(&mut lock(&self.0.now).selection).follow_diff(&file.path, Some(one));
-            }
+            let mut now = lock(&self.0.now);
+            Arc::make_mut(&mut now.selection).follow_diff(&file.path, Some(one));
+            self.remember_selection(&now);
         }
         let made = tokio::task::spawn_blocking(move || {
             diffs.into_iter().map(|diff| DiffView::new(diff, whole.clone(), wish.look)).collect::<Vec<_>>()
@@ -260,25 +271,18 @@ impl Repo {
             HistoryOf::Ahead(other) => range(other, &Revision::Head),
         };
         let ids = self.read(|repository| async move { repository.history(from, HISTORY).await }).await?;
-        let not_pushed = match self.pushed_to().await {
-            Some(there) => {
-                let only_here = &range(&there, &Revision::Head);
-                self.read(|repository| async move { repository.history(only_here, HISTORY).await }).await?
-            }
-            None => Vec::new(),
+        let not_pushed = if !ids.is_empty() && self.knows_a_remote().await {
+            self.read(|repository| async move { repository.on_no_remote(from, HISTORY).await }).await?
+        } else {
+            Vec::new()
         };
         Ok(History { ids: ids.into(), not_pushed: Arc::new(not_pushed.into_iter().collect()) })
     }
 
-    /// Where the commits of the branch are at a remote: in the branch it follows, or else in the default one. None if nothing is known of a remote.
-    async fn pushed_to(&self) -> Option<Revision> {
-        let upstream = self.status()?.upstream.clone().filter(|upstream| upstream.exists);
-        if let Some(upstream) = upstream {
-            return Some(Revision::Ref(upstream.branch.to_ref_at(&upstream.remote)));
-        }
-        let remote = self.remote()?.name;
-        let refs = self.read(|repository| async move { repository.refs().await }).await.ok()?;
-        refs.defaults.into_iter().find(|name| name.branch_at(&remote).is_some()).map(Revision::Ref)
+    /// Whether a branch of any remote is known here. Without one nothing is marked as not pushed: it goes without saying.
+    async fn knows_a_remote(&self) -> bool {
+        let refs = self.read(|repository| async move { repository.refs().await }).await;
+        refs.is_ok_and(|refs| refs.branches.iter().any(|branch| branch.reference.branch().is_none()))
     }
 
     /// The rows of a list from one on, as many as there are up to `count`.
@@ -301,19 +305,38 @@ impl Repo {
         self.read(|repository| async move { repository.signature(commit).await }).await
     }
 
-    /// The branches with `text` in their names.
+    /// The branches with `text` in their names. While the user types, [`Repo::all_branches`] is asked once and [`Branches::matching`] for each letter.
     ///
     /// # Errors
     /// What `git` says.
     pub async fn branches(&self, text: &str) -> Result<BranchList, Failure> {
+        Ok(self.all_branches().await?.matching(text))
+    }
+
+    /// All branches, to be filtered without asking again. They are taken anew after [`Part::Refs`].
+    ///
+    /// # Errors
+    /// What `git` says.
+    pub async fn all_branches(&self) -> Result<Branches, Failure> {
+        let look = self.next_look();
         let refs = self.read(|repository| async move { repository.refs().await }).await?;
         let stashes = self.stashes().await?;
-        let Some(status) = self.status() else { return Ok(BranchList::default()) };
-        let state = self.0.core.parts.store.state();
-        let recent = state.repository(self.0.id).map(|saved| saved.recent_branches()).unwrap_or_default();
-        let names: Vec<_> = self.remotes().into_iter().map(|remote| remote.name).collect();
-        let default = branches::default_of(&refs, self.remote().as_ref().map(|remote| &remote.name));
-        Ok(branches::listed(&refs, &status.head, &names, default, recent, &stashes, text))
+        let Some(status) = self.status() else { return Ok(Branches::default()) };
+        let branches = {
+            let state = self.0.core.parts.store.state();
+            let recent = state.repository(self.0.id).map(|saved| saved.recent_branches()).unwrap_or_default();
+            let names: Vec<_> = self.remotes().into_iter().map(|remote| remote.name).collect();
+            let default = branches::default_of(&refs, self.remote().as_ref().map(|remote| &remote.name));
+            Branches::new(&refs, &status.head, &names, default, recent, &stashes)
+        };
+        self.keep_branches(look, &branches);
+        Ok(branches)
+    }
+
+    /// The branches as they were read last, for a list that opens at once. None until they were read.
+    #[must_use]
+    pub fn known_branches(&self) -> Option<Branches> {
+        lock(&self.0.now).branches.clone()
     }
 
     /// The tags.

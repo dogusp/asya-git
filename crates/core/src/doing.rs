@@ -19,6 +19,7 @@ use crate::{
     Ask, Command, CommitOptions, Done, Note, Outcome, Repo, Trash, Waiting,
     command::{commits_of, files_of, short},
     lock,
+    reaching::Line,
     selection::Selection,
 };
 
@@ -129,6 +130,12 @@ pub(crate) struct Taken {
     draft: Option<Draft>,
 }
 
+impl Taken {
+    pub(crate) fn status(&self) -> Option<&Status> {
+        self.status.as_deref()
+    }
+}
+
 impl Repo {
     /// What is seen now, for a command that is given now.
     pub(crate) fn taken(&self) -> Taken {
@@ -138,7 +145,14 @@ impl Repo {
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm for each command, and none can be forgotten")]
-    pub(crate) async fn perform(&self, command: &Command, taken: &Taken, git: &Repository, control: &Control) -> Result<Outcome, Failure> {
+    pub(crate) async fn perform(
+        &self,
+        command: &Command,
+        taken: &Taken,
+        line: &Line,
+        git: &Repository,
+        control: &Control,
+    ) -> Result<Outcome, Failure> {
         match command {
             Command::Commit(text, options) => self.commit(text, options, taken, git, control).await,
             Command::UndoCommit(seen) => {
@@ -289,7 +303,7 @@ impl Repo {
                 said(format!("Deleted the tag {name}."), Some(git.delete_tag(name, remote.as_ref(), control).await?))
             }
             Command::TakeBack(number) => said("It was taken back.", git.take_back(*number, control).await?),
-            Command::Fetch(only) => self.fetch(only.as_ref(), git, control).await,
+            Command::Fetch(only) => self.fetch(only.as_ref(), git, line).await,
             Command::Pull(how) => {
                 let pulled = git.pull(*how, control).await?;
                 self.was_fetched();
@@ -417,11 +431,18 @@ impl Repo {
         Ok(Outcome::Done(Done { words: words.into(), notes, ..Done::default() }))
     }
 
-    async fn fetch(&self, only: Option<&RemoteName>, git: &Repository, control: &Control) -> Result<Outcome, Failure> {
-        let fetched = git.fetch(only, true, control).await?;
-        let all = fetched.len();
-        let mut failed: Vec<_> = fetched.into_iter().filter_map(|one| Some((one.remote, one.failure?))).collect();
-        if all > 0 && failed.len() == all {
+    async fn fetch(&self, only: Option<&RemoteName>, git: &Repository, line: &Line) -> Result<Outcome, Failure> {
+        let remotes: Vec<_> = git.remotes().await?.into_iter().filter(|remote| only.is_none_or(|only| remote.name == *only)).collect();
+        let mut failed = Vec::new();
+        for remote in &remotes {
+            let (control, attended) = line.to(self, remote.fetch.iter().cloned().collect(), true)?;
+            let fetched = git.fetch(Some(&remote.name), true, &control).await;
+            if let Some(attended) = attended {
+                attended.finish().await;
+            }
+            failed.extend(fetched?.into_iter().filter_map(|one| Some((one.remote, one.failure?))));
+        }
+        if !remotes.is_empty() && failed.len() == remotes.len() {
             return Err(failed.remove(0).1);
         }
         self.was_fetched();

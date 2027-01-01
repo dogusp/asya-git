@@ -42,7 +42,8 @@ pub(crate) struct Selection {
     others: HashMap<RepoPath, Picking>,
     /// A file that appears is chosen, unless the user switched all off.
     new_files_out: bool,
-    known: HashSet<RepoPath>,
+    /// Shared, as a selection is copied for every list that is drawn.
+    known: Arc<HashSet<RepoPath>>,
 }
 
 impl Selection {
@@ -55,7 +56,7 @@ impl Selection {
                 self.others.insert(path.clone(), Picking::Nothing);
             }
         }
-        self.known = now;
+        self.known = Arc::new(now);
         if self.known.is_empty() {
             self.new_files_out = false;
         }

@@ -271,6 +271,31 @@ async fn the_button_follows_the_branch_to_its_remote() {
     assert!(repo.fetched().is_some());
 }
 
+/// Commits run while another program writes and the watch looks: nothing goes into a commit that was not seen, and at the end the list is right.
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_and_the_watch_do_not_disturb_each_other() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "0\n")]);
+    let repo = yard.open(&root).await;
+    for number in 1..=8 {
+        fs::write(root.join("a"), format!("{number}\n")).unwrap();
+        repo.refresh().await.unwrap();
+        let commit = commit(&number.to_string());
+        let (committed, ()) = tokio::join!(run(&repo, commit), async {
+            tokio::task::yield_now().await;
+            fs::write(root.join(format!("later-{number}")), "later\n").unwrap();
+        });
+        committed.unwrap();
+        // What came meanwhile is left out of the next one.
+        repo.refresh().await.unwrap();
+        repo.choose(&[path(&format!("later-{number}"))], false);
+    }
+    assert_eq!(yard.git(&root, &["log", "--format=%s"]), "8\n7\n6\n5\n4\n3\n2\n1\nfirst");
+    assert_eq!(yard.git(&root, &["log", "--format=", "--name-only", "-8"]).lines().filter(|line| *line != "a").count(), 0);
+    yard.until(|| repo.status().is_some_and(|status| status.changes.len() == 8)).await;
+    assert_eq!(repo.changes(&ChangeFilter::default()).unwrap().chosen(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_stopped_before_it_began_does_nothing() {
     let yard = yard();

@@ -9,15 +9,21 @@ The only way from the interface to a repository or a service. No Qt in here.
 - **Reading** is an async method. Clone the handle into the future: `asking.ask(thread, async move { repo.branches(&text).await }, |object, answer| …)`.
   It can be dropped at any time. A method without `async` answers from memory and may be called on Qt's thread.
 - **Changing** is a `Command` for `Repo::run`, through `asking::work(command.words(), thread, move |stop| async move { repo.run(command, stop).await }, …)`. Commands of a
-  repository wait for each other. `clone_repository`, `create`, `publish`, `fork` and `trash_folder` also write: they go through `asking::work` as well.
+  repository wait for each other. `clone_repository`, `create`, `clone_again`, `publish`, `fork` and `trash_folder` also write: they go through `asking::work` as well.
 - **The answer** is `Outcome::Done` (banner `words`, the way back `undo` for `Command::TakeBack`, `notes`, which are **always shown**, and
   sometimes an `ask` for what is left: then the dialog opens as well), `Outcome::Ask` (open the dialog; `ReplaceStash` and `NoTrash` carry the command that is run
   after a yes, for the others the same command is run again with the answer in it), or a `Failure` with its ways out, for `notices::failed`. The status was looked at anew by then: after
   `ChangedMeanwhile` the list is right again, and the user is told to look at it.
 - **What the user saw** goes into the command: `Push`, `ForcePush` and `Publish` carry the branch (`Repo::branch`), `GoOn`, `Skip` and `GiveUp` what waits
   (`Repo::waiting`), `CommitOptions::amend` the commit the box was filled from. Take them when the dialog opens. If it is another by then, the answer is
-  `ChangedMeanwhile`. A commit takes the files and lines that are chosen when `run` begins, and what is typed while it runs stays.
+  `ChangedMeanwhile`. A commit takes the files and lines that are chosen when `run` begins, and what is typed while it runs stays. What was
+  taken out of the commit stays out as long as the app runs, also if another repository or worktree was open in between.
 - **A `Repo` is one folder** and never becomes another worktree. If that folder is gone, everything answers `RepositoryGone` and `Event::Gone` comes.
+- **What is possible** is decided here: `repo.possible()` answers from memory for every menu entry, key and button (`Action`), with the reason if it is not, and the name of
+  the default branch for "Update from **main**". Take it anew at `Changed` (any part), `Running` and `Accounts`. An entry that is no `Action` needs nothing but an open
+  repository, or not even that. "Create pull request" of a branch that the remote does not have publishes it first: that is the screen's part.
+- **Filters while typing:** `all_branches` once and `Branches::matching(text)` for each letter; `known_branches` is there at once, for a foldout that opens.
+  `filtered_changes(filter)` does the same as `changes` beside Qt's thread.
 - **Events** say what is another than before; ask again for what is on the screen. `Event::Changed(id, part)` of a repository that is not shown is passed over.
 - All names, messages and paths are plain text.
 
@@ -25,14 +31,15 @@ The only way from the interface to a repository or a service. No Qt in here.
 
 | Screen (docs/DESIGN.md) | Asks | Does | Hears |
 | --- | --- | --- | --- |
-| Toolbar §3 | `remote_button`, `running`, `fetched`, `status`, `folder` | `Fetch`, `Pull`, `Push`, `ForcePush` after `force_push`, `Publish`; `Repo::publish` from its dialog | `Changed(Status)`, `Running` |
+| Menus §9 | `possible` | | `Changed`, `Running`, `Accounts` |
+| Toolbar §3 | `remote_button`, `running`, `unanswered` (git at a Flatpak's host does not answer), `fetched`, `status`, `folder` | `Fetch`, `Pull`, `Push`, `ForcePush` after `force_push`, `Publish`; `Repo::publish` from its dialog | `Changed(Status)`, `Running` |
 | Changes §3 | `changes(filter)` and `Changes::window`, `draft`, `identity`, `rules`, `people`, `issues` | `choose`, `choose_all`, `keep_draft`; `Commit`, `UndoCommit`, `Discard`, `Ignore` | `Changed(Status)` |
 | Diff §3 | `diff`, `DiffView::window`, `chosen_lines`, `pictures`; `DiffView::search` on a thread of its own | `choose_lines`, `DiffView::expand`, the command of `DiffView::discard` | `Changed(Status)` |
-| History §3 | `history`, `commits` by window, `files`, `diff`, `signature`, `look_ahead`, `tags` | `CherryPick`, `Revert`, `Rewrite`, `Reset`, `CreateTag`, `DeleteTag`, `Switch` to a commit | `Changed(Refs)` |
+| History §3 | `history`, `commits` by window, `files`, `diff`, `signature`, `look_ahead`, `tags`, `author_picture(commit)`, one question for each author | `CherryPick`, `Revert`, `Rewrite`, `Reset`, `CreateTag`, `DeleteTag`, `Switch` to a commit | `Changed(Refs)` |
 | Nothing to commit §3 | `remote_button`, `stashes`, `pull_request_here` | as the toolbar; `open_in_editor`, `show_in_folder`, `open_page` | `Changed(Status)` |
-| Repositories §4 | `Core::repositories(text)`; `look_at_all` in the background | `Core::open`, `remove`, `rename`, `locate`, `trash_folder` | `List` |
+| Repositories §4 | `Core::repositories(text)`; `look_at_all` in the background | `Core::open`, `remove`, `rename`, `locate`, `clone_again` of one that is missing and has a `remote`, `trash_folder` | `List` |
 | Worktrees §4 | `worktrees`, `leaving` | `Core::open_worktree`, `AddWorktree`, `RemoveWorktree`, `MoveWorktree`, `LockWorktree`, `PruneWorktrees` | `Changed(Refs)` |
-| Branches §4 | `branches(text)`, `look_ahead` | `Switch`, `CreateBranch`, `RenameBranch`, `DeleteBranch`, `Merge`, `Rebase` | `Changed(Refs)` |
+| Branches §4 | `known_branches`, `all_branches`, `look_ahead` | `Switch`, `CreateBranch`, `RenameBranch`, `DeleteBranch`, `Merge`, `Rebase` | `Changed(Refs)` |
 | Pull requests §4 | `pull_requests(mark)`, `checks`, `talk`, `branch_of`, `new_pull_request_page` | `CheckOutPullRequest`, `run_again` | `Changed(Service)` |
 | Clone, create, add §5 | `repositories_of(account, mark)` | `clone_repository`, `create`, `add` | `Cloning(number, …)` |
 | Publish, fork §5 | `owners`, `abilities`; `can_push` of a repository is none where the service does not say it | `Repo::publish`, `Repo::fork`, `set_fork_use` | |
@@ -45,12 +52,12 @@ The only way from the interface to a repository or a service. No Qt in here.
 | Notifications §6 | | the app's own `Notifier` shows a `News` while the window is not looked at; a click opens its `page` | `News` |
 | Started for a folder or an address | `Core::arrived(request)` from `arrivals::open_with` | what the `Arrival` says: open, offer to create, or the clone dialog with the address in it | |
 | New version §6 | `Core::new_version(false)` at the start and once a day, `true` for "Look now" | `open_page(page)` | |
-| Settings §6 | `accounts`, `git`, `identity`, `setting`, `remotes`, `account` | `sign_out`, `permissions_page`, `look_for_git_again`, `Set`, `ChangeRemote`, `use_account` | `Accounts`, `Changed(Settings)` |
+| Settings §6, first start §7 | `Core::own_settings` (name, address, first branch; no repository needed), `accounts`, `git`, `identity`, `setting`, `remotes`, `account` | `Core::set_own_settings`, `sign_out`, `permissions_page`, `look_for_git_again`, `Set`, `ChangeRemote`, `use_account` | `Accounts`, `Changed(Settings)` |
 
 `Page::left_out`, `Checks::is_partial` and `Rules::is_partial` are shown: "3 more can't be shown", "Not all checks are told".
 
 ## What is where
 
-`app.rs` the list, opening, trust, `git`, the end · `repo.rs` one repository, its worker · `watching.rs` its watch and the fetch now and then · `reading.rs` questions to it · `doing.rs` each command ·
-`services.rs` accounts and services · `polling.rs` news of pull requests · `questions.rs` what `git` and `ssh` ask · `outside.rs` other programs · `arrival.rs` what the app was started for · `version.rs` new versions · `selection.rs`, `changes.rs`, `diff_view.rs`, `branches.rs`,
+`app.rs` the list, opening, trust, `git`, the end · `repo.rs` one repository, its worker · `watching.rs` its watch and the fetch now and then · `reaching.rs` which addresses a command goes to and whose sign-in goes along · `reading.rs` questions to it · `doing.rs` each command ·
+`services.rs` accounts and services · `polling.rs` news of pull requests · `possible.rs` what makes sense now · `own_settings.rs` the user's own configuration of Git · `faces.rs` pictures of authors · `questions.rs` what `git` and `ssh` ask · `outside.rs` other programs · `arrival.rs` what the app was started for · `version.rs` new versions · `selection.rs`, `changes.rs`, `diff_view.rs`, `branches.rs`,
 `list.rs`, `toolbar.rs` pure view data · `parts.rs` what a test puts something else in the place of.

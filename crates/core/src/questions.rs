@@ -4,6 +4,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use asya_for_git_auth::{AuthError, Pass};
@@ -11,7 +12,8 @@ use asya_for_git_git::{Asking, Git};
 use asya_for_git_helper::{About, Answer, Event as Asked, KeyFile, Question, Run, Ssh};
 use asya_for_git_model::{AccountId, Failure, FailureKind, RemoteAddress, RepositoryId};
 use secrecy::SecretString;
-use tokio::task::AbortHandle;
+use tokio::{task::JoinHandle, time::timeout};
+use tokio_util::sync::CancellationToken;
 
 use crate::{Event, app::Inner, lock};
 
@@ -37,15 +39,30 @@ pub(crate) struct Questions {
     open: HashMap<u64, Question>,
 }
 
+/// What git said at its end is waited for this long. A sign-in that is being renewed goes on by itself after that.
+const LAST_WORDS: Duration = Duration::from_secs(3);
+
 /// The way to ask, for one run of git. Nobody answers once this is dropped, and every question that is open then closes.
 pub(crate) struct Attended {
     pub(crate) asking: Asking,
-    task: AbortHandle,
+    /// The run has ended. What it said before is still heard.
+    over: CancellationToken,
+    task: JoinHandle<()>,
 }
 
 impl Drop for Attended {
     fn drop(&mut self) {
-        self.task.abort();
+        self.over.cancel();
+    }
+}
+
+impl Attended {
+    /// Git has ended. The last it said is mostly that it did not take the sign-in, and that has to be known before anybody tries again.
+    pub(crate) async fn finish(mut self) {
+        self.over.cancel();
+        if timeout(LAST_WORDS, &mut self.task).await.is_err() {
+            tracing::warn!("what git said at its end is still looked at");
+        }
     }
 }
 
@@ -80,14 +97,22 @@ pub(crate) fn attend(
         }
     };
     let asking = Asking { helper, address: run.address().to_owned(), key: run.key().clone(), settings };
-    let task = tokio::spawn(listen(Arc::clone(core), repository, run, asks)).abort_handle();
-    Ok(Some(Attended { asking, task }))
+    let over = CancellationToken::new();
+    let task = tokio::spawn(listen(Arc::clone(core), repository, run, asks, over.clone()));
+    Ok(Some(Attended { asking, over, task }))
 }
 
-async fn listen(core: Arc<Inner>, repository: Option<RepositoryId>, mut run: Run, asks: bool) {
+async fn listen(core: Arc<Inner>, repository: Option<RepositoryId>, mut run: Run, asks: bool, over: CancellationToken) {
     // The one that was given last, to say which was refused.
     let mut given: Option<Pass> = None;
-    while let Some(event) = run.next().await {
+    loop {
+        let event = tokio::select! {
+            // What was said before the end is heard first.
+            biased;
+            event = run.next() => event,
+            () = over.cancelled() => None,
+        };
+        let Some(event) = event else { return };
         match event {
             Asked::Asked(question) => match question.about.clone() {
                 About::SignIn { account, remote } => given = sign_in(&core, question, &account, &remote).await.or(given),

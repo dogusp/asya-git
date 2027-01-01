@@ -4,30 +4,42 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use asya_for_git_git::{Compared, Control, DiffOptions, ReadDiff, Repository, Takes, Wanted};
 use asya_for_git_helper::Ssh;
-use asya_for_git_model::{AccountId, Failure, FailureKind, Progress, Remote, RemoteName, RepoPath, RepositoryId, Revision, Status};
+use asya_for_git_model::{
+    Account, AccountId, Failure, FailureKind, Progress, Remote, RemoteAddress, RemoteName, RepoPath, RepositoryId, Revision, Status,
+};
 use asya_for_git_store::Moment;
 use asya_for_git_watch::{Hold, Watch};
-use tokio::{sync::mpsc, time::Instant};
+use tokio::{
+    sync::mpsc,
+    task::JoinHandle,
+    time::{Instant, interval},
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Command, Event, Outcome, Part, RemoteButton,
     app::{Engine, Inner, PROGRESS, Way, fell},
+    branches::Branches,
     list::{Facts, Marks},
-    lock, questions,
+    lock,
+    possible::{Possible, Seen},
+    reaching::{Line, addresses_of},
     selection::Selection,
     services::{self, At},
 };
 
 /// So many changed files are listed.
 const MOST_FILES: usize = 100_000;
+/// How often it is looked whether what runs at the host of a Flatpak still answers.
+const SILENCE: Duration = Duration::from_secs(1);
 
 /// An open repository, in one of its worktrees. Copies are cheap and are the same one.
 ///
@@ -52,7 +64,9 @@ pub(crate) struct Shared {
     /// The user sees the window.
     pub(crate) is_seen: AtomicBool,
     pub(crate) now: Mutex<Now>,
-    watch: OnceLock<Watch>,
+    watch: Mutex<Option<Watch>>,
+    /// What follows the watch, and how it is stopped.
+    following: Mutex<Option<(CancellationToken, JoinHandle<()>)>>,
     ssh: tokio::sync::OnceCell<Ssh>,
     /// What the service calls this repository, and for which address and account that was asked.
     pub(crate) at: Mutex<Option<At>>,
@@ -68,6 +82,11 @@ pub(crate) struct Now {
     pub(crate) remotes: Vec<Remote>,
     is_rewritten: bool,
     running: Option<Running>,
+    /// The look the branches come from, and they.
+    branches_look: u64,
+    pub(crate) branches: Option<Branches>,
+    /// Runs of git at the host of a Flatpak that do not answer.
+    unanswered: usize,
 }
 
 /// What writes at the moment.
@@ -81,6 +100,7 @@ pub struct Running {
 
 impl Repo {
     pub(crate) fn new(core: Arc<Inner>, id: RepositoryId, entry: PathBuf, engine: Engine) -> Self {
+        let selection = lock(&core.selections).get(&(id, entry.clone())).cloned().unwrap_or_default();
         Self(Arc::new(Shared {
             turn: core.turns(id).writes,
             core,
@@ -91,8 +111,9 @@ impl Repo {
             looks: AtomicU64::default(),
             left: CancellationToken::new(),
             is_seen: AtomicBool::new(true),
-            now: Mutex::default(),
-            watch: OnceLock::new(),
+            now: Mutex::new(Now { selection, ..Now::default() }),
+            watch: Mutex::default(),
+            following: Mutex::default(),
             ssh: tokio::sync::OnceCell::new(),
             at: Mutex::default(),
         }))
@@ -100,14 +121,44 @@ impl Repo {
 
     /// Reads what the window shows first, and keeps it fresh from then on. Whoever drops this in the middle has to [`stop`](Self::stop) it.
     pub(crate) async fn begin(&self) {
-        self.beside(|repo| async move { repo.follow().await });
+        self.start_following();
         // A failure comes again with the first question of the interface.
         if let Err(failure) = self.refresh().await {
             tracing::warn!(kind = kind_name(&failure), "the repository could not be read");
         }
+        self.beside(|repo| async move { repo.look_at_branches().await });
         // Both go by the remotes, which are known now.
         self.beside(|repo| async move { repo.fetch_now_and_then().await });
         self.beside(|repo| async move { repo.ask_now_and_then().await });
+    }
+
+    pub(crate) fn start_following(&self) {
+        let stop = self.0.left.child_token();
+        let (repo, ends) = (self.clone(), stop.clone());
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                () = ends.cancelled() => {}
+                () = repo.follow() => {}
+            }
+        });
+        *lock(&self.0.following) = Some((stop, task));
+    }
+
+    /// Lets go of its folders, so that they can be moved.
+    pub(crate) async fn stop_following(&self) {
+        let following = lock(&self.0.following).take();
+        if let Some((stop, task)) = following {
+            stop.cancel();
+            let _ = task.await;
+        }
+        *lock(&self.0.watch) = None;
+    }
+
+    /// What is chosen is still so when the repository is opened again.
+    pub(crate) fn remember_selection(&self, now: &Now) {
+        if !self.0.left.is_cancelled() {
+            lock(&self.0.core.selections).insert((self.0.id, self.0.entry.clone()), Arc::clone(&now.selection));
+        }
     }
 
     /// Goes on beside everything else until the repository is left. Dropped in the middle it only stops watching and asking.
@@ -150,7 +201,7 @@ impl Repo {
     /// Whether the user sees the window. While not, nothing is looked at now and then.
     pub fn set_seen(&self, is_seen: bool) {
         self.0.is_seen.store(is_seen, Ordering::Release);
-        if let Some(watch) = self.0.watch.get() {
+        if let Some(watch) = &*lock(&self.0.watch) {
             watch.set_seen(is_seen);
         }
     }
@@ -225,7 +276,7 @@ impl Repo {
     /// # Errors
     /// What `git` says.
     pub async fn refresh(&self) -> Result<(), Failure> {
-        let look = self.0.looks.fetch_add(1, Ordering::AcqRel) + 1;
+        let look = self.next_look();
         let status = self.read(|repository| async move { repository.status(MOST_FILES).await }).await?.status;
         let remotes = self.read(|repository| async move { repository.remotes().await }).await?;
         let is_rewritten = self.is_rewritten(&status).await;
@@ -252,6 +303,7 @@ impl Repo {
             let is_other =
                 has_new_remotes || !new_diffs.is_empty() || now.is_rewritten != is_rewritten || now.status.as_deref() != Some(&status);
             now.selection = Arc::new(selection);
+            self.remember_selection(&now);
             now.status = Some(Arc::new(status));
             now.remotes = remotes;
             now.is_rewritten = is_rewritten;
@@ -269,6 +321,48 @@ impl Repo {
             self.changed(Part::Status);
         }
         Ok(())
+    }
+
+    /// Looks are numbered as they begin, so that one that took longer puts nothing old in the place of something newer.
+    pub(crate) fn next_look(&self) -> u64 {
+        self.0.looks.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// How often it was looked.
+    #[cfg(test)]
+    pub(crate) fn looks(&self) -> u64 {
+        self.0.looks.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn keep_branches(&self, look: u64, branches: &Branches) {
+        let mut now = lock(&self.0.now);
+        if now.branches_look < look {
+            now.branches_look = look;
+            now.branches = Some(branches.clone());
+        }
+    }
+
+    /// Reads the branches and the stashes, which decide with the status what is possible, and tells it.
+    pub(crate) async fn look_at_branches(&self) {
+        if let Err(failure) = self.all_branches().await {
+            tracing::debug!(kind = kind_name(&failure), "the branches could not be read");
+        }
+        self.changed(Part::Refs);
+    }
+
+    /// What can be done now, for the menus and their keys. It asks nobody, so it may be called for every event: `Changed` with `Status`, `Refs`, `Settings` or
+    /// `Service`, `Running` and `Accounts`.
+    #[must_use]
+    pub fn possible(&self) -> Possible {
+        let (button, service) = (self.remote_button(), self.service_of_remote());
+        let now = lock(&self.0.now);
+        Possible::new(&Seen {
+            status: now.status.as_deref(),
+            button: button.as_ref(),
+            is_running: now.running.is_some(),
+            branches: now.branches.as_ref(),
+            service,
+        })
     }
 
     /// The files of which lines are chosen and that are not as they were, with their new diff.
@@ -335,6 +429,13 @@ impl Repo {
         lock(&self.0.now).running.clone()
     }
 
+    /// How many runs of `git` at the host of a Flatpak do not answer while something waits for them. They may still write, so it goes on waiting; the user should
+    /// hear of it. Always 0 elsewhere. Another number comes as [`Event::Running`].
+    #[must_use]
+    pub fn unanswered(&self) -> usize {
+        lock(&self.0.now).unanswered
+    }
+
     /// The remote that the button, new branches and the service go by.
     pub(crate) fn remote(&self) -> Option<Remote> {
         let now = lock(&self.0.now);
@@ -377,25 +478,22 @@ impl Repo {
             remotes => remotes?,
         };
         let engine = self.engine();
-        // The sign-in only where a remote may be reached; a passphrase may be asked for to sign, too.
-        let account = if command.may_reach_a_remote() && !engine.loosens { self.account_of(&remotes) } else { None };
-        let addresses = remotes.iter().flat_map(|remote| [remote.fetch.clone(), remote.push.clone()]).flatten().collect();
         let ssh =
             *self.0.ssh.get_or_init(|| async { engine.repository.ssh_version().await.map_or(Ssh::Missing, |text| Ssh::read(&text)) }).await;
-        let git = self.0.core.git().await?;
-        let attended = questions::attend(&self.0.core, &git, Some(self.0.id), account, addresses, ssh, asks)?;
         let (sender, mut progress) = mpsc::unbounded_channel();
-        let control = Control {
-            cancel: stop,
-            progress: Some(sender),
-            asking: attended.as_ref().map(|attended| attended.asking.clone()),
-            folders: self.0.core.saved(self.0.id).is_ok_and(|saved| saved.folder_remotes),
+        let line = Line { git: self.0.core.git().await?, ssh, asks, loosens: engine.loosens, stop, progress: sender };
+        // Each remote that is fetched gets its own, as it may belong to another account.
+        let (control, attended) = match command {
+            Command::Fetch(_) => (Control::default(), None),
+            _ => line.to(self, addresses_of(command, &remotes, taken.status()), command.may_reach_a_remote())?,
         };
-        let held = self.0.watch.get().map(Watch::hold);
+        let silent = line.git.clone();
+        let held = lock(&self.0.watch).as_ref().map(Watch::hold);
         let begun = Begun::new(self, command.words(), held);
         let answer = {
-            let mut work = std::pin::pin!(self.perform(command, taken, &engine.repository, &control));
+            let mut work = std::pin::pin!(self.perform(command, taken, &line, &engine.repository, &control));
             let mut told: Option<Instant> = None;
+            let mut looks = interval(SILENCE);
             loop {
                 tokio::select! {
                     answer = &mut work => break answer,
@@ -408,35 +506,52 @@ impl Repo {
                             self.tell(Event::Running(self.0.id));
                         }
                     }
+                    _ = looks.tick() => {
+                        let unanswered = silent.unanswered();
+                        let before = std::mem::replace(&mut lock(&self.0.now).unanswered, unanswered);
+                        if before != unanswered {
+                            self.tell(Event::Running(self.0.id));
+                        }
+                    }
                 }
             }
         };
-        drop(attended);
+        if let Some(attended) = attended {
+            attended.finish().await;
+        }
         drop(begun);
         // The answer is about a repository that the window can show. What fails here comes again with the next question.
         if let Err(failure) = self.refresh().await {
             tracing::debug!(kind = kind_name(&failure), "not read after a command");
         }
-        self.changed(Part::Refs);
+        self.look_at_branches().await;
         if let Err(failure) = &answer {
             tracing::info!(kind = kind_name(failure), "a command failed");
         }
         answer
     }
 
-    /// The account whose sign-in belongs to these remotes.
+    /// The account whose sign-in belongs to these remotes: for what the service is asked.
     pub(crate) fn account_of(&self, remotes: &[Remote]) -> Option<AccountId> {
+        let addresses: Vec<_> = remotes.iter().filter_map(|remote| remote.fetch.clone()).collect();
+        self.among_accounts(|chosen, accounts| services::account_for(chosen, &addresses, accounts))
+    }
+
+    /// The account whose sign-in git gets for these addresses. One that was chosen gets there only if one of them is at its server.
+    pub(crate) fn account_at(&self, addresses: &[RemoteAddress]) -> Option<AccountId> {
+        self.among_accounts(|chosen, accounts| services::account_at(chosen, addresses, accounts))
+    }
+
+    fn among_accounts<T>(&self, choose: impl FnOnce(Option<&AccountId>, &[Account]) -> T) -> T {
         let state = self.0.core.parts.store.state();
         let chosen = state.repository(self.0.id).and_then(|saved| saved.account.as_ref()).map(|choice| choice.id.clone());
         let accounts: Vec<_> = state.accounts().iter().map(|saved| saved.account.clone()).collect();
-        let addresses: Vec<_> = remotes.iter().filter_map(|remote| remote.fetch.clone()).collect();
-        services::account_for(chosen.as_ref(), &addresses, &accounts)
+        choose(chosen.as_ref(), &accounts)
     }
 
     /// Keeps the watch, so that our own commands hold it.
     pub(crate) fn keep_watch(&self, watch: Watch) {
-        // There is one for each `Repo`.
-        let _ = self.0.watch.set(watch);
+        *lock(&self.0.watch) = Some(watch);
         // The window may have been hidden while it started.
         self.set_seen(self.is_seen());
     }
@@ -464,7 +579,10 @@ impl<'a> Begun<'a> {
 impl Drop for Begun<'_> {
     fn drop(&mut self) {
         self.repo.0.ended.fetch_add(1, Ordering::AcqRel);
-        lock(&self.repo.0.now).running = None;
+        {
+            let mut now = lock(&self.repo.0.now);
+            (now.running, now.unanswered) = (None, 0);
+        }
         self.repo.tell(Event::Running(self.repo.0.id));
     }
 }
@@ -476,7 +594,7 @@ pub(crate) fn kind_name(failure: &Failure) -> String {
 }
 
 /// The remote a repository goes by: that of the branch, else `origin`, else the first.
-fn the_remote(remotes: &[Remote], status: &Status) -> Option<RemoteName> {
+pub(crate) fn the_remote(remotes: &[Remote], status: &Status) -> Option<RemoteName> {
     let has = |name: &RemoteName| remotes.iter().any(|remote| remote.name == *name);
     let of_branch = status.upstream.as_ref().map(|upstream| upstream.remote.clone()).filter(has);
     of_branch.or_else(|| Some(RemoteName::origin()).filter(has)).or_else(|| Some(remotes.first()?.name.clone()))
