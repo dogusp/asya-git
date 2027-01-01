@@ -86,6 +86,8 @@ jobs:
     name: Packages
     needs: guard
     uses: ./.github/workflows/packages.yml
+    with:
+      only_github: true
 
   # On a machine where nothing else ran: the certificate is never where code of others was built.
   macos-sign:

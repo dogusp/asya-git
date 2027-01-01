@@ -60,6 +60,15 @@ class Workflows(unittest.TestCase):
             self.assertIn("\npermissions:\n  contents: read\n", text, name)
 
 
+    def test_a_release_is_built_on_no_machine_of_our_own(self):
+        texts = dict(self.files())
+        self.assertIn("uses: ./.github/workflows/packages.yml\n    with:\n      only_github: true\n", texts["release.yml"])
+        for name, text in texts.items():
+            for machine in re.findall(r"runs-on: (.*)", text):
+                if "vars." in machine:
+                    self.assertTrue(name == "packages.yml" and machine.startswith("${{ !inputs.only_github && "), (name, machine))
+                self.assertNotIn("self-hosted", machine, name)
+
     def test_a_release_is_only_a_draft_and_only_by_hand(self):
         text = dict(self.files())["release.yml"]
         self.assertRegex(text, r"\non:\n  workflow_dispatch:\n    inputs:")
@@ -93,6 +102,11 @@ class Pins(unittest.TestCase):
                 self.assertTrue(address.startswith("https://"), address)
                 self.assertRegex(name, r"^[\w.+-]+$")
             self.assertEqual(len({line[2] for line in lines}), len(lines), file.name)
+
+    def test_rust_is_of_one_version(self):
+        ours = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+        self.assertRegex(ours, r"^\d+\.\d+\.\d+$")
+        self.assertIn(f"\nARG RUST={ours}\n", (PACKAGING / "linux" / "Containerfile").read_text(encoding="utf-8"))
 
     def test_qt_is_of_one_version(self):
         for name in ("qt-linux", "qt-windows", "qt-macos", "qt-sources"):
@@ -186,6 +200,11 @@ class Newer(unittest.TestCase):
         self.assertEqual(newer.series(page, "6.12.1"), ["6.12.2", "6.12.10"])
         with self.assertRaises(ValueError):
             newer.series("<html>", "6.12.1")
+
+
+    def test_the_list_of_rust_is_read(self):
+        channel = '[pkg.cargo]\nversion = "0.101.0 (a 2026-11-25)"\n[pkg.rust]\nversion = "1.100.1 (b 2026-11-25)"\n'
+        self.assertEqual(newer.rust_of(channel), "1.100.1")
 
 
 class Release(unittest.TestCase):

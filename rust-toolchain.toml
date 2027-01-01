@@ -1,4 +1,5 @@
 [toolchain]
-channel = "stable"
+# The same everywhere, also in packaging/linux/Containerfile: what is released is built by the compiler that the tests ran with.
+channel = "1.101.0"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

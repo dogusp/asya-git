@@ -23,13 +23,19 @@ gh variable set OWN_MACHINES --body '{"macos-26": "asya-git-mac"}'
 gh variable delete OWN_MACHINES   # everything at GitHub again
 ```
 
-- Only the job that builds goes there. The tests, the trials on clean machines, the signature of a release and the draft stay at GitHub.
-- The Mac runs [GitHub's agent](https://github.com/actions/runner) with that one label and none of the default ones. A job for an agent that is off waits for a
-  day, so the variable goes when the agent is stopped.
+- Only the job that builds goes there, and only when `packages.yml` is started by hand. **A release is built at GitHub**, on a machine where nothing was before:
+  what is signed can't come from a machine that lasts.
+- The Mac runs [GitHub's agent](https://github.com/actions/runner) with that one label and none of the default ones. **It runs only while a package is
+  built**, and is stopped afterwards. A job for an agent that is off waits for a day, so the variable goes at the same time.
 - The agent has a home folder of its own, and its own Rust in it. It needs Xcode's command line tools, rustup, and Python 3.11 or newer first in the `PATH`
   (that of macOS is older).
-- **Nobody else's code runs there.** No workflow starts for a pull request, and GitHub asks the owner before it runs anything of somebody from outside
-  (Settings, Actions, "Require approval for all external contributors").
+- **A stranger must not get code onto it.** That no workflow of ours starts for a pull request is no protection: a pull request can bring a workflow of its
+  own that names the label. What protects is GitHub's setting "Require approval for all external contributors" (Settings, Actions, General), which stays on,
+  and that the agent is off. Never press "Approve and run" for a pull request that touches `.github/` while it runs. Look before starting it:
+
+  ```bash
+  gh api repos/dogusp/asya-git/actions/permissions/fork-pr-contributor-approval   # all_external_contributors
+  ```
 
 ## The icon
 
@@ -158,5 +164,5 @@ On Windows and macOS only (`git.sh`). Both are of the same version, and `pins/gi
 A new version: change `git-windows.txt`, `git-macos.txt` and `git-sources.txt` together, copy MinGit's `etc/package-versions.txt` to
 `pins/mingit-parts.txt`, and look for parts under the GPL whose version changed. A security release of Git is followed by one of ours.
 
-`newer.py` says when one of Git for Windows, dugite-native, Git LFS or Qt is out. It ends with 3 when a security hole is known that ours may have, and the release
+`newer.py` says when one of Git for Windows, dugite-native, Git LFS, Qt or Rust is out (Rust: `rust-toolchain.toml` and `linux/Containerfile` together). It ends with 3 when a security hole is known that ours may have, and the release
 workflow stops at that. Nobody starts it by itself between releases.

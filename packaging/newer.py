@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Says when there is something newer than what we ship: Git for Windows, dugite-native (Git for macOS), Git LFS and Qt, by the lists in pins/.
+"""Says when there is something newer than what we ship: Git for Windows, dugite-native (Git for macOS), Git LFS and Qt, by the lists in pins/, and
+than the Rust that builds it.
 
     newer.py                 it ends with 0: nothing newer, 1: something newer, 3: a security hole that ours may have, 2: it could not be found out
 
-It asks GitHub and download.qt.io, and says nothing about us. A hole counts when it was published after the release of ours and doesn't name ours as
+It asks GitHub, download.qt.io and static.rust-lang.org, and says nothing about us. A hole counts when it was published after the release of ours and doesn't name ours as
 mended: what the projects write about versions is for people, so somebody has to look. Qt has no such list for programs: each newer release of our
 series is to be looked at, in https://wiki.qt.io/List_of_known_vulnerabilities_in_Qt_products.
 
@@ -17,12 +18,14 @@ import json
 import os
 import re
 import sys
+import tomllib
 import urllib.request
 from pathlib import Path
 
 PINS = Path(__file__).resolve().parent / "pins"
 GITHUB = "https://api.github.com/repos"
 QT = "https://download.qt.io/official_releases/qt"
+RUST = "https://static.rust-lang.org/dist/channel-rust-stable.toml"
 # What we ship: its list, its project, the tag in the address, and the projects whose holes are its holes.
 SHIPPED = (
     ("Git for Windows", "git-windows", "git-for-windows/git", ("git/git", "git-for-windows/git")),
@@ -71,6 +74,11 @@ def series(page: str, ours: str) -> list[str]:
     return sorted((version for version in found if numbers(version) > numbers(ours)), key=numbers)
 
 
+def rust_of(channel: str) -> str:
+    """The version of Rust that the list of a channel names."""
+    return re.search(r'^\[pkg\.rust\]\nversion = "(\d+\.\d+\.\d+) ', channel, re.MULTILINE)[1]
+
+
 def ask(address: str) -> str:
     request = urllib.request.Request(address, headers={"User-Agent": "newer.py"})
     if address.startswith(GITHUB) and os.environ.get("GITHUB_TOKEN"):
@@ -95,7 +103,11 @@ def look() -> int:
     ours = re.search(r"/(\d+\.\d+\.\d+)/submodules/", (PINS / "qt-sources.txt").read_text(encoding="utf-8"))[1]
     later = series(ask(f"{QT}/{'.'.join(ours.split('.')[:2])}/"), ours)
     print(f"Qt: {ours}" + (f", and {', '.join(later)} is out: look whether it mends a hole" if later else ", the newest of its series"))
-    return 3 if has_hole else int(is_newer or bool(later))
+    ours = tomllib.loads((PINS.parents[1] / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+    there = rust_of(ask(RUST))
+    behind = numbers(there) > numbers(ours)
+    print(f"Rust: {ours}" + (f", and {there} is out" if behind else ", the newest"))
+    return 3 if has_hole else int(is_newer or bool(later) or behind)
 
 
 def main() -> int:

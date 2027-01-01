@@ -6,6 +6,11 @@ name: Packages
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      only_github:
+        description: Nothing is built on a machine of our own. A release never is.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -151,9 +156,9 @@ jobs:
   # Signed without a certificate here, to be tested. release.yml signs the same app.tar again, where no code of others ran.
   macos:
     name: macOS
-    # The owner's own Mac where the variable OWN_MACHINES names it (packaging/README.md, "A Mac of our own"). What is built there is tried on GitHub's
-    # clean ones below, and signed on one of them.
-    runs-on: ${{ fromJSON(vars.OWN_MACHINES || '{}')['macos-26'] || 'macos-26' }}
+    # By hand, the owner's own Mac where the variable OWN_MACHINES names it (packaging/README.md, "A Mac of our own"). A release is built at GitHub, on a
+    # machine where nothing was before.
+    runs-on: ${{ !inputs.only_github && fromJSON(vars.OWN_MACHINES || '{}')['macos-26'] || 'macos-26' }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
