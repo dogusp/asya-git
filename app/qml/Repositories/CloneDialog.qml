@@ -9,16 +9,17 @@ Dialog {
     id: dialog
 
     property string start
-    // The tab: an account's list, or after them all the address.
-    property int source: 0
-    readonly property bool byAddress: source >= Accounts.keys.length
-    readonly property string account: byAddress ? "" : Accounts.keys[source] ?? ""
+    // The tab: the list of the account with this key, or for an empty one the address. Others come and go in the list of accounts.
+    property string account
+    readonly property bool byAddress: account.length === 0
     property string chosen
+    // No account was there before.
+    property bool waits: false
     readonly property string address: byAddress ? typed.text : chosen
     readonly property string target: cloner.target(address, parentFolder.text)
 
-    function choose(tab: int) {
-        source = tab
+    function choose(key: string) {
+        account = key
         cloner.forget()
         chosen = ""
         search.text = ""
@@ -40,7 +41,8 @@ Dialog {
     Component.onCompleted: {
         typed.text = start
         parentFolder.text = cloner.usualFolder
-        choose(start.length > 0 ? Accounts.keys.length : 0)
+        choose(start.length > 0 ? "" : Accounts.keys[0] ?? "")
+        waits = Accounts.keys.length === 0
     }
     onRejected: if (cloner.busy) cloner.stop()
 
@@ -56,7 +58,17 @@ Dialog {
             // A clone goes on, and an address that was typed stays.
             if (dialog.cloner.busy)
                 return
-            dialog.choose(typed.text.length > 0 ? Accounts.keys.length : 0)
+            const waited = dialog.waits
+            dialog.waits = Accounts.keys.length === 0
+            if (dialog.byAddress) {
+                if (waited && !dialog.waits && typed.text.length === 0)
+                    dialog.choose(Accounts.keys[0])
+            } else if (!Accounts.keys.includes(dialog.account)) {
+                dialog.choose("")
+            } else if (dialog.remotes.needsSignIn) {
+                // The list goes on; the filter and what was chosen stay.
+                dialog.remotes.load(dialog.account)
+            }
         }
     }
 
@@ -66,8 +78,8 @@ Dialog {
         visible: !dialog.cloner.busy && Accounts.keys.length > 0
         name: "Where from"
         tabs: [...Accounts.keys.map((key, index) => ({ text: Accounts.logins[index] + " · " + Accounts.servers[index] })), { text: "Address" }]
-        currentIndex: Math.min(dialog.source, Accounts.keys.length)
-        onAsked: (index) => dialog.choose(index)
+        currentIndex: dialog.byAddress ? Accounts.keys.length : Accounts.keys.indexOf(dialog.account)
+        onAsked: (index) => dialog.choose(Accounts.keys[index] ?? "")
     }
 
     // An account's list.

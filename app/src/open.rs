@@ -2,13 +2,15 @@
 //!
 //! For the writer of a screen:
 //!
-//! - [`core()`] is the app, [`repo()`] the open repository. Both are cheap copies; take them anew for each question, never keep them in an object.
+//! - [`core()`] is the app, [`repo()`] the open repository. Both are cheap copies; take them anew for each question.
 //! - Hear [`desk::News::Repository`] through `desk::news()`: another repository is open, or none. Forget what was shown and ask `repo()` again.
 //! - Hear the core's events through [`events()`], in `initialize`: `open::events().listen(self.qt_thread(), |object, event| …)`. An
 //!   `Event::Changed(id, part)` counts only if [`is_open`] says so of its id.
 //! - To go somewhere else: [`open()`], [`open_worktree`]. What goes wrong there is told from here, and so is the question of trust.
 //! - A dialog that Rust wants open: [`want`]. `Repository.wanted(dialog, text)` tells QML, and WindowBody opens what stands in `dialogs` under that
 //!   name, with `text` in the dialog's property `start`.
+//! - What is shown is acted on in the repository it was read from: keep that [`Repo`] with the rows and ask [`is_here`] before a click counts. A dialog
+//!   about the open repository has `ofRepository: true`, and a question `.of(Spot::of(&repo))`: both go when another one or another worktree opens.
 //! - QML sees the open repository as the singleton `Repository` (`bridge/repository.rs`): `shown`, `key`, `name`, `folder`, `coming`.
 
 use std::{
@@ -40,6 +42,19 @@ static PLACE: Mutex<Place<Repo>> = Mutex::new(Place::new());
 /// Openings come one after the other: each leaves what the one before opened.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// A folder of files: a repository, and which of its worktrees. All worktrees share the id, so the id alone never says what is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    pub(crate) id: RepositoryId,
+    pub(crate) folder: PathBuf,
+}
+
+impl Spot {
+    pub(crate) fn of(repo: &Repo) -> Self {
+        Self { id: repo.id(), folder: repo.folder() }
+    }
+}
+
 /// A dialog that the window is to open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Want {
@@ -63,6 +78,8 @@ pub(crate) enum Question {
 pub(crate) enum Again {
     Open(RepositoryId, Option<PathBuf>),
     Add(PathBuf),
+    /// The repository of the list is in this folder now.
+    Locate(RepositoryId, PathBuf),
 }
 
 /// What is open and what is on its way.
@@ -71,14 +88,17 @@ struct Place<R> {
     turn: u64,
     repo: Option<R>,
     coming: Option<RepositoryId>,
-    question: Option<Question>,
+    /// With its number. An answer names it, so that a yes never counts for another question than the one that was read.
+    question: Option<(i32, Question)>,
+    /// The number of the last question.
+    asked: i32,
     wanted: Vec<Want>,
     is_seen: bool,
 }
 
 impl<R> Place<R> {
     const fn new() -> Self {
-        Self { turn: 0, repo: None, coming: None, question: None, wanted: Vec::new(), is_seen: true }
+        Self { turn: 0, repo: None, coming: None, question: None, asked: 0, wanted: Vec::new(), is_seen: true }
     }
 
     /// Another one is asked for. What was open stays until that is there.
@@ -105,6 +125,18 @@ impl<R> Place<R> {
             self.coming = None;
         }
         is_current
+    }
+
+    /// Asks this instead of what was asked before. Gives its number.
+    fn put(&mut self, question: Question) -> i32 {
+        self.asked = self.asked.checked_add(1).unwrap_or(1);
+        self.question = Some((self.asked, question));
+        self.asked
+    }
+
+    /// The question with this number, if it is still the one that is asked.
+    fn take(&mut self, number: i32) -> Option<Question> {
+        self.question.take_if(|(asked, _)| *asked == number).map(|(_, question)| question)
     }
 
     /// Nothing is open any more, and nothing is on its way.
@@ -187,7 +219,17 @@ pub fn repo() -> Option<Repo> {
     place().repo.clone()
 }
 
-/// Whether this one is open.
+/// What is open: the repository and the worktree.
+pub(crate) fn here() -> Option<Spot> {
+    repo().map(|repo| Spot::of(&repo))
+}
+
+/// Whether this is what is open, the worktree too. What was shown of another one is not acted on any more.
+pub(crate) fn is_here(repo: &Repo) -> bool {
+    here().is_some_and(|here| here == Spot::of(repo))
+}
+
+/// Whether this one is open, in any of its worktrees.
 #[must_use]
 pub fn is_open(id: RepositoryId) -> bool {
     place().repo.as_ref().is_some_and(|repo| repo.id() == id)
@@ -198,8 +240,8 @@ pub(crate) fn coming() -> Option<RepositoryId> {
     place().coming
 }
 
-/// What waits for the user's word.
-pub(crate) fn question() -> Option<Question> {
+/// What waits for the user's word, with its number.
+pub(crate) fn question() -> Option<(i32, Question)> {
     place().question.clone()
 }
 
@@ -299,15 +341,25 @@ fn is_there(turn: u64, repo: Repo) {
 }
 
 fn ask(turn: u64, question: Question) {
-    {
+    let number = {
         let mut place = place();
         if !place.stop(turn) {
             return;
         }
-        place.question = Some(question);
-    }
+        place.put(question)
+    };
+    show_question(number);
+}
+
+fn show_question(number: i32) {
     desk::news().tell(&News::Repository);
-    want("trust-repository", "");
+    want("trust-repository", number.to_string());
+}
+
+/// Asks whether a folder of somebody else is trusted, and then does this again.
+pub(crate) fn ask_owner(folder: PathBuf, again: Again) {
+    let number = place().put(Question::Owner(folder, again));
+    show_question(number);
 }
 
 fn did_not_open(turn: u64, id: RepositoryId, worktree: Option<PathBuf>, failure: &Failure) {
@@ -324,29 +376,29 @@ fn did_not_open(turn: u64, id: RepositoryId, worktree: Option<PathBuf>, failure:
     notices::failed("The repository could not be opened.", failure, &[(WayOut::Retry, again), (WayOut::Locate, locate)]);
 }
 
+/// The commands that need nothing but an open repository. What else there is to be asked is decided in `possible.rs`, and for "Find" in `diff`.
+pub(crate) const WITH_ONE: [CommandId; 9] = [
+    CommandId::RepositorySettings,
+    CommandId::Worktrees,
+    CommandId::Branches,
+    CommandId::RemoveRepository,
+    CommandId::OpenTerminal,
+    CommandId::ShowInFolder,
+    CommandId::OpenEditor,
+    CommandId::OpenOtherEditor,
+    CommandId::History,
+];
+
 /// Another one is open, or none. Commands for an open repository that are done here go with it.
 fn tell_which() {
-    use CommandId as C;
-    const ALL: [C; 10] = [
-        C::RepositorySettings,
-        C::Worktrees,
-        C::Branches,
-        C::RemoveRepository,
-        C::OpenTerminal,
-        C::ShowInFolder,
-        C::OpenEditor,
-        C::Find,
-        C::History,
-        C::CompareToBranch,
-    ];
     let state = || if place().repo.is_some() { State::on() } else { State::off("Open a repository first") };
-    desk::set_commands(ALL.map(|id| (id, state())));
+    desk::set_commands(WITH_ONE.map(|id| (id, state())).into_iter().chain([(CommandId::Find, crate::diff::find())]));
     desk::news().tell(&News::Repository);
 }
 
-/// The user agrees to what was asked, or not. Without it nothing of the repository is started, and what was open stays.
-pub(crate) fn answer(agrees: bool) {
-    let question = place().question.take();
+/// The user agrees to the question with this number, or not. Without it nothing of the repository is started, and what was open stays.
+pub(crate) fn answer(number: i32, agrees: bool) {
+    let question = place().take(number);
     desk::news().tell(&News::Repository);
     let (Some(question), Some(core), true) = (question, core(), agrees) else { return };
     match question {
@@ -360,6 +412,7 @@ pub(crate) fn answer(agrees: bool) {
                     Ok(()) => match again {
                         Again::Open(id, worktree) => go(id, worktree),
                         Again::Add(folder) => add(folder),
+                        Again::Locate(id, folder) => locate(id, folder),
                     },
                     Err(failure) => notices::failed("The folder could not be trusted.", &failure, &[]),
                 }
@@ -379,16 +432,25 @@ pub fn add(folder: PathBuf) {
     });
 }
 
+/// A repository of the list is in another folder now. Opens it there.
+fn locate(id: RepositoryId, folder: PathBuf) {
+    let Some(core) = core() else { return };
+    desk::spawn(async move {
+        match core.locate(id, &folder).await {
+            Ok(()) => self::open(id),
+            Err(failure) => {
+                let again: Act = Arc::new(move || locate(id, folder.clone()));
+                notices::failed("The repository could not be found there.", &failure, &[(WayOut::Retry, again)]);
+            }
+        }
+    });
+}
+
 /// Why a folder did not come into the list: what the user can do instead.
 pub(crate) fn was_not_added(folder: PathBuf, failure: &Failure) {
     match &failure.kind {
         FailureKind::RepositoryGone(_) => want("add-repository", folder.to_string_lossy()),
-        FailureKind::OwnedByOther(owned) => {
-            let owned = owned.clone();
-            place().question = Some(Question::Owner(owned, Again::Add(folder)));
-            desk::news().tell(&News::Repository);
-            want("trust-repository", "");
-        }
+        FailureKind::OwnedByOther(owned) => ask_owner(owned.clone(), Again::Add(folder)),
         _ => {
             let again: Act = Arc::new(move || add(folder.clone()));
             notices::failed("The repository could not be added.", failure, &[(WayOut::Retry, again)]);
@@ -564,9 +626,20 @@ mod tests {
     #[test]
     fn a_new_opening_forgets_the_old_question() {
         let mut place: Place<()> = Place::new();
-        place.question = Some(Question::Owner("/boats".into(), Again::Add("/boats".into())));
+        let number = place.put(Question::Owner("/boats".into(), Again::Add("/boats".into())));
         place.begin(LAMP);
-        assert_eq!(place.question, None);
+        assert_eq!((place.question.is_none(), place.take(number)), (true, None));
+    }
+
+    #[test]
+    fn a_yes_for_one_question_trusts_no_other() {
+        let mut place: Place<()> = Place::new();
+        let owner = |folder: &str| Question::Owner(folder.into(), Again::Add(folder.into()));
+        let first = place.put(owner("/boats/lamp"));
+        let second = place.put(owner("/boats/bow"));
+        assert_eq!(place.take(first), None, "another one is asked by now");
+        assert_eq!(place.take(second), Some(owner("/boats/bow")));
+        assert_eq!(place.take(second), None, "pressed twice, it counts once");
     }
 
     #[test]

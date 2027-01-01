@@ -25,6 +25,8 @@ T.Dialog {
     property string problem
     // Something runs that can't be left: no Esc and no ×.
     property bool locked: false
+    // It is about the repository and worktree that are open, and goes when others are: `DialogPlace` closes it.
+    property bool ofRepository: false
     readonly property bool deletes: defaultButton?.kind === Button.Danger
 
     readonly property PopupKeeper keeper: PopupKeeper {

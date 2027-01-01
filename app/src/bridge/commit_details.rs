@@ -153,7 +153,8 @@ pub mod qobject {
     impl cxx_qt::Initialize for CommitDetails {}
 }
 
-const ROLES: [&str; 6] = ["folder", "name", "change", "added", "removed", "spoken"];
+/// Of a list of files.
+pub(super) const ROLES: [&str; 6] = ["folder", "name", "change", "added", "removed", "spoken"];
 
 /// Behind [`qobject::CommitDetails`].
 #[derive(Default)]
@@ -188,7 +189,7 @@ pub struct CommitDetailsRust {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileRow(FileChange);
+pub(super) struct FileRow(pub(super) FileChange);
 
 impl Row for FileRow {
     type Key = asya_for_git_model::RepoPath;
@@ -212,7 +213,7 @@ const fn change(kind: ChangeKind) -> (&'static str, &'static str) {
     }
 }
 
-fn cell(row: &FileRow, role: &str) -> QVariant {
+pub(super) fn cell(row: &FileRow, role: &str) -> QVariant {
     let file = &row.0;
     let count = |lines: Option<u32>| QVariant::from(&lines.map_or(-1, |lines| i32::try_from(lines).unwrap_or(i32::MAX)));
     match role {
@@ -226,7 +227,7 @@ fn cell(row: &FileRow, role: &str) -> QVariant {
     }
 }
 
-fn spoken(file: &FileChange) -> String {
+pub(super) fn spoken(file: &FileChange) -> String {
     let parts = [
         Some(format!("{}, {}", file.path, change(file.kind).1)),
         file.from.as_ref().map(|from| format!(" from {from}")),

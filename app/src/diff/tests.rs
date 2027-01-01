@@ -3,6 +3,7 @@ use asya_for_git_model::LineKind;
 
 use super::{
     drawn::{Ink, tests::cell},
+    find_in,
     sheet::{Change, Pick, Sheet, Source},
 };
 
@@ -291,4 +292,10 @@ fn what_is_discarded_is_the_line_or_the_hunk_of_the_row() {
     let mut sheet = side_by_side();
     sheet.set_chosen(Some(vec![vec![]]));
     assert_eq!(lines(sheet.toggle_row(2)), [vec![1, 2], vec![]], "both sides of a row are its line");
+}
+
+#[test]
+fn find_needs_a_file_that_is_shown() {
+    assert!(find_in(true, true).is_on());
+    assert!(!find_in(true, false).is_on() && !find_in(false, true).is_on());
 }

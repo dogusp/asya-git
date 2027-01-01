@@ -19,6 +19,7 @@ Dialog {
             items.act(row.key, verb)
     }
 
+    ofRepository: true
     title: CheckedOut.waits ? CheckedOut.title : "Nothing waits any more"
     defaultButton: goOn
     initialFocusItem: files

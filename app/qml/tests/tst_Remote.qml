@@ -86,6 +86,12 @@ TestCase {
         keyClick(Qt.Key_Return)
         compare(Questions.calls, ["answer 1 -1 false"])
     }
+    function test_every_way_that_deletes_looks_like_it() {
+        const dialog = make(questionMaker).dialog
+        Questions.ask({ title: "Delete bow?", ways: ["Delete", "Delete at origin too"], deletes: true, deleting: 3 })
+        tryVerify(() => dialog.opened)
+        compare([part(dialog, "questionWay0").kind, part(dialog, "questionWay1").kind], [Button.Danger, Button.Danger])
+    }
     function test_it_can_be_told_not_to_ask_again() {
         const dialog = make(questionMaker).dialog
         Questions.ask({ title: "Discard 1 file?", ways: ["Discard"], deletes: true, canStopAsking: true })

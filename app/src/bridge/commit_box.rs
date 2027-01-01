@@ -1,10 +1,10 @@
 //! `CommitBox`: the box for the next commit, and the last one under it. What is decided is in `committing.rs`.
 
 use core::pin::Pin;
-use std::{path::PathBuf, time::SystemTime};
+use std::time::SystemTime;
 
 use asya_for_git_core::{CommitRow, Event, HistoryOf, Part, Repo};
-use asya_for_git_model::{Account, Failure, ObjectId, RepositoryId, Rules};
+use asya_for_git_model::{Account, Failure, ObjectId, Rules};
 use asya_for_git_store::Draft;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
@@ -12,7 +12,7 @@ use cxx_qt_lib::{QString, QStringList};
 use super::values::texts;
 use crate::{
     asking::Asking,
-    committing::{self, Known, Typed},
+    committing::{self, Hooks, Known, Typed},
     desk::{self, News},
     doing, open, pictures,
     questions::{self, Question},
@@ -128,7 +128,9 @@ pub struct CommitBoxRust {
     last_summary: QString,
     last_when: QString,
 
-    of: Option<(RepositoryId, PathBuf)>,
+    /// What the box is for. For a moment after a switch it is still another one than what is open.
+    repo: Option<Repo>,
+    of: Option<open::Spot>,
     held: Typed,
     known: Known,
     last: Option<CommitRow>,
@@ -144,18 +146,6 @@ pub struct CommitBoxRust {
     hooks: Hooks,
     /// Their last words when it was not made.
     last_words: Vec<String>,
-}
-
-/// Whether what hooks say is about the commit of this box: a push and others have hooks as well.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Hooks {
-    /// Nothing of them is shown.
-    #[default]
-    Silent,
-    /// The commit is being made.
-    Run,
-    /// It was not made, and they may say why. Until the next command, which makes the core forget it.
-    Refused,
 }
 
 /// Whoever is signed in at the service of the open repository.
@@ -178,13 +168,16 @@ impl qobject::CommitBox {
     /// Another repository or worktree, or none.
     fn go(mut self: Pin<&mut Self>) {
         let repo = open::repo();
-        let of = repo.as_ref().map(|repo| (repo.id(), repo.folder()));
+        let of = repo.as_ref().map(open::Spot::of);
         if self.of == of {
+            // It can have been closed and opened again.
+            self.as_mut().rust_mut().repo = repo;
             return;
         }
         {
             let mut object = self.as_mut().rust_mut();
-            (object.of, object.held, object.last) = (of, Typed::default(), None);
+            (object.repo, object.of) = (repo, of);
+            (object.held, object.last) = (Typed::default(), None);
             (object.rules, object.ruled, object.identity, object.asked_identity) = (None, None, None, false);
             object.asking_last.forget();
             object.asking_rules.forget();
@@ -199,9 +192,14 @@ impl qobject::CommitBox {
         self.look_again();
     }
 
+    /// The repository of this box, if it is still the one that is open: what was typed and chosen for one is never done in another.
+    fn here(&self) -> Option<Repo> {
+        self.repo.clone().filter(open::is_here)
+    }
+
     /// The kept message, if it is another than what is held.
     fn take_draft(mut self: Pin<&mut Self>) -> bool {
-        let kept = open::repo().and_then(|repo| repo.draft());
+        let kept = self.repo.as_ref().and_then(Repo::draft);
         let (summary, description, co_authors) = kept.map(|draft| (draft.summary, draft.description, draft.co_authors)).unwrap_or_default();
         let held = &self.held;
         if (&held.summary, &held.description, &held.co_authors) == (&summary, &description, &co_authors) {
@@ -296,13 +294,8 @@ impl qobject::CommitBox {
             warnings.extend(unknown);
             object.author_picture = QString::from(&pictures::of(&email));
             object.hook_runs = object.hooks == Hooks::Run;
-            // Before it runs the core still has what hooks said of the command before.
-            let has_said = |repo: &&Repo| match object.hooks {
-                Hooks::Silent => false,
-                Hooks::Run => repo.running().is_some(),
-                Hooks::Refused => true,
-            };
-            let said = repo.as_ref().filter(has_said).map(Repo::hook_lines).unwrap_or_default();
+            let hooks = object.hooks;
+            let said = repo.as_ref().filter(|repo| hooks.are_shown(repo.running().is_some())).map(Repo::hook_lines).unwrap_or_default();
             object.hook_lines = texts(said.iter().map(String::as_str));
             object.words = QString::from(&button.words);
             object.branch = QString::from(&button.branch);
@@ -331,7 +324,7 @@ impl qobject::CommitBox {
 
     /// Keeps what is typed. While a commit is changed its own text stands in the fields, and the draft of the next one stays as it is.
     fn keep(&self) {
-        if let Some(repo) = open::repo().filter(|_| self.held.amends.is_none()) {
+        if let Some(repo) = self.repo.as_ref().filter(|_| self.held.amends.is_none()) {
             repo.keep_draft(draft(&self.held));
         }
     }
@@ -386,16 +379,19 @@ impl qobject::CommitBox {
             self.begin_amending(&last.commit.id);
             return;
         }
-        let (thread, commit) = (self.qt_thread(), last.commit.id);
+        let Some(spot) = self.of.clone() else { return };
+        let (thread, commit, asked) = (self.qt_thread(), last.commit.id, spot.clone());
         let text = "It is at the remote already, and others may have it. Afterwards the branch has to be force pushed.";
         let begin = move || {
-            let commit = commit.clone();
-            let _ = thread.queue(move |object| object.begin_amending(&commit));
+            let (commit, asked) = (commit.clone(), asked.clone());
+            let _ = thread.queue(move |object| {
+                if object.of.as_ref() == Some(&asked) {
+                    object.begin_amending(&commit);
+                }
+            });
         };
         let question = Question::new("Change a commit that was pushed?", text).way("Change it", begin);
-        if let Some((id, _)) = &self.of {
-            questions::ask(question.of(*id));
-        }
+        questions::ask(question.of(spot));
         // The box of the option shows again what is so.
         self.as_mut().shown_changed();
     }
@@ -426,12 +422,12 @@ impl qobject::CommitBox {
         if !self.reason.is_empty() {
             return;
         }
-        let Some(repo) = open::repo().filter(|repo| repo.running().is_none()) else { return };
+        let Some(repo) = self.here().filter(|repo| repo.running().is_none()) else { return };
         if self.known.waits.is_some() {
-            let (thread, held) = (self.qt_thread(), self.held.clone());
+            let (thread, held, spot) = (self.qt_thread(), self.held.clone(), self.of.clone());
             self.set_hooks(Hooks::Run);
-            committing::go_on(&held, move |is_done| {
-                let _ = thread.queue(move |object| object.hooks_ended(is_done));
+            committing::go_on(repo, &held, move |is_done| {
+                let _ = thread.queue(move |object| object.hooks_ended(spot.as_ref(), is_done));
             });
             return;
         }
@@ -440,23 +436,29 @@ impl qobject::CommitBox {
             self.look_at_sizes();
             return;
         }
-        let thread = self.qt_thread();
+        let (thread, spot) = (self.qt_thread(), open::Spot::of(&repo));
         let go_on = move || {
-            let _ = thread.queue(|object| object.look_at_sizes());
+            let repo = repo.clone();
+            let _ = thread.queue(move |object| {
+                if open::is_here(&repo) {
+                    object.look_at_sizes();
+                }
+            });
         };
-        questions::ask(committing::question_of_hidden(hidden, go_on).of(repo.id()));
+        questions::ask(committing::question_of_hidden(hidden, go_on).of(spot));
     }
 
     /// Asks about files that the service would refuse, which are looked at beside Qt's thread, and then commits.
     fn look_at_sizes(self: Pin<&mut Self>) {
-        let Some(repo) = open::repo() else { return };
+        let Some(repo) = self.here() else { return };
         let thread = self.qt_thread();
         desk::spawn(async move {
-            let id = repo.id();
+            let (spot, asked) = (open::Spot::of(&repo), repo.clone());
             let large = tokio::task::spawn_blocking(move || committing::too_large(&repo)).await.unwrap_or_default();
             let go_on = move || {
+                let asked = asked.clone();
                 let _ = thread.queue(move |object| {
-                    if open::is_open(id) {
+                    if open::is_here(&asked) {
                         object.commit_now();
                     }
                 });
@@ -464,29 +466,34 @@ impl qobject::CommitBox {
             if large.is_empty() {
                 go_on();
             } else {
-                questions::ask(committing::question_of_large(&large, go_on).of(id));
+                questions::ask(committing::question_of_large(&large, go_on).of(spot));
             }
         });
     }
 
     fn commit_now(self: Pin<&mut Self>) {
-        let Some(repo) = open::repo().filter(|repo| repo.running().is_none()) else { return };
+        let Some(repo) = self.here().filter(|repo| repo.running().is_none()) else { return };
         // The core forgets the draft that it finds now once the commit is there; what is typed meanwhile stays.
         self.keep();
         let command = committing::command(&self.held, self.known.only.as_ref());
         let (thread, amends) = (self.qt_thread(), self.held.amends.is_some());
-        let (sent, kept) = (self.held.clone(), repo.draft());
+        let (sent, kept, spot) = (self.held.clone(), repo.draft(), self.of.clone());
         self.set_hooks(Hooks::Run);
         doing::run_then(repo.clone(), command, move |is_done| {
             if !is_done {
-                let _ = thread.queue(|object| object.hooks_ended(false));
+                let _ = thread.queue(move |object| object.hooks_ended(spot.as_ref(), false));
                 return;
             }
             if let Some(kept) = kept.filter(|_| amends) {
                 // The draft was for the next commit, not for this one.
                 repo.keep_draft(kept);
             }
-            let _ = thread.queue(move |object| object.committed(&sent));
+            let _ = thread.queue(move |object| {
+                // The box of another repository has nothing to empty.
+                if object.of == spot {
+                    object.committed(&sent);
+                }
+            });
         });
     }
 
@@ -496,11 +503,12 @@ impl qobject::CommitBox {
     }
 
     /// After another repository has come it is not about this box any more.
-    fn hooks_ended(mut self: Pin<&mut Self>, is_done: bool) {
-        if self.hooks == Hooks::Run {
-            let words = open::repo().map(|repo| repo.hook_lines()).unwrap_or_default();
+    fn hooks_ended(mut self: Pin<&mut Self>, of: Option<&open::Spot>, is_done: bool) {
+        if self.hooks == Hooks::Run && self.of.as_ref() == of {
+            let words = self.repo.as_ref().map(Repo::hook_lines).unwrap_or_default();
             self.as_mut().rust_mut().last_words = words;
-            self.set_hooks(if is_done { Hooks::Silent } else { Hooks::Refused });
+            let next = self.hooks.ended(is_done);
+            self.set_hooks(next);
         }
     }
 
@@ -527,7 +535,7 @@ impl qobject::CommitBox {
     }
 
     fn undo(&self) {
-        if let (Some(repo), Some(last)) = (open::repo(), self.last.as_ref().filter(|last| last.is_not_pushed)) {
+        if let (Some(repo), Some(last)) = (self.here(), self.last.as_ref().filter(|last| last.is_not_pushed)) {
             committing::undo(repo, &last.commit);
         }
     }
@@ -556,11 +564,8 @@ impl cxx_qt::Initialize for qobject::CommitBox {
             Event::Running(id) if open::is_open(id) => {
                 // An undone commit gives its message back as the draft.
                 let is_idle = open::repo().is_some_and(|repo| repo.running().is_none());
-                // The user's next command made the core forget them. One in the background leaves them.
-                let is_other = object.hooks == Hooks::Refused && open::repo().is_none_or(|repo| repo.hook_lines() != object.last_words);
-                if is_other {
-                    object.as_mut().rust_mut().hooks = Hooks::Silent;
-                }
+                let hooks = object.hooks.heard(&open::repo().map(|repo| repo.hook_lines()).unwrap_or_default(), &object.last_words);
+                object.as_mut().rust_mut().hooks = hooks;
                 if is_idle && object.held.amends.is_none() && object.as_mut().take_draft() {
                     object.as_mut().fill();
                 }

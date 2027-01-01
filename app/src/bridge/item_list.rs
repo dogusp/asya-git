@@ -3,7 +3,7 @@
 
 use core::pin::Pin;
 
-use asya_for_git_core::{Event, Part};
+use asya_for_git_core::{Event, Part, Repo};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QVariant};
 
@@ -15,7 +15,7 @@ use crate::{
     asking::Asking,
     desk::{self, News},
     items::{self, Item, Of},
-    open,
+    open::{self, Spot},
 };
 
 #[cxx_qt::bridge]
@@ -162,6 +162,8 @@ const ROLES: [&str; 10] = ["key", "group", "name", "note", "glyph", "here", "ahe
 #[derive(Default)]
 pub struct ItemListRust {
     rows: Vec<Item>,
+    /// Where the rows are from. They are acted on there and nowhere else.
+    repo: Option<Repo>,
     all: Vec<Item>,
     /// None until it was told what to show.
     of: Option<Of>,
@@ -215,7 +217,9 @@ impl qobject::ItemList {
     }
 
     fn run_failed_again(&self) {
-        items::run_failed_again(&self.all);
+        if let Some(repo) = self.repo.clone().filter(open::is_here) {
+            items::run_failed_again(repo, &self.all);
+        }
     }
 
     fn read(mut self: Pin<&mut Self>) {
@@ -224,6 +228,12 @@ impl qobject::ItemList {
         let known = repo.as_ref().and_then(|repo| items::known(of, repo));
         {
             let mut object = self.as_mut().rust_mut();
+            // Another repository or worktree: nothing of the one before may be seen or acted on.
+            if object.repo.as_ref().map(Spot::of) != repo.as_ref().map(Spot::of) {
+                object.all.clear();
+                object.partial = false;
+            }
+            object.repo.clone_from(&repo);
             object.problem = QString::default();
             object.needs_sign_in = false;
             object.loading = repo.is_some();
@@ -275,8 +285,9 @@ impl qobject::ItemList {
     }
 
     fn act(&self, key: &QString, verb: &QString) {
+        let Some(repo) = self.repo.clone().filter(open::is_here) else { return };
         if let Some(item) = items::find(&self.rows, &key.to_string()) {
-            items::act(item, &verb.to_string());
+            items::act(repo, item, &verb.to_string());
         }
     }
 
@@ -288,16 +299,6 @@ impl qobject::ItemList {
     fn sign_in(&self) {
         items::sign_in();
     }
-
-    /// Another repository: nothing of the one before may be seen or acted on.
-    fn begin_again(mut self: Pin<&mut Self>) {
-        {
-            let mut object = self.as_mut().rust_mut();
-            object.all.clear();
-            object.partial = false;
-        }
-        self.read();
-    }
 }
 
 impl cxx_qt::Initialize for qobject::ItemList {
@@ -305,7 +306,7 @@ impl cxx_qt::Initialize for qobject::ItemList {
         self.as_mut().rust_mut().first = -1;
         desk::news().listen(self.qt_thread(), |object, news| {
             if news == News::Repository {
-                object.begin_again();
+                object.read();
             }
         });
         open::events().listen(self.qt_thread(), |object, event| {

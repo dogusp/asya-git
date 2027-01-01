@@ -120,6 +120,19 @@ TestCase {
         findChild(pane, "coAuthorRemove0").click()
         compare(CommitBox.coAuthors.length, 0)
     }
+    function test_a_co_author_who_was_only_typed_goes_into_the_commit() {
+        const pane = make(paneMaker)
+        CommitBox.typed("Longer bow", "")
+        findChild(pane, "coAuthorAdd").click()
+        const field = findChild(pane, "coAuthorField")
+        field.text = "Mara"
+        findChild(pane, "commitButton").click()
+        compare(CommitBox.calls, [], "it would be made without her")
+        compare(field.problem, "Write it as Name <address>")
+        field.text = "Mara Lind <mara@example.org>"
+        findChild(pane, "commitButton").click()
+        compare([CommitBox.coAuthors.length, CommitBox.calls.length], [1, 1])
+    }
     function typed(pane, letters) {
         for (const letter of letters)
             keyClick(letter)

@@ -22,8 +22,17 @@ FocusScope {
         CommitBox.typed(summary.text, description.text)
     }
     function commit() {
-        if (CommitBox.reason.length === 0)
-            CommitBox.commit(hidden)
+        if (CommitBox.reason.length > 0)
+            return
+        // Somebody who was typed and not added would be missing in the commit, and nobody would be told.
+        if (addingCoAuthor && person.text.trim().length > 0) {
+            addCoAuthor()
+            if (person.problem.length > 0) {
+                person.input.forceActiveFocus(Qt.OtherFocusReason)
+                return
+            }
+        }
+        CommitBox.commit(hidden)
     }
     function takeKey(event: var) {
         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter

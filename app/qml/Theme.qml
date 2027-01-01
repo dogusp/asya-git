@@ -292,4 +292,8 @@ QtObject {
     readonly property int resizeCorner: 14
     readonly property int settingWidth: 200
     readonly property int settingsHeight: 560
+    readonly property int previewWidth: 900
+    readonly property int previewHeight: 440
+    readonly property int editorsHeight: 220
+    readonly property int shortcutsHeight: 440
 }

@@ -4,6 +4,7 @@ import QtQuick
 QtObject {
     property bool available: true
     property bool failed: false
+    property bool picking: false
 
     signal picked(string folder)
 

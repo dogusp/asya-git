@@ -10,14 +10,26 @@ Dialog {
 
     title: "Name and email"
     preferredWidth: Theme.dialogNarrow
-    Component.onCompleted: identity.look()
+    Component.onCompleted: {
+        fill()
+        identity.look()
+    }
     initialFocusItem: nameField.input
     defaultButton: save
     cancelButton: leave
     problem: identity.problem
 
     readonly property Identity identity: Identity {
+        onShownChanged: dialog.fill()
         onSaved: dialog.close()
+    }
+
+    // What is known is filled in until the user types: an answer that comes later takes nothing away.
+    function fill() {
+        if (!nameField.typed)
+            nameField.text = identity.name
+        if (!emailField.typed)
+            emailField.text = identity.email
     }
 
     Label {
@@ -31,7 +43,8 @@ Dialog {
         objectName: "identityName"
         width: parent.width
         label: "Name"
-        text: dialog.identity.name
+        property bool typed: false
+        onEdited: typed = true
         problem: dialog.identity.nameProblem
     }
     TextField {
@@ -40,7 +53,8 @@ Dialog {
         objectName: "identityEmail"
         width: parent.width
         label: "Email"
-        text: dialog.identity.email
+        property bool typed: false
+        onEdited: typed = true
         problem: dialog.identity.emailProblem
     }
 

@@ -72,7 +72,7 @@ pub(crate) fn into(repo: &Repo) -> Option<BranchName> {
     target(&repo.known_branches()?.matching("").default?)
 }
 
-fn target(default: &BranchRow) -> Option<BranchName> {
+pub(crate) fn target(default: &BranchRow) -> Option<BranchName> {
     if let Some(upstream) = default.upstream.as_ref().filter(|upstream| upstream.exists) {
         return Some(upstream.branch.clone());
     }
@@ -132,39 +132,65 @@ pub(crate) async fn open_page(page: &str, activation: Option<&str>) {
     }
 }
 
-/// Shows the pull request of the branch, or begins one at the service. What the remote does not have yet is sent first: without it the page would be
-/// about another state, or about no branch at all.
 fn pull_request() {
-    let Some(repo) = open::repo() else { return };
+    if let Some(repo) = open::repo() {
+        show_or_begin(repo, None);
+    }
+}
+
+/// Shows the pull request of the branch, or begins one at the service, into `base` or else the default branch. What the remote does not have yet is sent first: without it the page would be
+/// about another state, or about no branch at all.
+pub(crate) fn show_or_begin(repo: Repo, base: Option<BranchName>) {
+    let Some(branch) = repo.branch() else { return };
     notices::action_begins();
     desk::spawn(async move {
         match repo.pull_request_here().await {
             Ok(Some(request)) => open_page(&request.page, None).await,
-            Ok(None) => begin(repo),
+            Ok(None) => begin(repo, branch, base),
             Err(failure) => notices::failed(NOT_OPENED, &failure, &[]),
         }
     });
 }
 
-fn begin(repo: Repo) {
-    let waits = matches!(repo.remote_button(), Some(RemoteButton::PublishBranch(_) | RemoteButton::Push { .. }));
+/// Whether the remote lacks something that the page is to show.
+const fn is_sent_first(button: Option<&RemoteButton>) -> bool {
+    matches!(button, Some(RemoteButton::PublishBranch(_) | RemoteButton::Push { .. }))
+}
+
+/// Asking and sending take their time, and the user can go to another branch meanwhile: what was asked for is not about that one.
+fn is_still_on(repo: &Repo, branch: &BranchName) -> bool {
+    let is_there = repo.branch().as_ref() == Some(branch);
+    if !is_there {
+        notices::trouble(NOT_OPENED, &format!("It was asked for {branch}, and another branch is checked out now."));
+    }
+    is_there
+}
+
+fn begin(repo: Repo, branch: BranchName, base: Option<BranchName>) {
+    if !is_still_on(&repo, &branch) {
+        return;
+    }
+    let waits = is_sent_first(repo.remote_button().as_ref());
     match syncing::push(&repo).filter(|_| waits) {
         Some(command) => {
             let after = repo.clone();
             doing::run_then(repo, command, move |is_done| {
                 if is_done {
-                    desk::spawn(open_new(after));
+                    desk::spawn(open_new(after, branch, base));
                 }
             });
         }
         None => {
-            desk::spawn(open_new(repo));
+            desk::spawn(open_new(repo, branch, base));
         }
     }
 }
 
-async fn open_new(repo: Repo) {
-    let Some(into) = into(&repo) else {
+async fn open_new(repo: Repo, branch: BranchName, base: Option<BranchName>) {
+    if !is_still_on(&repo, &branch) {
+        return;
+    }
+    let Some(into) = base.or_else(|| into(&repo)) else {
         notices::trouble(NOT_OPENED, "It is not known which branch is the default one. Fetch once, then it is.");
         return;
     };
@@ -224,6 +250,22 @@ mod tests {
         assert_eq!(name(row("trunk", Some("trunk"), Some(("main", true)))), "main", "it is called otherwise there");
         assert_eq!(name(row("main", Some("main"), Some(("gone", false)))), "main");
         assert_eq!(name(row("origin/release/2", None, None)), "release/2");
+    }
+
+    #[test]
+    fn what_the_remote_lacks_is_sent_before_the_page_opens() {
+        let remote = RemoteName::origin;
+        for button in [RemoteButton::PublishBranch(remote()), RemoteButton::Push { remote: remote(), ahead: 1 }] {
+            assert!(is_sent_first(Some(&button)), "{button:?}");
+        }
+        // There is nothing to send, or sending would fail or replace what is there, which only the user decides.
+        let others = [
+            RemoteButton::Fetch(remote()),
+            RemoteButton::Pull { remote: remote(), ahead: 1, behind: 1 },
+            RemoteButton::ForcePush { remote: remote(), ahead: 1, behind: 1 },
+            RemoteButton::PublishRepository,
+        ];
+        assert!(others.iter().all(|button| !is_sent_first(Some(button))) && !is_sent_first(None));
     }
 
     #[test]

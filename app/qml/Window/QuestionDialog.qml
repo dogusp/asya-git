@@ -14,7 +14,8 @@ Dialog {
     property list<string> lines: []
     property list<string> ways: []
     property string leaveWords
-    property bool dangerous: false
+    // Which ways delete: the first is the lowest bit.
+    property int deleting: 0
     property bool canStopAsking: false
     // The way that was chosen, or -1.
     property int way: -1
@@ -34,7 +35,7 @@ Dialog {
         lines = Questions.lines
         ways = Questions.ways
         leaveWords = Questions.leave
-        dangerous = Questions.deletes
+        deleting = Questions.deleting
         canStopAsking = Questions.canStopAsking
         never.checkState = CheckBox.Off
         way = -1
@@ -118,7 +119,7 @@ Dialog {
 
                 objectName: "questionWay" + number
                 text: dialog.ways[number] ?? ""
-                kind: number > 0 ? Button.Ordinary : dialog.dangerous ? Button.Danger : Button.Primary
+                kind: (dialog.deleting >> number) & 1 ? Button.Danger : number > 0 ? Button.Ordinary : Button.Primary
                 onClicked: {
                     dialog.way = number
                     dialog.close()

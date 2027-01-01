@@ -8,7 +8,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 
 use super::values::texts;
-use crate::{asking::Asking, desk, notices, open, signing};
+use crate::{asking::Asking, open, pages, signing};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -115,21 +115,13 @@ impl qobject::AboutApp {
 
     fn open_newer(&self) {
         if self.newer {
-            open_page(self.page.clone());
+            pages::show(self.page.clone());
         }
     }
 
     fn open_source(&self) {
-        open_page(env!("CARGO_PKG_REPOSITORY").to_owned());
+        pages::show(pages::SOURCE.to_owned());
     }
-}
-
-fn open_page(address: String) {
-    desk::spawn(async move {
-        if let Err(error) = asya_for_git_system::open::link(&address, None).await {
-            notices::trouble("The page could not be opened.", &error.to_string());
-        }
-    });
 }
 
 fn told(answer: &Result<Option<NewVersion>, Failure>) -> String {

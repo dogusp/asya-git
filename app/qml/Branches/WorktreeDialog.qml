@@ -10,6 +10,8 @@ Dialog {
     // The user chose the folder; the name of the branch changes it no more.
     property bool folderChosen: false
 
+    ofRepository: true
+    locked: form.busy
     title: moves ? "Move the worktree" : "New worktree"
     defaultButton: done
     initialFocusItem: moves ? folder.input : branch.input
@@ -48,15 +50,22 @@ Dialog {
         title: "Choose a folder for the worktree"
         onEdited: dialog.folderChosen = true
     }
+    Spinner {
+        objectName: "worktreeBusy"
+        visible: dialog.form.busy
+        running: visible
+        maximumWidth: parent.width
+        text: dialog.moves ? "Moving the files…" : "Writing the files…"
+    }
 
     buttons: [
-        Button { objectName: "worktreeCancel"; text: "Cancel"; onClicked: dialog.close() },
+        Button { objectName: "worktreeCancel"; text: dialog.form.busy ? "Stop" : "Cancel"; onClicked: dialog.form.busy ? dialog.form.stop() : dialog.close() },
         Button {
             id: done
 
             objectName: "worktreeDone"
             kind: Button.Primary
-            enabled: dialog.form.ready && folder.text.trim().length > 0
+            enabled: dialog.form.ready && !dialog.form.busy && folder.text.trim().length > 0
             reason: dialog.moves ? "Choose a folder first" : "Type a branch first"
             text: dialog.moves ? "Move" : "Create"
             onClicked: dialog.form.submit("", folder.text, false)

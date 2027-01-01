@@ -26,6 +26,11 @@ FocusScope {
             Shell.copy(signIn.code)
         if (activeFocus)
             Qt.callLater(takeKeyboard)
+        // The words of this step are there only once everything that goes by it was brought up to date.
+        Qt.callLater(say)
+    }
+
+    function say() {
         if (spoken.length > 0)
             Accessible.announce(spoken)
     }
@@ -174,7 +179,14 @@ FocusScope {
                 anchors.right: parent.right
                 spacing: Theme.space8
 
-                Button { objectName: "ownBack"; text: "Back"; onClicked: signIn.back() }
+                Button {
+                    objectName: "ownBack"
+                    text: "Back"
+                    onClicked: {
+                        secret.text = ""
+                        signIn.back()
+                    }
+                }
                 Button {
                     id: send
 

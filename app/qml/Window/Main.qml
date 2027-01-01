@@ -162,6 +162,9 @@ Window {
             "lock-worktree": lockDialog,
             "merge": mergeDialog,
             "move-worktree": moveDialog,
+            "open-other-editor": editorDialog,
+            "preview-pull-request": previewDialog,
+            "shortcuts": shortcutsDialog,
             "new-branch": newBranchDialog,
             "new-repository": createDialog,
             "new-worktree": worktreeDialog,
@@ -199,6 +202,9 @@ Window {
     Component { id: squashDialog; JoinDialog { how: "squash" } }
     Component { id: rebaseDialog; JoinDialog { how: "rebase" } }
     Component { id: solveDialog; SolveDialog {} }
+    Component { id: previewDialog; PreviewDialog {} }
+    Component { id: editorDialog; EditorDialog {} }
+    Component { id: shortcutsDialog; ShortcutsDialog {} }
     Component { id: checksDialog; ChecksDialog {} }
     Component { id: lockDialog; LockDialog {} }
     Component { id: tagDialog; TagDialog {} }

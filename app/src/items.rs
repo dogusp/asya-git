@@ -13,7 +13,8 @@ use asya_for_git_model::{
 };
 
 use crate::{
-    branching, desk, doing, notices, open,
+    branching, desk, doing, notices,
+    open::{self, Spot},
     questions::{self, Question},
     rows, signing,
 };
@@ -433,9 +434,8 @@ pub(crate) async fn read(of: Of, repo: Repo, subject: String) -> Result<(Vec<Ite
     }
 }
 
-/// Does with a row what its menu says: "open" is also what Enter and a click do.
-pub(crate) fn act(item: &Item, verb: &str) {
-    let Some(repo) = open::repo() else { return };
+/// Does with a row of this repository what its menu says: "open" is also what Enter and a click do.
+pub(crate) fn act(repo: Repo, item: &Item, verb: &str) {
     match &item.thing {
         Thing::Branch(row) => act_on_branch(repo, row, verb),
         Thing::Pull(request) => act_on_pull(repo, (**request).clone(), verb),
@@ -449,10 +449,8 @@ pub(crate) fn act(item: &Item, verb: &str) {
 }
 
 /// Runs all checks again that failed and can.
-pub(crate) fn run_failed_again(rows: &[Item]) {
-    if let Some(repo) = open::repo() {
-        run_again(repo, failed(rows));
-    }
+pub(crate) fn run_failed_again(repo: Repo, rows: &[Item]) {
+    run_again(repo, failed(rows));
 }
 
 /// Whether that would do anything.
@@ -525,9 +523,9 @@ pub(crate) fn delete(repo: Repo, row: BranchRow) {
     let Some(name) = row.local.clone() else {
         let Some((remote, name)) = there(&repo, &row) else { return };
         let text = format!("It is deleted at {remote}, for everybody. Right afterwards that can be taken back.");
-        let (id, command) = (repo.id(), Command::DeleteRemoteBranch(remote, name, row.tip));
+        let (spot, command) = (Spot::of(&repo), Command::DeleteRemoteBranch(remote, name, row.tip));
         let question = Question::new(format!("Delete {}?", row.name), text);
-        questions::ask(question.deleting("Delete", move || doing::run_in(repo.clone(), command.clone())).of(id));
+        questions::ask(question.deleting("Delete", move || doing::run_in(repo.clone(), command.clone())).of(spot));
         return;
     };
     let default = repo.known_branches().and_then(|branches| branches.matching("").default).and_then(|row| row.local);
@@ -541,11 +539,14 @@ pub(crate) fn delete(repo: Repo, row: BranchRow) {
         }
     };
     desk::spawn(async move {
-        let at_remote = match row.upstream.filter(|upstream| is_its_own(&name, upstream)) {
-            Some(upstream) => tip_of(&repo, &upstream).await.ok().flatten().map(|tip| (upstream.remote, upstream.branch, tip)),
-            None => None,
+        let (at_remote, is_unknown) = match row.upstream.filter(|upstream| is_its_own(&name, upstream)) {
+            Some(upstream) => match tip_of(&repo, &upstream).await {
+                Ok(tip) => (tip.map(|tip| (upstream.remote, upstream.branch, tip)), None),
+                Err(failure) => (None, Some((upstream.remote, failure))),
+            },
+            None => (None, None),
         };
-        questions::ask(delete_question(&repo, &name, leave.as_ref(), at_remote));
+        questions::ask(delete_question(&repo, &name, leave.as_ref(), at_remote, is_unknown.as_ref()));
     });
 }
 
@@ -560,14 +561,20 @@ fn delete_commands(name: &BranchName, leave: Option<&BranchName>, at_remote: Opt
     leave.into_iter().chain([Command::DeleteBranch(Delete { name: name.clone(), not_merged: false, at_remote })]).collect()
 }
 
+fn delete_words(leave: Option<&BranchName>, unknown: Option<&(RemoteName, Failure)>) -> String {
+    let leaves = leave.map(|default| format!("You go to {default} first, and open changes come along."));
+    let stays = unknown.map(|(remote, failure)| format!("At {remote} it stays, as it could not be looked at there: {failure}"));
+    leaves.into_iter().chain(["Right afterwards that can be taken back.".to_owned()]).chain(stays).collect::<Vec<_>>().join(" ")
+}
+
 fn delete_question(
     repo: &Repo,
     name: &BranchName,
     leave: Option<&BranchName>,
     at_remote: Option<(RemoteName, BranchName, ObjectId)>,
+    unknown: Option<&(RemoteName, Failure)>,
 ) -> Question {
-    let back = "Right afterwards that can be taken back.";
-    let text = leave.map_or_else(|| back.to_owned(), |default| format!("You go to {default} first, and open changes come along. {back}"));
+    let text = delete_words(leave, unknown);
     let runs = |at_remote| {
         let (commands, repo) = (delete_commands(name, leave, at_remote), repo.clone());
         move || doing::run_all(repo.clone(), commands.clone(), |_| {})
@@ -577,7 +584,7 @@ fn delete_question(
         Some(there) => question.deleting(format!("Delete at {} too", there.0), runs(Some(there))),
         None => question,
     };
-    question.of(repo.id())
+    question.of(Spot::of(repo))
 }
 
 fn act_on_pull(repo: Repo, request: PullRequest, verb: &str) {
@@ -613,7 +620,7 @@ async fn check_out(repo: Repo, request: PullRequest) {
             let repo = repo.clone();
             question.way(words, move || doing::run_in(repo.clone(), command.clone()))
         });
-    questions::ask(question.of(repo.id()));
+    questions::ask(question.of(Spot::of(&repo)));
 }
 
 fn act_on_worktree(repo: Repo, worktree: &Worktree, verb: &str) {
@@ -671,8 +678,8 @@ fn remove(repo: Repo, folder: PathBuf, is_missing: bool) {
             Err(failure) => return notices::failed("The worktree was not deleted.", &failure, &[]),
         };
         let question = Question::new(format!("Delete the worktree {}?", folder_name(&folder)), lost(told, is_missing));
-        let (id, command) = (repo.id(), Command::RemoveWorktree { folder, told, for_good: false });
-        questions::ask(question.deleting("Delete", move || doing::run_in(repo.clone(), command.clone())).of(id));
+        let (spot, command) = (Spot::of(&repo), Command::RemoveWorktree { folder, told, for_good: false });
+        questions::ask(question.deleting("Delete", move || doing::run_in(repo.clone(), command.clone())).of(spot));
     });
 }
 
@@ -849,6 +856,8 @@ mod tests {
         let there = Some((RemoteName::origin(), bow.clone(), tip));
         let leave = Command::Switch { to: Switch::Branch(main.clone()), carry: Some(Carry::Bring) };
         assert_eq!(delete_commands(&bow, Some(&main), there.clone()), [leave, delete(there)]);
+        let unknown = (RemoteName::origin(), Failure::new(FailureKind::DiskFull));
+        assert!(delete_words(None, Some(&unknown)).contains("At origin it stays"), "a failure is said, not passed over");
     }
 
     #[test]

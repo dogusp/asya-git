@@ -4,8 +4,8 @@
 use core::pin::Pin;
 use std::path::PathBuf;
 
-use asya_for_git_core::{Checkout, Command, Repo, Switch};
-use asya_for_git_model::{BranchName, Failure, FailureKind, Owner, RemoteName, RemoteRepository, Revision, TagName};
+use asya_for_git_core::{Checkout, Command, ForkedFrom, Repo, Switch};
+use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, Owner, RemoteName, RemoteRepository, Revision, TagName};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 use tokio_util::sync::CancellationToken;
@@ -14,7 +14,8 @@ use super::{repository_finder::told, values::texts};
 use crate::{
     adding,
     asking::{self, Asking},
-    branching, doing,
+    branching,
+    doing::{self, Ended},
     notices::{self, Banner, Kind as Notice},
     open,
 };
@@ -49,7 +50,8 @@ pub mod qobject {
         #[qsignal]
         fn shown_changed(self: Pin<&mut GitForm>);
 
-        /// It is on its way, or done: the dialog can go. What comes of it is told in the window.
+        /// It is done, or a question goes on with it: the dialog can go. What came of it is told in the window. If it failed, that is told over the
+        /// dialog, which stays with what was typed.
         #[qsignal]
         fn finished(self: Pin<&mut GitForm>);
 
@@ -66,6 +68,10 @@ pub mod qobject {
         /// owner of a fork.
         #[qinvokable]
         fn submit(self: Pin<&mut GitForm>, text: &QString, folder: &QString, goes: bool);
+
+        /// Asks what was begun here to stop. It ends in its own orderly way.
+        #[qinvokable]
+        fn stop(self: &GitForm);
     }
 
     impl cxx_qt::Threading for GitForm {}
@@ -165,6 +171,16 @@ fn sends(branch: BranchName, follows: bool) -> Command {
     if follows { Command::Push { branch, without_hooks: false } } else { Command::Publish(RemoteName::origin(), branch) }
 }
 
+/// The commit that this is.
+fn commit(repo: &Repo, from: Option<&Revision>) -> Option<ObjectId> {
+    match from? {
+        Revision::Object(commit) => Some(commit.clone()),
+        Revision::Ref(name) => branching::row(repo, &name.to_string()).map(|row| row.tip),
+        Revision::Head => repo.status()?.head.commit().cloned(),
+        _ => None,
+    }
+}
+
 fn begins_at(repo: &Repo, start: &str) -> String {
     match branching::revision(start) {
         Some(Revision::Ref(name)) => {
@@ -211,8 +227,20 @@ impl qobject::GitForm {
                     object.folder = PathBuf::from(&start);
                     object.ready = true;
                 }
-                Kind::Tag => object.about = QString::from(&begins_at(&repo, &start).replacen("It begins at", "It stands at", 1)),
-                Kind::Fork => object.busy = true,
+                Kind::Tag => {
+                    object.about = QString::from(&begins_at(&repo, &start).replacen("It begins at", "It stands at", 1));
+                    // A tag stands at a commit: that of now, if the branch moves on while the name is typed.
+                    object.from = commit(&repo, object.from.as_ref()).map(Revision::Object);
+                    if object.from.is_none() {
+                        object.problem = QString::from("There is no commit that the tag could stand at.");
+                    }
+                }
+                Kind::Fork => {
+                    object.busy = true;
+                    if let ForkedFrom::Repository(parent) = repo.forked_from() {
+                        object.about = QString::from(&format!("This is a fork of {parent} already. The new one is made from it."));
+                    }
+                }
             }
         });
         match kind {
@@ -283,7 +311,9 @@ impl qobject::GitForm {
                     object.becomes = QString::from(&words);
                     object.name_problem = QString::default();
                     // The same name again changes nothing.
-                    object.ready = !matches!(&wanted, Wanted::Branch(name) if object.old.as_ref() == Some(name));
+                    let is_old = matches!(&wanted, Wanted::Branch(name) if object.old.as_ref() == Some(name));
+                    let has_place = object.kind != Kind::Tag || object.from.is_some();
+                    object.ready = !is_old && has_place;
                     object.wanted = Some(wanted);
                 }
                 Err(problem) => {
@@ -295,53 +325,83 @@ impl qobject::GitForm {
         });
     }
 
-    fn submit(mut self: Pin<&mut Self>, text: &QString, folder: &QString, goes: bool) {
+    fn submit(self: Pin<&mut Self>, text: &QString, folder: &QString, goes: bool) {
         let Some(repo) = self.repo.clone().filter(|_| self.ready && !self.busy) else { return };
         let (text, folder) = (text.to_string(), folder.to_string());
-        let is_done = match (self.kind, self.wanted.clone()) {
+        let wanted = self.wanted.clone();
+        match (self.kind, wanted) {
             (Kind::Branch, Some(Wanted::Branch(name))) => {
                 let create = Command::CreateBranch { name: name.clone(), from: self.from.clone(), follow: false, switch: None };
-                // Apart from each other, so that open changes are asked about as with every switch.
-                let switch = goes.then_some(Command::Switch { to: Switch::Branch(name), carry: None });
-                doing::run_all(repo, std::iter::once(create).chain(switch).collect(), |_| {});
-                true
+                let here = repo.clone();
+                self.carry_out(repo, create, move || {
+                    // Apart from each other, so that open changes are asked about as with every switch.
+                    if goes {
+                        doing::run_in(here, Command::Switch { to: Switch::Branch(name), carry: None });
+                    }
+                });
             }
             (Kind::Rename, Some(Wanted::Branch(to))) => {
                 let Some(from) = self.old.clone() else { return };
-                doing::run_in(repo, Command::RenameBranch { from, to });
-                true
+                self.carry_out(repo, Command::RenameBranch { from, to }, || {});
             }
-            (Kind::Tag, Some(Wanted::Tag(name))) => return self.make_tag(repo, name, text),
+            (Kind::Tag, Some(Wanted::Tag(name))) => {
+                let Some(at) = commit(&repo, self.from.as_ref()) else { return };
+                let message = Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+                self.carry_out(repo, Command::CreateTag { name, at, message }, || {});
+            }
             (Kind::Worktree, Some(Wanted::Worktree(checkout))) => match free_folder(&folder) {
                 Ok(folder) => {
-                    let (id, there) = (repo.id(), folder.clone());
-                    doing::run_then(repo, Command::AddWorktree(folder, checkout), move |is_made| {
+                    let (here, there) = (repo.clone(), folder.clone());
+                    self.carry_out(repo, Command::AddWorktree(folder, checkout), move || {
                         // Another one may have been opened meanwhile.
-                        if is_made && open::is_open(id) {
-                            open::open_worktree(id, there);
+                        if open::is_here(&here) {
+                            open::open_worktree(here.id(), there);
                         }
                     });
-                    true
                 }
-                Err(problem) => return self.change(|object| object.problem = QString::from(&problem)),
+                Err(problem) => self.change(|object| object.problem = QString::from(&problem)),
             },
             (Kind::Move, _) => match self.place(&folder) {
                 Ok(to) => {
                     let from = self.folder.clone();
-                    doing::run_in(repo, Command::MoveWorktree { from, to });
-                    true
+                    self.carry_out(repo, Command::MoveWorktree { from, to }, || {});
                 }
-                Err(problem) => return self.change(|object| object.problem = QString::from(&problem)),
+                Err(problem) => self.change(|object| object.problem = QString::from(&problem)),
             },
             (Kind::Lock, _) => {
-                doing::run_in(repo, Command::LockWorktree(self.folder.clone(), Some(text.trim().to_owned())));
-                true
+                let lock = Command::LockWorktree(self.folder.clone(), Some(text.trim().to_owned()));
+                self.carry_out(repo, lock, || {});
             }
-            (Kind::Fork, _) => return self.fork(repo, &text),
-            _ => false,
-        };
-        if is_done {
-            self.as_mut().finished();
+            (Kind::Fork, _) => self.fork(repo, &text),
+            _ => {}
+        }
+    }
+
+    /// Gives the command, and is busy until it ended. `then` runs once it was done, whether or not the dialog is still there.
+    fn carry_out(mut self: Pin<&mut Self>, repo: Repo, command: Command, then: impl FnOnce() + Send + 'static) {
+        self.as_mut().change(|object| {
+            object.busy = true;
+            object.problem = QString::default();
+        });
+        let thread = self.qt_thread();
+        doing::run_each(repo, vec![command], move |how| {
+            if how == Ended::Done {
+                then();
+            }
+            // Nobody waits for it if the dialog is gone.
+            let _ = thread.queue(move |mut object| {
+                object.as_mut().change(|object| object.busy = false);
+                if how != Ended::Failed {
+                    object.finished();
+                }
+            });
+        });
+    }
+
+    /// Asks what runs to stop.
+    fn stop(&self) {
+        if let Some(repo) = self.repo.as_ref().filter(|_| self.busy) {
+            doing::stop(repo.id());
         }
     }
 
@@ -349,14 +409,6 @@ impl qobject::GitForm {
     fn place(&self, typed: &str) -> Result<PathBuf, String> {
         let to = free_folder(typed)?;
         if to.starts_with(&self.folder) { Err("It can't move into itself.".into()) } else { Ok(to) }
-    }
-
-    fn make_tag(mut self: Pin<&mut Self>, repo: Repo, name: TagName, text: String) {
-        let message = Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-        if let Some(Revision::Object(at)) = self.from.clone() {
-            doing::run_in(repo, Command::CreateTag { name, at, message });
-            self.as_mut().finished();
-        }
     }
 
     /// Under the owner of this name. It asks the service, so the dialog waits for it.

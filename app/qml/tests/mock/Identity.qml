@@ -10,6 +10,7 @@ QtObject {
     property string nameProblem: ""
     property string emailProblem: ""
 
+    signal shownChanged()
     signal saved()
 
     function look() { looks += 1 }

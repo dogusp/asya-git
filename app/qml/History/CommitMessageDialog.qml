@@ -8,6 +8,7 @@ Dialog {
     // What the window gives to every dialog that Rust wants; the message is in Rust.
     property string start
 
+    ofRepository: true
     title: wording.title
     preferredWidth: Theme.dialogMiddle
     defaultButton: save

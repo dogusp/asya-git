@@ -12,7 +12,7 @@ QtObject {
     property list<string> files: []
     property int current: -1
 
-    signal shownChanged()
+    // `shownChanged`, which tells of all of it, comes with `shown`.
 
     function show(isShown: bool) {
         shown = isShown

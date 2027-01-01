@@ -6,7 +6,7 @@ Rectangle {
     id: bundle
 
     property int count: 1
-    // The ids, one a line, for who takes them.
+    // One a line, for who takes them: the id, and after it the summary.
     property string ids
 
     // It begins: the time to set `ids`.
@@ -23,6 +23,13 @@ Rectangle {
     function end() {
         if (Drag.active)
             Drag.drop()
+        ids = ""
+    }
+    // Nobody gets them.
+    function cancel() {
+        if (Drag.active)
+            Drag.cancel()
+        ids = ""
     }
 
     z: 1

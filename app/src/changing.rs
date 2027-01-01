@@ -241,26 +241,39 @@ pub(crate) fn ignored(paths: &[RepoPath], what: Ignore) -> Vec<Ignored> {
     }
 }
 
-/// Discards the changes of these files, after the question if the settings want it.
+/// Discards the changes of these files, after the question if the settings want it. Whole repositories among them are always asked about, by name.
 pub(crate) fn discard(repo: Repo, paths: Vec<RepoPath>) {
     if paths.is_empty() {
         return;
     }
-    let command = Command::Discard(paths.clone());
-    if !desk::settings().prompts.discard_changes {
-        doing::run_in(repo, command);
-        return;
-    }
     notices::action_begins();
-    let id = repo.id();
-    let (title, text) = discard_words(&paths);
-    questions::ask(
-        Question::new(title, text)
-            .about(paths.iter().map(ToString::to_string))
-            .deleting("Discard", move || doing::run_in(repo.clone(), command.clone()))
-            .with_never_again(|settings| settings.prompts.discard_changes = false)
-            .of(id),
-    );
+    desk::spawn(async move {
+        let repositories = match repo.repositories_among(&paths).await {
+            Ok(repositories) => repositories,
+            Err(failure) => {
+                notices::failed("The changes were not discarded.", &failure, &[]);
+                return;
+            }
+        };
+        if !desk::settings().prompts.discard_changes && repositories.is_empty() {
+            doing::run_in(repo, Command::Discard(paths));
+            return;
+        }
+        // While it was looked at, the user can have gone to another repository or worktree: there the question would be about other files.
+        if open::is_here(&repo) {
+            let (spot, command) = (open::Spot::of(&repo), Command::Discard(paths.clone()));
+            questions::ask(question_of_files(&paths, &repositories, move || doing::run_in(repo.clone(), command.clone())).of(spot));
+        }
+    });
+}
+
+fn question_of_files(paths: &[RepoPath], repositories: &[RepoPath], discard: impl Fn() + Send + Sync + 'static) -> Question {
+    let (title, text) = discard_words(paths, repositories);
+    let named = repositories.iter().map(|path| format!("{path} (a repository of its own)"));
+    let others = paths.iter().filter(|path| !repositories.contains(path)).map(ToString::to_string);
+    let question = Question::new(title, text).about(named.chain(others)).deleting("Discard", discard);
+    // That one is asked whatever the settings say.
+    if repositories.is_empty() { question.with_never_again(|settings| settings.prompts.discard_changes = false) } else { question }
 }
 
 /// Discards changed lines of the diff that is shown, after the question if the settings want it.
@@ -276,8 +289,8 @@ pub(crate) fn discard_lines(repo: Repo, view: &DiffView, picked: Vec<(usize, Vec
         return;
     }
     notices::action_begins();
-    let id = repo.id();
-    questions::ask(question_of_lines(count, &name, move || doing::run_in(repo.clone(), command.clone())).of(id));
+    let spot = open::Spot::of(&repo);
+    questions::ask(question_of_lines(count, &name, move || doing::run_in(repo.clone(), command.clone())).of(spot));
 }
 
 fn question_of_lines(count: usize, name: &str, discard: impl Fn() + Send + Sync + 'static) -> Question {
@@ -304,12 +317,23 @@ pub(crate) fn by_hunk(hunks: usize, picked: Vec<(usize, Vec<usize>)>) -> Vec<Vec
     all
 }
 
-fn discard_words(paths: &[RepoPath]) -> (String, String) {
-    let title = match paths {
-        [one] => format!("Discard the changes of {}?", one.file_name()),
-        more => format!("Discard the changes of {}?", files(more.len())),
+fn discard_words(paths: &[RepoPath], repositories: &[RepoPath]) -> (String, String) {
+    let title = match (paths, repositories) {
+        ([one], [_]) => format!("Discard the whole repository {}?", one.file_name()),
+        ([one], _) => format!("Discard the changes of {}?", one.file_name()),
+        (more, _) => format!("Discard the changes of {}?", files(more.len())),
     };
-    (title, "They go to the trash. Where there is none, you are asked again before anything is lost.".into())
+    let trash = "They go to the trash. Where there is none, you are asked again before anything is lost.";
+    let text = match repositories.len() {
+        0 => trash.to_owned(),
+        1 if paths.len() == 1 => {
+            "It is a repository of its own, with commits that may be nowhere else. It goes to the trash as a whole. Where there is none, it stays."
+                .to_owned()
+        }
+        1 => format!("{trash} One of them is a repository of its own, with commits that may be nowhere else. It goes to the trash as a whole; where there is none, it stays."),
+        number => format!("{trash} {number} of them are repositories of their own, with commits that may be nowhere else. They go to the trash as a whole; where there is none, they stay."),
+    };
+    (title, text)
 }
 
 /// Opens a file in another program.
@@ -463,6 +487,17 @@ mod tests {
     fn lines_are_given_for_each_hunk_in_order() {
         assert_eq!(by_hunk(3, vec![(1, vec![4, 2]), (1, vec![2])]), [vec![], vec![2, 4], vec![]]);
         assert_eq!(by_hunk(0, vec![(1, vec![0])]), [vec![], vec![0]]);
+    }
+
+    #[test]
+    fn a_repository_among_the_files_is_named_as_one() {
+        let all = paths(&["hull.rs", "boats/keel"]);
+        let (title, text) = discard_words(&all, &all[1..]);
+        assert!(title == "Discard the changes of 2 files?" && text.contains("One of them is a repository of its own"), "{text}");
+        let (title, text) = discard_words(&all[1..], &all[1..]);
+        assert!(title == "Discard the whole repository keel?" && text.contains("it stays"), "{text}");
+        let (_, text) = discard_words(&all, &[]);
+        assert!(!text.contains("repositor"), "{text}");
     }
 
     #[test]

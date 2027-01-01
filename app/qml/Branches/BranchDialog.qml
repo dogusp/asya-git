@@ -9,6 +9,8 @@ Dialog {
     property string start
     property bool renames: false
 
+    ofRepository: true
+    locked: form.busy
     title: renames ? "Rename the branch" : "New branch"
     preferredWidth: Theme.dialogNarrow
     defaultButton: done
@@ -45,14 +47,14 @@ Dialog {
     }
 
     buttons: [
-        Button { objectName: "branchCancel"; text: "Cancel"; onClicked: dialog.close() },
+        Button { objectName: "branchCancel"; text: "Cancel"; enabled: !dialog.form.busy; onClicked: dialog.close() },
         Button {
             id: done
 
             objectName: "branchDone"
             kind: Button.Primary
-            enabled: dialog.form.ready
-            reason: "Type a name first"
+            enabled: dialog.form.ready && !dialog.form.busy
+            reason: dialog.form.busy ? "It is being done" : "Type a name first"
             text: dialog.renames ? "Rename" : "Create"
             onClicked: dialog.form.submit("", "", goes.checkState === CheckBox.On)
         }

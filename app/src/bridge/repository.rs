@@ -36,6 +36,7 @@ pub mod qobject {
         #[qproperty(QString, name, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, folder, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, coming, READ, NOTIFY = shown_changed)]
+        #[qproperty(i32, question, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, question_folder, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, question_of_owner, READ, NOTIFY = shown_changed)]
         #[qproperty(QStringList, question_programs, READ, NOTIFY = shown_changed)]
@@ -49,9 +50,9 @@ pub mod qobject {
         #[qsignal]
         fn wanted(self: Pin<&mut Repository>, dialog: &QString, text: &QString);
 
-        /// The user agrees to what `question…` says, or not.
+        /// The user agrees to the question with this number, or not.
         #[qinvokable]
-        fn answer(self: &Repository, agrees: bool);
+        fn answer(self: &Repository, number: i32, agrees: bool);
 
         /// Opens the repository with this key.
         #[qinvokable]
@@ -115,6 +116,8 @@ pub struct RepositoryRust {
     folder: QString,
     /// The name of the one that is being opened. Empty if none is.
     coming: QString,
+    /// The number of what has to be agreed to, 0 for nothing. What `question…` says belongs to it.
+    question: i32,
     question_folder: QString,
     question_of_owner: bool,
     question_programs: QStringList,
@@ -139,7 +142,7 @@ impl RepositoryRust {
     fn now() -> Self {
         let repo = open::repo();
         let text = |text: Option<String>| text.map(|text| QString::from(&text)).unwrap_or_default();
-        let question = open::question();
+        let (number, question) = open::question().map_or((0, None), |(number, question)| (number, Some(question)));
         let programs: Vec<_> = match &question {
             Some(Question::Programs(question, _)) => question.programs.iter().map(line).collect(),
             _ => Vec::new(),
@@ -160,6 +163,7 @@ impl RepositoryRust {
             name: text(repo.as_ref().map(|repo| name(repo.id()))),
             folder: text(repo.as_ref().map(|repo| repo.folder().display().to_string())),
             coming: text(open::coming().map(name)),
+            question: number,
             question_folder: text(question_folder),
             question_of_owner: matches!(question, Some(Question::Owner(..))),
             question_programs: texts(programs.iter().map(String::as_str)),
@@ -175,8 +179,8 @@ fn with(key: &QString, what: impl FnOnce(RepositoryId)) {
 }
 
 impl qobject::Repository {
-    fn answer(&self, agrees: bool) {
-        open::answer(agrees);
+    fn answer(&self, number: i32, agrees: bool) {
+        open::answer(number, agrees);
     }
 
     fn open(&self, key: &QString) {

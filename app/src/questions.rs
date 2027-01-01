@@ -8,12 +8,13 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use asya_for_git_model::RepositoryId;
 use asya_for_git_store::Settings;
 
 use crate::{
     desk::{self, News},
+    listed,
     notices::Act,
+    open::{self, Spot},
 };
 
 /// So many files are named; the others are counted.
@@ -36,13 +37,24 @@ pub struct Question {
     ways: Vec<Way>,
     leave: &'static str,
     never_again: Option<fn(&mut Settings)>,
-    of: Option<RepositoryId>,
+    of: Option<Spot>,
+    /// What it is about, if that was not open any more when it was asked.
+    elsewhere: Option<String>,
 }
 
 impl Question {
     /// `title` is the question, `text` says what happens and whether it can be taken back.
     pub fn new(title: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { title: title.into(), text: text.into(), lines: Vec::new(), ways: Vec::new(), leave: "Cancel", never_again: None, of: None }
+        Self {
+            title: title.into(),
+            text: text.into(),
+            lines: Vec::new(),
+            ways: Vec::new(),
+            leave: "Cancel",
+            never_again: None,
+            of: None,
+            elsewhere: None,
+        }
     }
 
     /// An answer, with the verb of the title. The first one is the wanted one.
@@ -85,10 +97,10 @@ impl Question {
         self
     }
 
-    /// It is about this repository and goes when that is left.
+    /// It is about this repository in this worktree, and goes when that is left.
     #[must_use]
-    pub const fn of(mut self, repository: RepositoryId) -> Self {
-        self.of = Some(repository);
+    pub fn of(mut self, spot: Spot) -> Self {
+        self.of = Some(spot);
         self
     }
 }
@@ -104,6 +116,8 @@ pub(crate) struct Shown {
     pub(crate) ways: Vec<String>,
     /// The first way deletes.
     pub(crate) deletes: bool,
+    /// Which ways delete: the first is the lowest bit.
+    pub(crate) deleting: i32,
     pub(crate) leave: &'static str,
     pub(crate) can_stop_asking: bool,
 }
@@ -122,14 +136,15 @@ fn change<R>(change: impl FnOnce(&mut Questions) -> R) -> R {
     answer
 }
 
-/// Asks. It is shown when those before it are answered.
+/// Asks. It is shown when those before it are answered. If it is about what is not open any more, it says so.
 pub fn ask(question: Question) {
-    change(|questions| questions.add(question));
+    // What is open is looked at under the lock: either it is still there, or `another_is_open` comes after this.
+    change(|questions| questions.add_at(question, open::here().as_ref(), listed::name));
 }
 
-/// Another repository is open: what was asked about those before makes no sense any more.
-pub(crate) fn forget_all_but(open: Option<RepositoryId>) {
-    change(|questions| questions.all.retain(|(_, question)| question.of.is_none() || question.of == open));
+/// Another repository or worktree is open: what was asked about the one before makes no sense any more.
+pub(crate) fn another_is_open() {
+    change(|questions| questions.leave(open::here().as_ref()));
 }
 
 pub(crate) fn shown() -> Shown {
@@ -148,6 +163,21 @@ pub(crate) fn answer(number: i32, way: Option<usize>, never_again: bool) {
 }
 
 impl Questions {
+    /// `name` has the name of a repository.
+    fn add_at(&mut self, mut question: Question, open: Option<&Spot>, name: impl Fn(asya_for_git_model::RepositoryId) -> String) {
+        question.elsewhere = question
+            .of
+            .as_ref()
+            .filter(|of| Some(*of) != open)
+            .map(|of| format!("This is about {} in {}, not about what is open now.", name(of.id), of.folder.display()));
+        self.add(question);
+    }
+
+    /// One that came after its repository was left said so, and waits for its answer.
+    fn leave(&mut self, open: Option<&Spot>) {
+        self.all.retain(|(_, question)| question.of.is_none() || question.elsewhere.is_some() || question.of.as_ref() == open);
+    }
+
     fn add(&mut self, question: Question) {
         self.last = self.last.checked_add(1).unwrap_or(1);
         self.all.push_back((self.last, question));
@@ -163,10 +193,11 @@ impl Questions {
         Shown {
             number: *number,
             title: question.title.clone(),
-            text: question.text.clone(),
+            text: question.elsewhere.iter().chain([&question.text]).cloned().collect::<Vec<_>>().join("\n"),
             lines: question.lines.clone(),
             ways: question.ways.iter().map(|way| way.words.clone()).collect(),
             deletes: question.ways.first().is_some_and(|way| way.deletes),
+            deleting: question.ways.iter().take(31).enumerate().fold(0, |all, (place, way)| all | (i32::from(way.deletes) << place)),
             leave: question.leave,
             can_stop_asking: question.never_again.is_some(),
         }
@@ -193,6 +224,36 @@ mod tests {
         assert!(all.take(1).is_none(), "pressed twice, it counts once");
         assert_eq!((all.shown().number, all.shown().ways), (2, vec!["Merge".to_owned(), "Rebase".to_owned()]));
         assert!(!all.shown().deletes);
+    }
+
+    #[test]
+    fn a_question_belongs_to_one_worktree() {
+        let spot = |id, folder: &str| Spot { id: asya_for_git_model::RepositoryId(id), folder: folder.into() };
+        let (lamp, beside, bow) = (spot(1, "/boats/lamp"), spot(1, "/boats/lamp-bow"), spot(2, "/boats/bow"));
+        let name = |_| "lamp".to_owned();
+        let of = |spot: &Spot| Question::new("Discard?", "It goes.").deleting("Discard", || {}).of(spot.clone());
+        for left_for in [&beside, &bow] {
+            let mut all = questions();
+            all.add_at(of(&lamp), Some(&lamp), name);
+            assert_eq!(all.shown().text, "It goes.");
+            all.leave(Some(&lamp));
+            assert_eq!(all.shown().number, 1, "nothing else was opened");
+            all.leave(Some(left_for));
+            assert_eq!(all.shown(), Shown::default());
+            assert!(all.take(1).is_none(), "and its answer does nothing");
+        }
+        // The command ended after the user went on to another worktree.
+        let mut all = questions();
+        all.add_at(of(&lamp), Some(&beside), name);
+        all.leave(Some(&beside));
+        assert_eq!(all.shown().text, "This is about lamp in /boats/lamp, not about what is open now.\nIt goes.");
+    }
+
+    #[test]
+    fn every_way_that_deletes_is_marked() {
+        let mut all = questions();
+        all.add(Question::new("Reset?", "").way("Keep", || {}).deleting("Discard", || {}).deleting("All", || {}));
+        assert_eq!((all.shown().deletes, all.shown().deleting), (false, 0b110));
     }
 
     #[test]

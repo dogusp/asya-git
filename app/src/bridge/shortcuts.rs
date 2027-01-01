@@ -160,7 +160,9 @@ fn all() -> Vec<Keys> {
         with_keys
             .map(|id| {
                 let shown = table.shown(*id, System::HERE);
-                Keys { id: *id, title: shown.text, is_on: shown.is_on }
+                // "Update from" alone says nothing, and the name behind it is of no interest here.
+                let title = if shown.subject.is_empty() { shown.text } else { id.command().title(System::HERE) };
+                Keys { id: *id, title, is_on: shown.is_on }
             })
             .collect()
     })

@@ -7,6 +7,8 @@ Dialog {
 
     property string start
 
+    ofRepository: true
+    locked: form.busy
     title: "Create a tag"
     defaultButton: done
     initialFocusItem: named.input
@@ -49,14 +51,14 @@ Dialog {
     }
 
     buttons: [
-        Button { objectName: "tagCancel"; text: "Cancel"; onClicked: dialog.close() },
+        Button { objectName: "tagCancel"; text: "Cancel"; enabled: !dialog.form.busy; onClicked: dialog.close() },
         Button {
             id: done
 
             objectName: "tagDone"
             kind: Button.Primary
-            enabled: dialog.form.ready
-            reason: "Type a name first"
+            enabled: dialog.form.ready && !dialog.form.busy
+            reason: dialog.form.busy ? "It is being done" : "Type a name first"
             text: "Create"
             onClicked: dialog.form.submit(message.text, "", false)
         }

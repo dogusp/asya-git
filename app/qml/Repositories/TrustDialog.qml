@@ -6,26 +6,51 @@ import AsyaForGit
 Dialog {
     id: dialog
 
-    // Every dialog that Rust asks for has it. What this one shows is in `Repository.question…`.
+    // The number of the question. Another one can be asked while this is read, so it keeps what it shows, and the answer names the number.
     property string start
+    readonly property int number: Number(start)
     property bool agrees: false
+    property bool ofOwner: false
+    property string folder
+    property list<string> programs: []
 
-    title: Repository.questionOfOwner ? "This folder belongs to somebody else" : "Do you trust this repository?"
+    function leaveIfOver() {
+        if (Repository.question !== number)
+            close()
+    }
+
+    title: ofOwner ? "This folder belongs to somebody else" : "Do you trust this repository?"
     cancelButton: cancel
     initialFocusItem: cancel
-    onClosed: Repository.answer(agrees)
+    onClosed: Repository.answer(number, agrees)
+    Component.onCompleted: {
+        if (Repository.question !== number)
+            return
+        ofOwner = Repository.questionOfOwner
+        folder = Repository.questionFolder
+        programs = Repository.questionPrograms
+    }
+    onOpened: leaveIfOver()
+
+    readonly property Connections news: Connections {
+        target: Repository
+
+        function onShownChanged() {
+            dialog.leaveIfOver()
+        }
+    }
 
     Label {
         objectName: "trustFolder"
         width: parent.width
         textStyle: Label.Mono
-        text: Repository.questionFolder
+        text: dialog.folder
         wrapMode: Text.WrapAnywhere
     }
     Label {
         objectName: "trustText"
         width: parent.width
-        text: Repository.questionOfOwner
+        text: dialog.ofOwner
               ? "Another user of this computer owns it. What they put into it could run programs as you. If you trust it, Git notes that in your own settings, so it counts for every program that uses Git."
               : "Its settings or hooks start programs on your computer, or change who is believed. Trust it only if you know where it comes from."
         wrapMode: Text.Wrap
@@ -33,15 +58,15 @@ Dialog {
     TextArea {
         objectName: "trustPrograms"
         width: parent.width
-        visible: Repository.questionPrograms.length > 0
+        visible: dialog.programs.length > 0
         name: "What it would start or change"
         mono: true
         readOnly: true
-        text: Repository.questionPrograms.join("\n")
+        text: dialog.programs.join("\n")
     }
     Label {
         width: parent.width
-        visible: !Repository.questionOfOwner
+        visible: !dialog.ofOwner
         textStyle: Label.Md
         tone: Label.Muted
         text: "Your word counts for exactly these. If one of them changes, you are asked again."

@@ -42,6 +42,8 @@ FocusScope {
         x: parent.width - width
         y: line.input.y
         visible: picker.available && !picker.failed
+        enabled: !picker.picking
+        reason: "The dialog is open already"
         text: "Choose…"
         onClicked: picker.pick(field.title, line.text)
         Accessible.name: "Choose the folder"

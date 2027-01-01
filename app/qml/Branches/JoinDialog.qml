@@ -21,6 +21,7 @@ Dialog {
         preview.look(how, key)
     }
 
+    ofRepository: true
     title: how === "rebase" ? "Rebase this branch" : how === "squash" ? "Squash and merge" : "Merge into this branch"
     defaultButton: done
     initialFocusItem: search.input
@@ -42,9 +43,9 @@ Dialog {
         width: parent.width
         textStyle: Label.Md
         tone: Label.Soft
-        text: dialog.how === "rebase" ? "The commits that only " + CheckedOut.branch + " has are made again after those of the other branch."
-            : dialog.how === "squash" ? "All commits of the other branch come into " + CheckedOut.branch + " as one."
-            : "The commits of the other branch come into " + CheckedOut.branch + "."
+        text: dialog.how === "rebase" ? "The commits that only " + dialog.preview.branch + " has are made again after those of the other branch."
+            : dialog.how === "squash" ? "All commits of the other branch come into " + dialog.preview.branch + " as one."
+            : "The commits of the other branch come into " + dialog.preview.branch + "."
         wrapMode: Text.Wrap
     }
     SearchField {
@@ -121,7 +122,7 @@ Dialog {
             enabled: dialog.preview.can && !dialog.preview.loading
             reason: dialog.preview.loading ? "It is still being looked at" : dialog.preview.words
             text: dialog.how === "rebase" ? "Rebase" : dialog.how === "squash" ? "Squash and merge into" : "Merge into"
-            subject: CheckedOut.branch
+            subject: dialog.preview.branch
             onClicked: {
                 dialog.preview.go()
                 dialog.close()

@@ -26,6 +26,7 @@ Dialog {
 
         objectName: "addFolder"
         width: parent.width
+        enabled: !dialog.finder.busy
         label: "Folder"
         title: "Choose the folder of the repository"
         note: "The folder of a repository, or any folder inside it. Nothing in it is changed."

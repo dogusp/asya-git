@@ -30,6 +30,8 @@ pub(crate) struct Standing {
     /// It goes on from here; a search for a bad commit and patches from mails only in the terminal.
     pub(crate) can_go_on: bool,
     pub(crate) can_skip: bool,
+    /// What waits, as it was when it was shown. Going on and giving up are about that, and about nothing that came after it.
+    pub(crate) waiting: Option<Waiting>,
 }
 
 fn standing(status: Option<&Status>, folder: &Path, main: &Path) -> Standing {
@@ -76,13 +78,15 @@ fn waiting(operation: &Operation, standing: Standing) -> Standing {
     Standing { waits: true, title, text, ours, theirs, can_go_on, can_skip, ..standing }
 }
 
-/// How the open repository stands.
-pub(crate) fn now() -> Standing {
+/// How the open repository stands, and which one that is.
+pub(crate) fn now() -> (Standing, Option<Repo>) {
     let Some(repo) = open::repo() else {
-        return Standing { branch: "None".into(), caption: "Current branch", worktree: "None".into(), ..Standing::default() };
+        let none = Standing { branch: "None".into(), caption: "Current branch", worktree: "None".into(), ..Standing::default() };
+        return (none, None);
     };
     let folder = repo.folder();
-    standing(repo.status().as_deref(), &folder, &main_folder(&repo))
+    let standing = standing(repo.status().as_deref(), &folder, &main_folder(&repo));
+    (Standing { waiting: repo.waiting(), ..standing }, Some(repo))
 }
 
 /// The folder of the main worktree.
@@ -92,15 +96,8 @@ pub(crate) fn main_folder(repo: &Repo) -> PathBuf {
     saved.map_or_else(|| repo.folder(), |saved| saved.main_worktree.clone().unwrap_or_else(|| saved.folder.clone()))
 }
 
-fn what_waits() -> Option<(Repo, Waiting)> {
-    let repo = open::repo()?;
-    let waiting = repo.waiting()?;
-    Some((repo, waiting))
-}
-
 /// Goes on with what waits. Files that have no marks left are taken as solved first.
-pub(crate) fn go_on() {
-    let Some((repo, waiting)) = what_waits() else { return };
+pub(crate) fn go_on(repo: Repo, waiting: Waiting) {
     let is_done = |change: &&Change| change.conflict.as_ref().is_some_and(|conflict| conflict.marks == Some(0));
     let files: Vec<_> = repo
         .status()
@@ -113,34 +110,41 @@ pub(crate) fn go_on() {
 }
 
 /// Leaves out the commit that waits.
-pub(crate) fn skip() {
-    if let Some((repo, waiting)) = what_waits() {
-        doing::run_in(repo, Command::Skip(waiting));
-    }
+pub(crate) fn skip(repo: Repo, waiting: Waiting) {
+    doing::run_in(repo, Command::Skip(waiting));
 }
 
 /// Gives up what waits, after a question: what was solved already goes.
-pub(crate) fn give_up() {
-    let Some((repo, waiting)) = what_waits() else { return };
-    let id = repo.id();
+pub(crate) fn give_up(repo: Repo, waiting: Waiting) {
+    let spot = open::Spot::of(&repo);
     let question = Question::new(
         "Give it up?",
         "Everything is as it was before it began. What you have solved since then goes, and there is no way back to it.",
     );
-    questions::ask(question.deleting("Give it up", move || doing::run_in(repo.clone(), Command::GiveUp(waiting.clone()))).of(id));
+    questions::ask(question.deleting("Give it up", move || doing::run_in(repo.clone(), Command::GiveUp(waiting.clone()))).of(spot));
 }
 
 /// The commands that belong here.
 pub(crate) fn add_to(table: &mut Table) {
     use CommandId as C;
-    for id in [C::Worktrees, C::Branches, C::NewWorktree, C::NewBranch, C::RenameBranch, C::Merge, C::SquashAndMerge, C::Rebase] {
+    for id in [
+        C::Worktrees,
+        C::Branches,
+        C::NewWorktree,
+        C::NewBranch,
+        C::RenameBranch,
+        C::Merge,
+        C::SquashAndMerge,
+        C::Rebase,
+        C::PreviewPullRequest,
+    ] {
         table.handle(id, Handler::Window);
     }
     table.handle(C::DeleteBranch, Handler::does(delete));
     table.handle(C::UpdateFromDefault, Handler::does(update));
 }
 
-fn rows(repo: &Repo) -> Vec<BranchRow> {
+pub(crate) fn rows(repo: &Repo) -> Vec<BranchRow> {
     let Some(list) = repo.known_branches().map(|branches| branches.matching("")) else { return Vec::new() };
     list.default.into_iter().chain(list.recent).chain(list.other).collect()
 }
@@ -254,9 +258,15 @@ impl How {
         match self {
             Self::Merge => Command::Merge { other, seen, kind: MergeKind::Merge },
             Self::Squash => Command::Merge { other, seen, kind: MergeKind::Squash },
-            Self::Rebase => Command::Rebase(Revision::Ref(other)),
+            // The commit that was looked at, whatever the branch has got since.
+            Self::Rebase => Command::Rebase(Revision::Object(seen)),
         }
     }
+}
+
+/// Whether the preview is about something else by now: another branch is checked out here, or the other one has moved or is gone.
+pub(crate) fn is_outdated(shown: (&str, &ObjectId), here: &str, tip: Option<&ObjectId>) -> bool {
+    shown.0 != here || Some(shown.1) != tip
 }
 
 /// What would come of it.
@@ -318,6 +328,19 @@ mod tests {
 
     fn status(head: Head, operation: Option<Operation>) -> Status {
         Status { head, upstream: None, changes: Vec::new(), cut_off: None, operation }
+    }
+
+    #[test]
+    fn what_was_previewed_is_what_is_done() {
+        let (other, seen) = (branch("bow").to_ref(), commit());
+        assert_eq!(How::Rebase.command(other.clone(), seen.clone()), Command::Rebase(Revision::Object(seen.clone())));
+        let merge = Command::Merge { other: other.clone(), seen: seen.clone(), kind: MergeKind::Merge };
+        assert_eq!(How::Merge.command(other, seen.clone()), merge);
+        let moved = ObjectId::parse(&"b".repeat(40)).unwrap();
+        assert!(!is_outdated(("main", &seen), "main", Some(&seen)));
+        assert!(is_outdated(("main", &seen), "main", Some(&moved)), "it has new commits");
+        assert!(is_outdated(("main", &seen), "main", None), "it is gone");
+        assert!(is_outdated(("main", &seen), "bow", Some(&seen)), "a terminal went to another branch");
     }
 
     #[test]

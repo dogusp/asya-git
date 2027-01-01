@@ -9,6 +9,7 @@ SettingsFrame {
 
     readonly property RepositorySettings settings: RepositorySettings {}
 
+    ofRepository: true
     title: "Repository settings"
     pages: [
         { key: "remotes", text: "Remotes", page: remotes },

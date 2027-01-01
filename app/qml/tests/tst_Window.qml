@@ -64,6 +64,9 @@ TestCase {
             }
         }
     }
+    Component { id: placeMaker; DialogPlace { width: 800; height: 600 } }
+    Component { id: plainMaker; Dialog { title: "Settings" } }
+    Component { id: boundMaker; Dialog { title: "Merge"; ofRepository: true } }
     Component { id: bareMaker; WindowBody { width: testCase.width; height: testCase.height } }
     Component { id: bandMaker; ResizeBand { width: 400; height: 300 } }
     Component { id: barMaker; TitleBar { width: 1000 } }
@@ -82,6 +85,24 @@ TestCase {
                 return true
         }
         return false
+    }
+
+    // --- Dialogs ---
+
+    function test_dialogs_of_a_repository_go_with_it() {
+        for (const change of [() => { Repository.key = "2" }, () => { Repository.folder = "/boats/lamp-bow" }]) {
+            Repository.key = "1"
+            Repository.folder = "/boats/lamp"
+            const place = make(placeMaker)
+            const plain = place.open(plainMaker, {}, false)
+            const bound = place.open(boundMaker, {}, false)
+            compare(place.current, bound)
+            change()
+            tryVerify(() => place.all.length === 1)
+            compare(place.current, plain, "one that is about nothing of it stays")
+            plain.close()
+        }
+        Repository.reset()
     }
 
     // --- Title bar ---

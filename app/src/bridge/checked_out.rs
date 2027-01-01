@@ -2,7 +2,7 @@
 
 use core::pin::Pin;
 
-use asya_for_git_core::{Event, Part};
+use asya_for_git_core::{Event, Part, Repo, Waiting};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
@@ -66,6 +66,8 @@ pub mod qobject {
 #[derive(Default)]
 pub struct CheckedOutRust {
     standing: Standing,
+    /// The one that is shown.
+    repo: Option<Repo>,
     branch: QString,
     caption: QString,
     worktree: QString,
@@ -92,34 +94,50 @@ impl From<Standing> for CheckedOutRust {
             can_go_on: standing.can_go_on,
             can_skip: standing.can_skip,
             standing,
+            repo: None,
         }
     }
 }
 
 impl qobject::CheckedOut {
     fn look_again(mut self: Pin<&mut Self>) {
-        let standing = branching::now();
+        let (standing, repo) = branching::now();
         // Every change of a file comes by here.
-        if standing != self.standing {
-            *self.as_mut().rust_mut() = standing.into();
-            self.shown_changed();
+        if standing == self.standing {
+            self.rust_mut().repo = repo;
+            return;
         }
+        *self.as_mut().rust_mut() = CheckedOutRust { repo, ..standing.into() };
+        self.shown_changed();
+    }
+
+    /// What is shown and waits, if that repository and worktree is still the one that is open.
+    fn what_waits(&self) -> Option<(Repo, Waiting)> {
+        self.repo.clone().filter(open::is_here).zip(self.standing.waiting.clone())
     }
 
     fn go_on(&self) {
-        branching::go_on();
+        if let Some((repo, waiting)) = self.what_waits() {
+            branching::go_on(repo, waiting);
+        }
     }
 
     fn skip(&self) {
-        branching::skip();
+        if let Some((repo, waiting)) = self.what_waits() {
+            branching::skip(repo, waiting);
+        }
     }
 
     fn give_up(&self) {
-        branching::give_up();
+        if let Some((repo, waiting)) = self.what_waits() {
+            branching::give_up(repo, waiting);
+        }
     }
 
     fn clean_up(&self) {
-        doing::run(asya_for_git_core::Command::PruneWorktrees);
+        if let Some(repo) = self.repo.clone().filter(open::is_here) {
+            doing::run_in(repo, asya_for_git_core::Command::PruneWorktrees);
+        }
     }
 }
 

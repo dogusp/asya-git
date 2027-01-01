@@ -194,7 +194,7 @@ fn question(repo: &Repo, replaced: Replaced) -> Question {
         .about(lines)
         .deleting("Force push", move || doing::run_in(again.clone(), command.clone()))
         .with_never_again(|settings| settings.prompts.force_push = false)
-        .of(repo.id())
+        .of(open::Spot::of(repo))
 }
 
 /// The commands that belong to the remote.

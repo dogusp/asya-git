@@ -3,28 +3,26 @@
 use asya_for_git_system::{folders::Folders, open};
 
 use super::{CommandId, Handler, State, Table};
-use crate::{desk, look, notices, window};
-
-/// Where problems are reported.
-const PROBLEMS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new");
+use crate::{desk, look, notices, pages, window};
 
 /// The table with the frame's own handlers.
 pub(crate) fn of_the_frame() -> Table {
     let mut table = Table::new();
-    let does: [(CommandId, fn()); 8] = [
+    let does: [(CommandId, fn()); 9] = [
         (CommandId::Exit, desk::quit),
         (CommandId::TextUsual, look::usual_text),
         (CommandId::TextLarger, look::larger_text),
         (CommandId::TextSmaller, look::smaller_text),
         (CommandId::PaneWider, || window::panes::step(1)),
         (CommandId::PaneNarrower, || window::panes::step(-1)),
-        (CommandId::ReportProblem, report_problem),
+        (CommandId::Guide, || pages::show(pages::GUIDE.to_owned())),
+        (CommandId::ReportProblem, || pages::show(pages::PROBLEMS.to_owned())),
         (CommandId::ShowLogs, show_logs),
     ];
     for (id, what) in does {
         table.handle(id, Handler::does(what));
     }
-    for id in CommandId::ALL.iter().filter(|id| id.belongs_to_fields()).chain(&[CommandId::FullScreen]) {
+    for id in CommandId::ALL.iter().filter(|id| id.belongs_to_fields()).chain(&[CommandId::FullScreen, CommandId::Shortcuts]) {
         table.handle(*id, Handler::Window);
     }
     for (id, state) in editor(None).into_iter().chain(pane_commands(None)) {
@@ -39,14 +37,6 @@ pub(crate) fn of_the_frame() -> Table {
     crate::syncing::add_to(&mut table);
     crate::at_service::add_to(&mut table);
     table
-}
-
-fn report_problem() {
-    desk::spawn(async {
-        if let Err(error) = open::link(PROBLEMS, None).await {
-            notices::trouble("The page could not be opened.", &error.to_string());
-        }
-    });
 }
 
 fn show_logs() {

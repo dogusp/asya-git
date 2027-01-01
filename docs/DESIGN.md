@@ -226,6 +226,12 @@ Data Center the application secret its administrator hands out, beside the appli
 - Create: always with `.gitattributes` and a first commit. Publish: private unless the user chooses otherwise.
 - Trust: the focus starts on Cancel, and a yes counts only for exactly the programs listed.
 
+**Decided after the first review of the screens** (2027-01-01):
+- A dialog about the open repository closes when another repository or worktree opens, and a click on a row of one that is no longer open does nothing.
+- A question that comes after its repository was left names it and its folder in the first line.
+- A small dialog stays until its command succeeded and keeps what was typed if it failed.
+- When the chosen account is signed out, no other is chosen for the user.
+
 ## 6. Settings
 
 Accounts (15), Integrations (editor, terminal, own commands), Git (name, email, default branch, which Git), Appearance (system, light, dark; accent; text size; tab size; date

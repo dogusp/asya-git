@@ -10,13 +10,15 @@ QtObject {
     property string name: ""
     property string folder: ""
     property string coming: ""
+    property int question: 0
     property string questionFolder: ""
     property bool questionOfOwner: false
     property list<string> questionPrograms: []
 
+    // `shownChanged`, which tells of all of it, comes with `shown`.
     signal wanted(string dialog, string text)
 
-    function answer(agrees: bool) { calls = [...calls, "answer " + agrees] }
+    function answer(number: int, agrees: bool) { calls = [...calls, "answer " + number + " " + agrees] }
     function open(key: string) { calls = [...calls, "open " + key] }
     function nameOf(key: string): string { return names[key] ?? "" }
     function folderOf(key: string): string { return names[key] ? "/boats/" + names[key] : "" }
@@ -41,6 +43,7 @@ QtObject {
         name = ""
         folder = ""
         coming = ""
+        question = 0
         questionFolder = ""
         questionOfOwner = false
         questionPrograms = []

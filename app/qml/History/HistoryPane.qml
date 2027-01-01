@@ -35,8 +35,12 @@ FocusScope {
     function focusList() {
         rows.view.forceActiveFocus(Qt.ShortcutFocusReason)
     }
-    function chooseBranch(index: int) {
-        others.choose(index)
+    // The branch of the row that is marked, by its name: the list can be another one by now.
+    function chooseBranch() {
+        const branch = (branches.view.currentItem as BranchChoiceRow)?.reference ?? ""
+        if (branch.length === 0)
+            return
+        others.choose(branch)
         leaveBranches()
     }
     function leaveBranches() {
@@ -67,13 +71,17 @@ FocusScope {
     CommitList {
         id: commits
 
-        onPlaced: (top, current) => {
+        onPlaced: (top, current, follows) => {
+            pull.stop()
             rows.currentIndex = current
             rows.view.positionViewAtIndex(top, ListView.Beginning)
-            if (current >= 0)
+            // Where the user was looking stays, unless what they chose went somewhere.
+            if (follows && current >= 0)
                 rows.view.positionViewAtIndex(current, ListView.Contain)
             Qt.callLater(historyPane.report)
         }
+        // The rows are others: what was pulled out of them may not be there any more.
+        onModelReset: pull.stop()
         onOtherChanged: search.text = ""
     }
     BranchChoices { id: others }
@@ -159,33 +167,11 @@ FocusScope {
         groupRole: "group"
         filter: branch
         emptyText: branch.text.length > 0 ? "No branch has this in its name" : "There is no other branch"
-        onOpened: (index) => historyPane.chooseBranch(index)
-        onTapped: (index) => historyPane.chooseBranch(index)
+        onOpened: historyPane.chooseBranch()
+        onTapped: historyPane.chooseBranch()
         Keys.onEscapePressed: historyPane.leaveBranches()
 
-        delegate: ListRow {
-            id: choice
-
-            required property string name
-            required property string when
-
-            spoken: name + ", " + when
-
-            Label {
-                anchors { left: parent.left; right: age.left; rightMargin: Theme.space8; verticalCenter: parent.verticalCenter }
-                text: choice.name
-                color: choice.ink
-                elide: Text.ElideMiddle
-            }
-            Label {
-                id: age
-
-                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                textStyle: Label.Sm
-                text: choice.when
-                color: choice.inkSoft
-            }
-        }
+        delegate: BranchChoiceRow {}
     }
 
     Item {
@@ -264,6 +250,11 @@ FocusScope {
                     commits.putBefore(place === ListPane.Before ? index : index + 1)
             }
             Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Escape && pull.pulling) {
+                    pull.stop()
+                    event.accepted = true
+                    return
+                }
                 const moves = event.modifiers === Qt.AltModifier && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)
                 event.accepted = moves
                 if (moves && !event.isAutoRepeat && commits.rearrangeable)
@@ -283,8 +274,46 @@ FocusScope {
                 id: row
 
                 time: historyPane.shownTime(row.made, row.when)
-                onPulled: (place) => bundle.follow(place)
-                onLetGo: bundle.end()
+            }
+
+            // Commits are pulled onto another one, between two, or onto the branch in the toolbar. It belongs to the list, as rows come and go.
+            DragHandler {
+                id: pull
+
+                property bool pulling: false
+
+                function stop() {
+                    pulling = false
+                    bundle.cancel()
+                }
+                function letGo() {
+                    pulling = false
+                    bundle.end()
+                }
+                function begin() {
+                    const at = rows.view.mapFromItem(rows, centroid.pressPosition)
+                    const row = rows.view.itemAt(at.x + rows.view.contentX, at.y + rows.view.contentY) as CommitRow
+                    if (!row?.ready)
+                        return
+                    // One that is not chosen is pulled alone.
+                    if (!row.picked)
+                        row.choose(Qt.NoModifier)
+                    pulling = true
+                    bundle.follow(centroid.scenePosition)
+                }
+
+                objectName: "pullCommits"
+                target: null
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+                onActiveChanged: {
+                    if (active)
+                        begin()
+                    else if (pulling)
+                        // That it was taken away is told only after this, and then nothing is dropped.
+                        Qt.callLater(pull.letGo)
+                }
+                onCanceled: stop()
+                onCentroidChanged: if (active && pulling) bundle.follow(centroid.scenePosition)
             }
 
             Connections {

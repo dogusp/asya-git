@@ -1,10 +1,10 @@
 //! `ChangeList`: the changed files in the tab "Changes", and what is done with them. What is decided is in `changing.rs`.
 
 use core::pin::Pin;
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
-use asya_for_git_core::{ChangeFilter, ChangeRow, Changes, Command, Compared, Event, Part, Tick, Wanted};
-use asya_for_git_model::{ChangeKind, RepoPath, RepositoryId};
+use asya_for_git_core::{ChangeFilter, ChangeRow, Changes, Command, Compared, Event, Part, Repo, Tick, Wanted};
+use asya_for_git_model::{ChangeKind, RepoPath};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 
@@ -184,7 +184,7 @@ pub struct ChangeListRust {
     asking: Asking,
     marked: Selected,
     /// The repository and worktree that the rows are of.
-    of: Option<(RepositoryId, PathBuf)>,
+    of: Option<open::Spot>,
     around: Around,
     /// The repository was read.
     ready: bool,
@@ -432,6 +432,11 @@ impl qobject::ChangeList {
         self.look_again();
     }
 
+    /// The repository of these rows, if it is still the one that is open: for a moment after a switch it is not, and a file of the same name there is another.
+    fn here(&self) -> Option<Repo> {
+        open::repo().filter(|repo| self.of.as_ref() == Some(&open::Spot::of(repo)))
+    }
+
     fn marked_paths(&self) -> Vec<RepoPath> {
         self.marked.places(&self.listed).into_iter().map(|place| self.listed[place].clone()).collect()
     }
@@ -454,26 +459,26 @@ impl qobject::ChangeList {
     }
 
     fn include(&self, row: i32, is_included: bool) {
-        if let (Some(repo), Some(row)) = (open::repo(), self.row(row)) {
+        if let (Some(repo), Some(row)) = (self.here(), self.row(row)) {
             repo.choose(&[row.path], is_included);
         }
     }
 
     fn toggle(&self, row: i32) {
-        let (Some(repo), Some(row)) = (open::repo(), self.row(row)) else { return };
+        let (Some(repo), Some(row)) = (self.here(), self.row(row)) else { return };
         let is_included = row.tick != Tick::All;
         let paths = if self.marked.has(&row.path) { self.marked_paths() } else { vec![row.path] };
         repo.choose(&paths, is_included);
     }
 
     fn include_all(&self, is_included: bool) {
-        if let Some(repo) = open::repo() {
+        if let Some(repo) = self.here() {
             repo.choose_all(is_included);
         }
     }
 
     fn discard(&self) {
-        if let Some(repo) = open::repo() {
+        if let Some(repo) = self.here() {
             changing::discard(repo, self.marked_paths());
         }
     }
@@ -485,8 +490,8 @@ impl qobject::ChangeList {
             _ => Ignore::Files,
         };
         let ignored = changing::ignored(&self.marked_paths(), what);
-        if !ignored.is_empty() {
-            doing::run(Command::Ignore(ignored));
+        if let Some(repo) = self.here().filter(|_| !ignored.is_empty()) {
+            doing::run_in(repo, Command::Ignore(ignored));
         }
     }
 
@@ -496,14 +501,15 @@ impl qobject::ChangeList {
             "folder" => Outside::Folder,
             _ => Outside::Usual,
         };
-        if let (Some(repo), [path]) = (open::repo(), self.marked_paths().as_slice()) {
+        if let (Some(repo), [path]) = (self.here(), self.marked_paths().as_slice()) {
             changing::open_outside(&repo, path, program);
         }
     }
 }
 
 impl cxx_qt::Initialize for qobject::ChangeList {
-    fn initialize(self: Pin<&mut Self>) {
+    fn initialize(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().of = open::here();
         open::events().listen(self.qt_thread(), |object, event| {
             if let Event::Changed(id, Part::Status) = event
                 && open::is_open(id)
@@ -512,11 +518,11 @@ impl cxx_qt::Initialize for qobject::ChangeList {
             }
         });
         desk::news().listen(self.qt_thread(), |mut object, news| {
-            let of = || open::repo().map(|repo| (repo.id(), repo.folder()));
-            if news == News::Repository && object.of != of() {
+            let of = open::here();
+            if news == News::Repository && object.of != of {
                 {
                     let mut object = object.as_mut().rust_mut();
-                    (object.marked, object.of) = (Selected::default(), of());
+                    (object.marked, object.of) = (Selected::default(), of);
                 }
                 // Those of the one before are not for this one.
                 object.as_mut().take(None);

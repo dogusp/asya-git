@@ -10,6 +10,7 @@ QtObject {
     property list<string> lines: []
     property list<string> ways: []
     property bool deletes: false
+    property int deleting: 0
     property string leave: ""
     property bool canStopAsking: false
 
@@ -33,6 +34,7 @@ QtObject {
         lines = question?.lines ?? []
         ways = question?.ways ?? []
         deletes = question?.deletes ?? false
+        deleting = question?.deleting ?? (deletes ? 1 : 0)
         leave = question?.leave ?? "Cancel"
         canStopAsking = question?.canStopAsking ?? false
         shownChanged()

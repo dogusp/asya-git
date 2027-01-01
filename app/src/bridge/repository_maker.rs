@@ -1,7 +1,7 @@
 //! `RepositoryMaker`: behind the dialog that creates a repository.
 
 use core::pin::Pin;
-use std::time::SystemTime;
+use std::{path::PathBuf, time::SystemTime};
 
 use asya_for_git_core::Added;
 use asya_for_git_model::{Failure, FailureKind};
@@ -31,9 +31,10 @@ pub mod qobject {
     extern "RustQt" {
         #[qobject]
         #[qml_element]
-        #[qproperty(QString, usual_folder, READ, CONSTANT)]
         #[qproperty(QStringList, ignores, READ, CONSTANT)]
         #[qproperty(QStringList, licences, READ, CONSTANT)]
+        #[qproperty(QString, start_name, READ, NOTIFY = shown_changed)]
+        #[qproperty(QString, start_folder, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, busy, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, problem, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, name_problem, READ, NOTIFY = shown_changed)]
@@ -65,6 +66,10 @@ pub mod qobject {
             licence: i32,
         );
 
+        /// Begins with a folder that is there and is to become a repository: it is used exactly as it is. `startName` and `startFolder` are its parts.
+        #[qinvokable]
+        fn begin(self: Pin<&mut RepositoryMaker>, folder: &QString);
+
         /// Something else was typed: what was wrong is said no more.
         #[qinvokable]
         fn forget(self: Pin<&mut RepositoryMaker>);
@@ -75,7 +80,6 @@ pub mod qobject {
 
 /// Behind [`qobject::RepositoryMaker`].
 pub struct RepositoryMakerRust {
-    usual_folder: QString,
     ignores: QStringList,
     licences: QStringList,
     busy: bool,
@@ -84,12 +88,15 @@ pub struct RepositoryMakerRust {
     folder_problem: QString,
     /// The folder is a repository already, which can be added.
     existing: QString,
+    /// The folder that is to become one, with its name and its place. Without one the place is the usual one.
+    start: Option<PathBuf>,
+    start_name: QString,
+    start_folder: QString,
 }
 
 impl Default for RepositoryMakerRust {
     fn default() -> Self {
         Self {
-            usual_folder: QString::from(&adding::usual_folder()),
             ignores: texts(IGNORES.iter().map(|(name, _)| *name)),
             licences: texts(LICENCES.iter().map(|(name, _)| *name)),
             busy: false,
@@ -97,6 +104,9 @@ impl Default for RepositoryMakerRust {
             name_problem: QString::default(),
             folder_problem: QString::default(),
             existing: QString::default(),
+            start: None,
+            start_name: QString::default(),
+            start_folder: QString::from(&adding::usual_folder()),
         }
     }
 }
@@ -118,10 +128,25 @@ impl qobject::RepositoryMaker {
         self.change(|_| {});
     }
 
+    fn begin(self: Pin<&mut Self>, folder: &QString) {
+        let Ok(folder) = adding::folder(&folder.to_string()) else { return };
+        let Some((name, place)) = adding::name_and_place(&folder) else { return };
+        self.change(|object| {
+            object.start = Some(folder);
+            object.start_name = QString::from(&name);
+            object.start_folder = QString::from(&place);
+        });
+    }
+
     fn target(&self, name: &QString, parent: &QString) -> QString {
-        let form = adding::folder(&parent.to_string()).map(|parent| Form { name: name.to_string(), parent, ..Form::default() });
+        let form = adding::folder(&parent.to_string()).map(|parent| Form {
+            name: name.to_string(),
+            parent,
+            existing: self.start.clone(),
+            ..Form::default()
+        });
         match form {
-            Ok(form) if !adding::folder_name(&form.name).is_empty() => QString::from(&form.folder().display().to_string()),
+            Ok(form) if form.has_name() => QString::from(&form.folder().display().to_string()),
             _ => QString::default(),
         }
     }
@@ -130,7 +155,9 @@ impl qobject::RepositoryMaker {
         let Some(core) = open::core().filter(|_| !self.busy) else { return };
         let name = name.to_string();
         let parent = adding::folder(&parent.to_string());
-        let has_name = !adding::folder_name(&name).is_empty();
+        let existing = self.start.clone();
+        let parent_or_none = parent.clone().unwrap_or_default();
+        let has_name = Form { name: name.clone(), parent: parent_or_none, existing: existing.clone(), ..Form::default() }.has_name();
         let (true, Ok(parent)) = (has_name, &parent) else {
             return self.change(|object| {
                 if !has_name {
@@ -149,6 +176,7 @@ impl qobject::RepositoryMaker {
             has_readme: readme,
             ignore: place(ignore),
             licence: place(licence),
+            existing,
         };
         self.as_mut().change(|object| object.busy = true);
         let words = format!("Creating {}", form.name);

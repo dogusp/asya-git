@@ -3,20 +3,26 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import AsyaForGit
 
-// To which branch commits are cherry-picked. `start` has their ids, one a line, the oldest first.
+// To which branch commits are cherry-picked. `start` has one a line, the oldest first: the id, and after it the summary.
 Dialog {
     id: dialog
 
     property string start
-    readonly property int count: start.length > 0 ? start.split("\n").length : 0
+    readonly property list<string> commits: start.length > 0 ? start.split("\n") : []
+    readonly property int count: commits.length
+    // More are counted, not named.
+    readonly property int named: 5
 
-    function pick(row: int) {
-        if (row < 0 || !dialog.opened)
+    // The branch of the row that is marked, by its name: the list can be another one by now.
+    function pick() {
+        const branch = (choices.view.currentItem as BranchChoiceRow)?.reference ?? ""
+        if (branch.length === 0 || !dialog.opened)
             return
         dialog.close()
-        branches.cherryPick(row, start)
+        branches.cherryPick(branch, start)
     }
 
+    ofRepository: true
     title: count === 1 ? "Cherry-pick 1 commit" : "Cherry-pick " + count + " commits"
     preferredWidth: Theme.dialogNarrow
     defaultButton: choose
@@ -30,6 +36,45 @@ Dialog {
         wrapMode: Text.Wrap
         text: "The branch is checked out, and gets copies of the commits at its end."
     }
+    Column {
+        objectName: "pickCommits"
+        width: parent.width
+        spacing: Theme.space4
+
+        Repeater {
+            model: dialog.commits.slice(0, dialog.named)
+
+            delegate: Row {
+                id: picked
+
+                required property string modelData
+                readonly property int cut: modelData.indexOf(" ")
+
+                width: parent?.width ?? 0
+                spacing: Theme.space8
+
+                Label {
+                    id: pickedId
+
+                    textStyle: Label.Mono
+                    tone: Label.Muted
+                    text: picked.modelData.slice(0, 7)
+                }
+                Label {
+                    objectName: "pickSummary"
+                    width: parent.width - pickedId.width - parent.spacing
+                    text: picked.cut < 0 ? "" : picked.modelData.slice(picked.cut + 1)
+                    elide: Text.ElideRight
+                }
+            }
+        }
+        Label {
+            objectName: "pickMore"
+            visible: dialog.count > dialog.named
+            tone: Label.Muted
+            text: "and " + (dialog.count - dialog.named) + " more"
+        }
+    }
     SearchField {
         id: search
 
@@ -37,7 +82,10 @@ Dialog {
         width: parent.width
         placeholder: "Filter branches"
         list: choices
-        onEdited: branches.filter(text)
+        onEdited: {
+            branches.filter(text)
+            choices.currentIndex = choices.count > 0 ? 0 : -1
+        }
     }
     ListPane {
         id: choices
@@ -51,31 +99,9 @@ Dialog {
         filter: search
         emptyText: search.text.length > 0 ? "No branch has this in its name" : "There is no other branch"
         onCountChanged: if (currentIndex < 0 || currentIndex >= count) currentIndex = count > 0 ? 0 : -1
-        onOpened: (index) => dialog.pick(index)
+        onOpened: dialog.pick()
 
-        delegate: ListRow {
-            id: row
-
-            required property string name
-            required property string when
-
-            spoken: name + ", " + when
-
-            Label {
-                anchors { left: parent.left; right: age.left; rightMargin: Theme.space8; verticalCenter: parent.verticalCenter }
-                text: row.name
-                color: row.ink
-                elide: Text.ElideMiddle
-            }
-            Label {
-                id: age
-
-                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                textStyle: Label.Sm
-                text: row.when
-                color: row.inkSoft
-            }
-        }
+        delegate: BranchChoiceRow {}
     }
 
     buttons: [
@@ -88,7 +114,7 @@ Dialog {
             text: "Cherry-pick"
             enabled: choices.currentIndex >= 0
             reason: "Choose a branch"
-            onClicked: dialog.pick(choices.currentIndex)
+            onClicked: dialog.pick()
         }
     ]
 }

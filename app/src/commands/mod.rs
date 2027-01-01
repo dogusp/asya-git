@@ -2,7 +2,7 @@
 //! (docs/DESIGN.md §9). It says what a command is called, its keys, and whether it makes sense now, and if not, why.
 //!
 //! Who does a command registers with [`crate::desk::handle_command`] and says with [`crate::desk::set_commands`] when it can be used. One that
-//! nobody does yet is disabled and says so; `Table::without_handler` lists them.
+//! nobody does is disabled and says so; a test keeps that from happening.
 
 mod frame;
 mod list;
@@ -285,10 +285,58 @@ mod tests {
         assert_eq!((shown.text, shown.subject.as_str(), shown.mark), ("Hide stashed changes", "a & b", Some(true)));
     }
 
-    /// What is left to do. Whoever gives a command its handler takes it out of here; at the end the list is empty.
+    /// A command without a handler is dead in the menu.
     #[test]
-    fn these_commands_are_not_done_by_anybody_yet() {
-        use CommandId as C;
-        assert_eq!(of_the_frame().without_handler(), [C::OpenOtherEditor, C::PreviewPullRequest, C::Guide, C::Shortcuts]);
+    fn every_command_is_done_by_somebody() {
+        let left = of_the_frame().without_handler();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// What the window does has to be known there by its name: as a dialog, a foldout, or in the screen that hears it.
+    #[test]
+    fn the_window_knows_what_it_has_to_do() {
+        let mut known = String::new();
+        let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/qml"))];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.extend((!path.ends_with("tests")).then_some(path));
+                } else if !path.ends_with("MainMenu.qml") && path.extension().is_some_and(|ending| ending == "qml") {
+                    known += &std::fs::read_to_string(path).unwrap();
+                }
+            }
+        }
+        let table = of_the_frame();
+        for id in CommandId::ALL {
+            let name = id.command().name;
+            if matches!(table.entry(*id).handler, Some(Handler::Window)) {
+                assert!(known.contains(&format!("\"{name}\"")), "nothing in the window does {name}");
+            }
+        }
+    }
+
+    /// One that needs a repository begins as off. Exactly one place has to say when it is on, or it stays off forever, or two places contradict each other.
+    #[test]
+    fn each_command_about_a_repository_has_one_who_says_when_it_can_be_used() {
+        let mut told: Vec<_> = crate::possible::decided()
+            .chain(crate::open::WITH_ONE)
+            .chain([CommandId::Find])
+            .chain(pane_commands(None).map(|(id, _)| id))
+            .map(|id| id as usize)
+            .collect();
+        told.sort_unstable();
+        let need: Vec<_> = CommandId::ALL.iter().filter(|id| id.command().needs == Needs::Repository).map(|id| *id as usize).collect();
+        assert_eq!(told, need);
+    }
+
+    #[test]
+    fn what_is_off_says_why() {
+        let table = of_the_frame();
+        for id in CommandId::ALL {
+            let shown = table.shown(*id, System::Linux);
+            assert_eq!(shown.is_on, shown.reason.is_empty(), "{id:?}");
+            assert!(!shown.reason.ends_with('.') && shown.reason != "Not in this version yet", "{id:?}: {}", shown.reason);
+        }
     }
 }

@@ -19,11 +19,11 @@ Dialog {
     // While it writes there is nothing to go back to; it takes a moment.
     locked: maker.busy
     Component.onCompleted: {
-        // Its last part is the name, and the rest is where it stands.
-        const at = start.replace(/[\/\\]+$/, "")
-        const cut = Math.max(at.lastIndexOf("/"), at.lastIndexOf("\\"))
-        named.text = cut >= 0 ? at.slice(cut + 1) : ""
-        parentFolder.text = cut > 0 ? at.slice(0, /^[A-Za-z]:$/.test(at.slice(0, cut)) ? cut + 1 : cut) : cut === 0 ? "/" : maker.usualFolder
+        // A folder that is there is used exactly as it is.
+        if (start.length > 0)
+            maker.begin(start)
+        named.text = maker.startName
+        parentFolder.text = maker.startFolder
     }
 
     readonly property RepositoryMaker maker: RepositoryMaker {

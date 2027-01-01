@@ -199,9 +199,9 @@ async fn ask(work: Work, history: &History, places: &BTreeSet<usize>, change: Ch
 }
 
 fn question_of_pushed(work: Work) -> Question {
-    let id = work.repo.id();
+    let spot = open::Spot::of(&work.repo);
     let text = "They are at the remote already. They are made again with other ids, so the next push has to replace those there, and whoever works on them has to fetch anew.";
-    Question::new("Change commits that others may have?", text).way("Change them", move || work.clone().run(None)).of(id)
+    Question::new("Change commits that others may have?", text).way("Change them", move || work.clone().run(None)).of(spot)
 }
 
 /// The message of commits that become one: that of the first, and under it those of the others. Everybody who wrote one of them stays named.
@@ -223,7 +223,7 @@ fn joined(commits: &[Commit]) -> CommitText {
 
 /// Moves the branch to an older commit, after the question what becomes of the changes since.
 pub(crate) fn reset(repo: Repo, to: ObjectId, seen: ObjectId) {
-    let id = repo.id();
+    let spot = open::Spot::of(&repo);
     let branch = repo.branch().map_or_else(|| "what is checked out".to_owned(), |name| name.to_string());
     let run = |kind| {
         let (repo, to, seen) = (repo.clone(), to.clone(), seen.clone());
@@ -234,7 +234,7 @@ pub(crate) fn reset(repo: Repo, to: ObjectId, seen: ObjectId) {
         Question::new(format!("Reset {branch} to {}?", to.short()), text)
             .way("Keep the changes", run(ResetKind::Mixed))
             .deleting("Discard the changes", run(ResetKind::Hard))
-            .of(id),
+            .of(spot),
     );
 }
 
@@ -256,7 +256,7 @@ pub(crate) fn cherry_pick_to(repo: Repo, commits: Vec<ObjectId>, branch: BranchN
         Question::new("Take your changes with you?", text)
             .way("Put them aside", run(Carry::Stash { replace: false }))
             .way("Bring them along", run(Carry::Bring))
-            .of(repo.id()),
+            .of(open::Spot::of(&repo)),
     );
 }
 
@@ -268,7 +268,7 @@ pub(crate) fn delete_tag(repo: Repo, tag: TagName) {
         doing::run_in(repo, Command::DeleteTag(tag, None));
         return;
     };
-    let id = repo.id();
+    let spot = open::Spot::of(&repo);
     let run = |at| {
         let (repo, command) = (repo.clone(), Command::DeleteTag(tag.clone(), at));
         move || doing::run_in(repo.clone(), command.clone())
@@ -278,13 +278,13 @@ pub(crate) fn delete_tag(repo: Repo, tag: TagName) {
         Question::new(format!("Delete the tag {tag}?"), text)
             .deleting("Delete it here", run(None))
             .deleting(format!("Delete it here and at {remote}"), run(Some(remote)))
-            .of(id),
+            .of(spot),
     );
 }
 
 /// Goes to a commit without a branch, after a question if the settings want one.
 pub(crate) fn check_out(repo: Repo, commit: ObjectId) {
-    let id = repo.id();
+    let spot = open::Spot::of(&repo);
     let title = format!("Check out {}?", commit.short());
     let command = Command::Switch { to: asya_for_git_core::Switch::Commit(commit), carry: None };
     if !desk::settings().prompts.check_out_commit {
@@ -297,7 +297,7 @@ pub(crate) fn check_out(repo: Repo, commit: ObjectId) {
         Question::new(title, text)
             .way("Check it out", move || doing::run_in(repo.clone(), command.clone()))
             .with_never_again(|settings| settings.prompts.check_out_commit = false)
-            .of(id),
+            .of(spot),
     );
 }
 

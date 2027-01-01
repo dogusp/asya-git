@@ -9,6 +9,7 @@ Dialog {
 
     property string start
 
+    ofRepository: true
     title: "Fork this repository"
     defaultButton: done
     initialFocusItem: owner
@@ -32,6 +33,14 @@ Dialog {
     Label {
         width: parent.width
         text: "A fork is a copy at the service that belongs to you. Your commits stay here and can be pushed there; \"origin\" leads to the fork then, and \"upstream\" to where it came from."
+        wrapMode: Text.Wrap
+    }
+    Label {
+        objectName: "forkOfFork"
+        width: parent.width
+        visible: dialog.form.about.length > 0
+        tone: Label.Soft
+        text: dialog.form.about
         wrapMode: Text.Wrap
     }
     SelectField {

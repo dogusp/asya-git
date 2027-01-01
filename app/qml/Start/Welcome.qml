@@ -16,11 +16,23 @@ StartPage {
     title: named ? "Who makes your commits?" : "Welcome to Asya for Git"
     text: named ? "Every commit carries a name and an email address. Everybody who sees the commit sees them too."
                 : "Sign in to see your repositories, pull requests and checks. Everything on this computer works without it."
-    Component.onCompleted: steps.takeKeyboard()
+    Component.onCompleted: {
+        fill()
+        steps.takeKeyboard()
+    }
+
+    // What is known is filled in until the user types: an answer that comes later takes nothing away.
+    function fill() {
+        if (!nameField.typed)
+            nameField.text = identity.name
+        if (!emailField.typed)
+            emailField.text = identity.email
+    }
 
     Identity {
         id: identity
 
+        onShownChanged: welcome.fill()
         onSaved: Repository.endWelcome()
     }
 
@@ -51,7 +63,8 @@ StartPage {
             objectName: "commitName"
             width: parent.width
             label: "Name"
-            text: identity.name
+            property bool typed: false
+            onEdited: typed = true
             problem: identity.nameProblem
             enabled: !identity.noGit
             onAccepted: save.click()
@@ -62,7 +75,8 @@ StartPage {
             objectName: "commitEmail"
             width: parent.width
             label: "Email"
-            text: identity.email
+            property bool typed: false
+            onEdited: typed = true
             problem: identity.emailProblem
             enabled: !identity.noGit
             onAccepted: save.click()

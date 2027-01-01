@@ -12,7 +12,7 @@ use asya_for_git_model::{BranchName, RepoPath, Stash, StashOrigin};
 use crate::{
     desk,
     doing::{self, ago, files},
-    notices,
+    notices, open,
     questions::{self, Question},
 };
 
@@ -54,13 +54,13 @@ pub(crate) fn discard(repo: Repo, stash: &Stash) {
         return;
     }
     notices::action_begins();
-    let id = repo.id();
+    let spot = open::Spot::of(&repo);
     questions::ask(
         Question::new("Discard the stashed changes?", "They go from this branch. Right afterwards that can be taken back.")
             .about(stash.files.iter().map(ToString::to_string))
             .deleting("Discard", move || doing::run_in(repo.clone(), command.clone()))
             .with_never_again(|settings| settings.prompts.discard_stash = false)
-            .of(id),
+            .of(spot),
     );
 }
 

@@ -20,6 +20,13 @@ QtObject {
         keys = [...keys, login + "@" + server]
         shownChanged()
     }
+    function forget(key: string) {
+        const at = keys.indexOf(key)
+        logins = logins.filter((_, index) => index !== at)
+        servers = servers.filter((_, index) => index !== at)
+        keys = keys.filter((_, index) => index !== at)
+        shownChanged()
+    }
     function reset() {
         signedOut = []
         keys = []

@@ -2,6 +2,7 @@
 //! be used while the rest is still on its way.
 
 use core::pin::Pin;
+use std::sync::Arc;
 
 use asya_for_git_core::{Page, PageMark};
 use asya_for_git_model::{AccountId, Failure, FailureKind, RemoteRepository};
@@ -144,7 +145,9 @@ pub struct RemoteListRust {
     asking: Asking,
     account: Option<AccountId>,
     /// All that came so far, also what the filter hides.
-    all: Vec<Remote>,
+    all: Arc<Vec<Remote>>,
+    /// Filters and sorts them, which for thousands takes too long on Qt's thread.
+    sorting: Asking,
     /// What the user filters by.
     text: String,
     loading: bool,
@@ -185,8 +188,20 @@ fn found(number: usize) -> String {
 impl qobject::RemoteList {
     fn change(mut self: Pin<&mut Self>, change: impl FnOnce(&mut RemoteListRust)) {
         change(&mut self.as_mut().rust_mut());
-        let rows = adding::shown(&self.all, &self.text);
-        self.as_mut().show_rows(&rows);
+        if self.all.is_empty() {
+            // At once: those of another account must not stay for a moment.
+            self.as_mut().rust_mut().sorting.forget();
+            self.show(&[]);
+            return;
+        }
+        self.as_mut().shown_changed();
+        let (thread, all, text) = (self.qt_thread(), Arc::clone(&self.all), self.text.clone());
+        let sort = async move { tokio::task::spawn_blocking(move || adding::shown(&all, &text)).await.unwrap_or_default() };
+        self.rust_mut().sorting.ask(thread, sort, |object, rows| object.show(&rows));
+    }
+
+    fn show(mut self: Pin<&mut Self>, rows: &[Remote]) {
+        self.as_mut().show_rows(rows);
         self.as_mut().rust_mut().found = QString::from(&found(rows.len()));
         self.shown_changed();
     }
@@ -203,7 +218,7 @@ impl qobject::RemoteList {
         self.as_mut().change(|object| {
             object.asking.forget();
             object.account = account;
-            object.all.clear();
+            object.all = Arc::default();
             object.loading = is_known;
             object.problem = QString::default();
             object.needs_sign_in = false;
@@ -225,7 +240,7 @@ impl qobject::RemoteList {
         match answer {
             Ok(Page { items, next, left_out }) => {
                 self.as_mut().change(|object| {
-                    object.all.extend(items.into_iter().map(Remote::from));
+                    Arc::make_mut(&mut object.all).extend(items.into_iter().map(Remote::from));
                     object.left_out = object.left_out.saturating_add(i32::try_from(left_out).unwrap_or(i32::MAX));
                     object.loading = next.is_some();
                 });

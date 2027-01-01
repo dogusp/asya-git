@@ -63,6 +63,12 @@ fn states(possible: Option<&Possible>, is_stash_shown: bool, pull: Option<&'stat
     decided.chain(always).collect()
 }
 
+/// Those whose state is decided here.
+#[cfg(test)]
+pub(crate) fn decided() -> impl Iterator<Item = CommandId> {
+    DECIDED.into_iter().map(|(id, _)| id).chain(ALWAYS)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

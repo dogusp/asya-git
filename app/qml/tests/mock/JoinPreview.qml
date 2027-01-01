@@ -2,6 +2,7 @@ import QtQuick
 
 // Stands in for the bridge's JoinPreview.
 QtObject {
+    property string branch: "trunk"
     property string words: ""
     property list<string> files: []
     property bool warns: false

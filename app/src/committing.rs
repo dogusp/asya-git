@@ -30,6 +30,44 @@ pub(crate) struct Typed {
     pub(crate) empty: bool,
 }
 
+/// Whether what hooks say is about the commit of this box: a push and others have hooks as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Hooks {
+    /// Nothing of them is shown.
+    #[default]
+    Silent,
+    /// The commit is being made.
+    Run,
+    /// It was not made, and they may say why. Until the next command, which makes the core forget it.
+    Refused,
+}
+
+impl Hooks {
+    /// The commit is there, or not. If it was not waited for any more, nothing changes.
+    pub(crate) const fn ended(self, is_done: bool) -> Self {
+        match (self, is_done) {
+            (Self::Run, true) => Self::Silent,
+            (Self::Run, false) => Self::Refused,
+            (other, _) => other,
+        }
+    }
+
+    /// Whether their lines are shown. Before the commit runs the core still has what hooks said of the command before.
+    pub(crate) const fn are_shown(self, runs: bool) -> bool {
+        match self {
+            Self::Silent => false,
+            Self::Run => runs,
+            Self::Refused => true,
+        }
+    }
+
+    /// Something began or ended. `now` is what the core has of them, `last` what they said at the end: the user's next command made the core forget that, one
+    /// in the background leaves it.
+    pub(crate) fn heard(self, now: &[String], last: &[String]) -> Self {
+        if self == Self::Refused && now != last { Self::Silent } else { self }
+    }
+}
+
 /// What is known of the repository.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Known {
@@ -235,35 +273,39 @@ pub(crate) fn undo(repo: Repo, last: &Commit) {
         return;
     }
     notices::action_begins();
-    let id = repo.id();
+    let spot = open::Spot::of(&repo);
     let text = format!("\u{201c}{}\u{201d} goes, and its changes come back into the list. Nothing of your files changes.", last.summary);
     questions::ask(
         Question::new("Undo the last commit?", text)
             .way("Undo the commit", move || doing::run_in(repo.clone(), command.clone()))
             .with_never_again(|settings| settings.prompts.undo_commit = false)
-            .of(id),
+            .of(spot),
     );
 }
 
+/// The message for what waits, with the co-authors as the box shows them. None if nothing was typed.
+fn message(typed: &Typed) -> Option<String> {
+    let co_authors = typed.co_authors.iter().filter_map(|person| self::person(person).ok()).collect();
+    let text = CommitText { summary: typed.summary.clone(), description: typed.description.clone(), co_authors };
+    (!typed.summary.trim().is_empty()).then(|| text.message())
+}
+
 /// Goes on with what waits. The typed text is the message of its commit; without one Git's own stays.
-pub(crate) fn go_on(typed: &Typed, ended: impl FnOnce(bool) + Send + 'static) {
-    let Some((repo, waiting)) = open::repo().and_then(|repo| repo.waiting().map(|waiting| (repo, waiting))) else { return };
-    let message = (!typed.summary.trim().is_empty()).then(|| {
-        let text = CommitText { summary: typed.summary.clone(), description: typed.description.clone(), co_authors: Vec::new() };
-        text.message()
-    });
+pub(crate) fn go_on(repo: Repo, typed: &Typed, ended: impl FnOnce(bool) + Send + 'static) {
+    let Some(waiting) = repo.waiting() else { return ended(false) };
+    let message = message(typed);
     doing::run_then(repo, Command::GoOn { waiting, message, without_hooks: typed.without_hooks }, ended);
 }
 
 /// Gives up what waits, after a question: what was solved so far goes with it.
 pub(crate) fn give_up() {
     let Some((repo, waiting)) = open::repo().and_then(|repo| repo.waiting().map(|waiting| (repo, waiting))) else { return };
-    let (id, what) = (repo.id(), operation(waiting.operation.kind));
+    let (spot, what) = (open::Spot::of(&repo), operation(waiting.operation.kind));
     let text = "Everything becomes as it was before. What you solved in the files so far goes.";
     questions::ask(
         Question::new(format!("Give up the {what}?"), text)
             .deleting("Give it up", move || doing::run_in(repo.clone(), Command::GiveUp(waiting.clone())))
-            .of(id),
+            .of(spot),
     );
 }
 
@@ -314,6 +356,24 @@ mod tests {
     }
 
     #[test]
+    fn what_hooks_say_comes_with_the_commit_and_goes_with_the_next_command() {
+        let said = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let hooks = Hooks::default();
+        assert!(!hooks.are_shown(true), "another command has hooks as well");
+        let hooks = Hooks::Run;
+        assert!(!hooks.are_shown(false), "what is there is of the command before");
+        assert!(hooks.are_shown(true));
+        assert_eq!(hooks.ended(true), Hooks::Silent);
+        let hooks = hooks.ended(false);
+        assert!(hooks == Hooks::Refused && hooks.are_shown(false), "why it was not made stays to be read");
+        let last = said(&["bow.rs is not formatted"]);
+        assert_eq!(hooks.heard(&last, &last), Hooks::Refused, "a fetch in the background leaves it");
+        assert_eq!(hooks.heard(&[], &last), Hooks::Silent, "the next command of the user");
+        assert_eq!(Hooks::Run.heard(&[], &last), Hooks::Run);
+        assert_eq!(Hooks::Silent.ended(false), Hooks::Silent, "another repository has come meanwhile");
+    }
+
+    #[test]
     fn the_button_says_what_it_does_or_why_not() {
         let one = button(&known(3), &typed("Longer bow"));
         assert_eq!((one.words.as_str(), one.branch.as_str(), one.reason.as_str()), ("Commit 3 files to", "main", ""));
@@ -331,6 +391,14 @@ mod tests {
         let with = |conflicts| button(&Known { waits: Some((OperationKind::Merge, conflicts)), ..known(2) }, &typed(""));
         assert_eq!((with(0).words.as_str(), with(0).reason.as_str()), ("Go on with the merge", ""));
         assert_eq!([with(1).reason, with(2).reason], ["1 file still has a conflict", "2 files still have conflicts"]);
+    }
+
+    #[test]
+    fn what_goes_on_has_the_co_authors_of_the_box() {
+        assert_eq!(message(&typed("  ")), None, "the message of Git stays");
+        let with = Typed { co_authors: vec!["Mara Lind <mara@example.org>".into()], ..typed("Longer bow") };
+        let text = message(&with).unwrap();
+        assert!(text.starts_with("Longer bow") && text.contains("Mara Lind <mara@example.org>"), "{text}");
     }
 
     #[test]

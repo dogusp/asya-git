@@ -2,7 +2,7 @@
 
 use core::pin::Pin;
 
-use asya_for_git_core::{BranchRow, Repo};
+use asya_for_git_core::{BranchRow, Event, Part, Repo};
 use asya_for_git_model::Revision;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
@@ -29,6 +29,7 @@ pub mod qobject {
     extern "RustQt" {
         #[qobject]
         #[qml_element]
+        #[qproperty(QString, branch, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, words, READ, NOTIFY = shown_changed)]
         #[qproperty(QStringList, files, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, warns, READ, NOTIFY = shown_changed)]
@@ -44,12 +45,13 @@ pub mod qobject {
         #[qinvokable]
         fn look(self: Pin<&mut JoinPreview>, how: &QString, branch: &QString);
 
-        /// Does what was looked at.
+        /// Does what was looked at, in the repository where it was looked at. If another one is open by now, nothing.
         #[qinvokable]
         fn go(self: &JoinPreview);
     }
 
     impl cxx_qt::Threading for JoinPreview {}
+    impl cxx_qt::Initialize for JoinPreview {}
 }
 
 /// Behind [`qobject::JoinPreview`].
@@ -58,6 +60,8 @@ pub struct JoinPreviewRust {
     /// The one that was open when the dialog opened, whatever is open later.
     repo: Option<Repo>,
     chosen: Option<(How, BranchRow)>,
+    /// What is checked out there, into which the other one comes.
+    branch: QString,
     words: QString,
     /// The first ones of those that need the user, and how many more there are.
     files: QStringList,
@@ -68,9 +72,11 @@ pub struct JoinPreviewRust {
 
 impl Default for JoinPreviewRust {
     fn default() -> Self {
+        let repo = open::repo();
         Self {
             asking: Asking::default(),
-            repo: open::repo(),
+            branch: QString::from(&here(repo.as_ref())),
+            repo,
             chosen: None,
             words: QString::default(),
             files: QStringList::default(),
@@ -78,6 +84,22 @@ impl Default for JoinPreviewRust {
             can: false,
             loading: false,
         }
+    }
+}
+
+fn here(repo: Option<&Repo>) -> String {
+    repo.and_then(Repo::branch).map_or_else(|| "what is checked out".to_owned(), |branch| branch.to_string())
+}
+
+impl cxx_qt::Initialize for qobject::JoinPreview {
+    fn initialize(self: Pin<&mut Self>) {
+        open::events().listen(self.qt_thread(), |object, event| {
+            if let Event::Changed(id, Part::Refs | Part::Status) = event
+                && object.repo.as_ref().is_some_and(|repo| repo.id() == id)
+            {
+                object.look_again();
+            }
+        });
     }
 }
 
@@ -92,9 +114,25 @@ impl qobject::JoinPreview {
         self.shown_changed();
     }
 
-    fn look(mut self: Pin<&mut Self>, how: &QString, branch: &QString) {
-        let how = How::named(&how.to_string());
-        let row = self.repo.as_ref().and_then(|repo| branching::row(repo, &branch.to_string()));
+    fn look(self: Pin<&mut Self>, how: &QString, branch: &QString) {
+        self.look_at(How::named(&how.to_string()), &branch.to_string());
+    }
+
+    /// Something changed. What is shown is looked at anew if it is about that.
+    fn look_again(self: Pin<&mut Self>) {
+        let (Some(repo), Some((how, shown))) = (&self.repo, &self.chosen) else { return };
+        let reference = shown.reference.to_string();
+        let tip = branching::row(repo, &reference).map(|row| row.tip);
+        if branching::is_outdated((&self.branch.to_string(), &shown.tip), &here(Some(repo)), tip.as_ref()) {
+            let how = *how;
+            self.look_at(how, &reference);
+        }
+    }
+
+    fn look_at(mut self: Pin<&mut Self>, how: How, reference: &str) {
+        let row = self.repo.as_ref().and_then(|repo| branching::row(repo, reference));
+        let branch = QString::from(&here(self.repo.as_ref()));
+        self.as_mut().rust_mut().branch = branch;
         self.as_mut().rust_mut().chosen = row.clone().map(|row| (how, row));
         let (Some(repo), Some(row)) = (self.repo.clone(), row) else {
             self.as_mut().rust_mut().asking.forget();
@@ -115,7 +153,9 @@ impl qobject::JoinPreview {
     }
 
     fn go(&self) {
-        if let (Some(repo), Some((how, row)), true) = (&self.repo, &self.chosen, self.can) {
+        if let (Some(repo), Some((how, row)), true) = (&self.repo, &self.chosen, self.can)
+            && open::is_here(repo)
+        {
             doing::run_in(repo.clone(), how.command(row.reference.clone(), row.tip.clone()));
         }
     }

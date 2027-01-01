@@ -105,6 +105,7 @@ TestCase {
     function test_what_rust_wants_opens() {
         const window = make()
         const place = findChild(window.contentItem, "windowBody").dialogPlace
+        Repository.question = 1
         for (const dialog of ["add-repository", "clone-repository", "locate-repository", "new-repository", "publish-repository", "remove-repository", "rename-repository", "sign-in",
                               "sign-in-again", "trust-repository"]) {
             Repository.want(dialog, "1")

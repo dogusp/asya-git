@@ -77,6 +77,8 @@ pub struct StashedRust {
     problem: QString,
     files: QStringList,
     current: i32,
+    /// Where that was read: all worktrees have the same stashes, and it comes back into this one alone.
+    repo: Option<Repo>,
     stash: Option<Stash>,
     changes: Vec<FileChange>,
     asking: Asking,
@@ -91,15 +93,23 @@ async fn look_up(repo: Repo) -> Result<Option<(Stash, Vec<RepoPath>)>, Failure> 
 }
 
 impl qobject::Stashed {
+    /// Where it was read, if that is still what is open.
+    fn here(&self) -> Option<Repo> {
+        self.repo.clone().filter(open::is_here)
+    }
+
     fn look_again(mut self: Pin<&mut Self>) {
         let Some(repo) = open::repo() else {
             self.as_mut().rust_mut().asking.forget();
             self.take(None);
             return;
         };
-        let thread = self.qt_thread();
-        self.as_mut().rust_mut().asking.ask(thread, look_up(repo), |object, answer| match answer {
-            Ok(found) => object.take(found),
+        let (thread, asked) = (self.qt_thread(), repo.clone());
+        self.as_mut().rust_mut().asking.ask(thread, look_up(repo), |mut object, answer| match answer {
+            Ok(found) => {
+                object.as_mut().rust_mut().repo = Some(asked);
+                object.take(found);
+            }
             // What was known stays: it is still put aside.
             Err(failure) => tracing::warn!(%failure, "the stashes could not be read"),
         });
@@ -130,7 +140,7 @@ impl qobject::Stashed {
     }
 
     fn show(mut self: Pin<&mut Self>, is_shown: bool) {
-        let wanted = open::repo().zip(self.stash.clone()).filter(|_| is_shown);
+        let wanted = self.here().zip(self.stash.clone()).filter(|_| is_shown);
         {
             let mut object = self.as_mut().rust_mut();
             object.shown = wanted.is_some();
@@ -163,7 +173,7 @@ impl qobject::Stashed {
 
     fn look(mut self: Pin<&mut Self>, place: i32) {
         let change = usize::try_from(place).ok().and_then(|place| self.changes.get(place)).cloned();
-        let target = open::repo().zip(self.stash.as_ref()).zip(change).map(|((repo, stash), change)| Target {
+        let target = self.here().zip(self.stash.as_ref()).zip(change).map(|((repo, stash), change)| Target {
             repo,
             compared: Compared::Stash(stash.commit.clone()),
             file: Wanted { path: change.path, from: change.from, kind: change.kind, untracked: false },
@@ -174,13 +184,13 @@ impl qobject::Stashed {
     }
 
     fn restore(&self) {
-        if let Some(stash) = self.stash.as_ref().filter(|_| self.in_the_way.is_empty()) {
-            doing::run(Command::Unstash(stash.commit.clone()));
+        if let (Some(repo), Some(stash), true) = (self.here(), &self.stash, self.in_the_way.is_empty()) {
+            doing::run_in(repo, Command::Unstash(stash.commit.clone()));
         }
     }
 
     fn discard(&self) {
-        if let (Some(repo), Some(stash)) = (open::repo(), &self.stash) {
+        if let (Some(repo), Some(stash)) = (self.here(), &self.stash) {
             stashing::discard(repo, stash);
         }
     }

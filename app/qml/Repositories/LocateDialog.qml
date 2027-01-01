@@ -36,6 +36,7 @@ Dialog {
         objectName: "locateFolder"
         width: parent.width
         visible: !dialog.cloner.busy
+        enabled: !dialog.finder.busy
         label: "Where it is now"
         title: "Choose the folder of the repository"
         onEdited: {

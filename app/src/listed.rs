@@ -118,7 +118,6 @@ pub(crate) fn remove(id: RepositoryId) {
 pub(crate) fn trash(id: RepositoryId) {
     let Some(core) = open::core() else { return };
     let name = name(id);
-    let was_open = open::is_open(id);
     notices::action_begins();
     let running = running::begin(format!("Moving {name} to the trash"));
     desk::spawn(async move {
@@ -127,13 +126,8 @@ pub(crate) fn trash(id: RepositoryId) {
                 open::close_if(id);
                 notices::show(Banner::new(Kind::Done, format!("The folder of {name} is in the trash.")));
             }
-            Err(failure) => {
-                notices::failed("The folder was not moved to the trash. The repository is still in the list.", &failure, &[]);
-                // The core left it before it tried.
-                if was_open {
-                    open::open(id);
-                }
-            }
+            // If it is open it stays so: the core follows it again.
+            Err(failure) => notices::failed("The folder was not moved to the trash. The repository is still in the list.", &failure, &[]),
         }
         drop(running);
     });
@@ -160,6 +154,16 @@ pub(crate) fn show_outside(id: RepositoryId, program: Outside) {
         };
         if let Err(failure) = answer {
             tell_program(title, &failure);
+        }
+    });
+}
+
+/// Opens a folder in the editor with this name, whatever the settings say.
+pub(crate) fn open_with(folder: PathBuf, editor: String) {
+    let Some(core) = open::core() else { return };
+    desk::spawn(async move {
+        if let Err(failure) = core.open_in_editor(&folder, Some(&editor)).await {
+            tell_program(&format!("{editor} could not be opened."), &failure);
         }
     });
 }

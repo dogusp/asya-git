@@ -9,28 +9,34 @@ Dialog {
 
     // Every dialog that Rust asks for has it. This one is about the open repository.
     property string start
-    property int source: 0
-    readonly property string account: Accounts.keys[source] ?? ""
+    // The account by its key: others come and go in the list. Empty for none.
+    property string account
+    readonly property int source: Accounts.keys.indexOf(account)
     readonly property bool signedIn: Accounts.keys.length > 0
     readonly property bool ready: publisher.owners.length > 0 && !publisher.busy
     readonly property var kinds: publisher.hasInternal ? ["private", "internal", "public"] : ["private", "public"]
     property string visibility: "private"
     readonly property bool alwaysPublic: publisher.owners.length > 0 && publisher.alwaysPublic(owner.currentIndex)
 
-    function choose(account: int) {
-        source = account
+    // None was there before, so the next one is that which was waited for.
+    property bool waits: true
+
+    function choose(key: string) {
+        waits = waits && key.length === 0
+        account = key
         owner.currentIndex = 0
         visibility = "private"
         publisher.load(dialog.account)
     }
 
+    ofRepository: true
     title: "Publish the repository"
     defaultButton: signedIn ? publish : signIn
     initialFocusItem: signedIn ? named.input : signIn
     problem: publisher.problem
     Component.onCompleted: {
         named.text = publisher.usualName
-        choose(0)
+        choose(Accounts.keys[0] ?? "")
     }
     onRejected: if (publisher.busy) publisher.stop()
 
@@ -41,8 +47,13 @@ Dialog {
         target: Accounts
 
         function onShownChanged() {
-            if (!dialog.publisher.busy)
-                dialog.choose(0)
+            if (dialog.publisher.busy)
+                return
+            if (dialog.source < 0)
+                // After a sign-out nobody but the user says where it goes instead.
+                dialog.choose(dialog.waits ? Accounts.keys[0] ?? "" : "")
+            else if (dialog.publisher.owners.length === 0)
+                dialog.publisher.load(dialog.account)
         }
     }
 
@@ -56,12 +67,12 @@ Dialog {
     Tabs {
         objectName: "publishTabs"
         width: parent.width
-        visible: Accounts.keys.length > 1
+        visible: Accounts.keys.length > 1 || dialog.signedIn && dialog.source < 0
         enabled: !dialog.publisher.busy
         name: "Where to"
         tabs: Accounts.keys.map((key, index) => ({ text: Accounts.logins[index] + " · " + Accounts.servers[index] }))
         currentIndex: dialog.source
-        onAsked: (index) => dialog.choose(index)
+        onAsked: (index) => dialog.choose(Accounts.keys[index])
     }
     SelectField {
         id: owner
@@ -144,7 +155,7 @@ Dialog {
         },
         Button {
             objectName: "publishAgain"
-            visible: dialog.signedIn && !dialog.ready && !dialog.publisher.loading && !dialog.publisher.busy
+            visible: dialog.source >= 0 && !dialog.ready && !dialog.publisher.loading && !dialog.publisher.busy
             text: dialog.publisher.needsSignIn ? "Sign in again…" : "Try again"
             onClicked: dialog.publisher.needsSignIn ? Repository.want("sign-in-again", dialog.account) : dialog.publisher.load(dialog.account)
         },
@@ -164,6 +175,7 @@ Dialog {
             visible: dialog.signedIn
             kind: Button.Primary
             enabled: dialog.ready
+            reason: dialog.source < 0 ? "Choose an account first" : ""
             text: "Publish"
             onClicked: dialog.publisher.publish(owner.currentIndex, named.text, about.text, dialog.alwaysPublic ? "public" : dialog.visibility, ssh.checkState === CheckBox.On)
         }

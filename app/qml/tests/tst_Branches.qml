@@ -169,6 +169,23 @@ TestCase {
         CheckedOut.shownChanged()
         tryVerify(() => !dialog.visible)
     }
+    function test_what_was_typed_stays_if_it_fails() {
+        const dialog = open(branchMaker)
+        dialog.form.fails = true
+        type(dialog, "branchName", "bow")
+        part(dialog, "branchDone").click()
+        compare([dialog.visible, part(dialog, "branchName").text], [true, "bow"])
+        dialog.form.busy = true
+        verify(dialog.locked && !part(dialog, "branchDone").enabled && !part(dialog, "branchCancel").enabled, "no second time meanwhile")
+    }
+    function test_a_worktree_in_the_making_can_be_stopped() {
+        const dialog = open(worktreeMaker)
+        dialog.form.busy = true
+        verify(part(dialog, "worktreeBusy").visible)
+        part(dialog, "worktreeCancel").click()
+        compare(CheckedOut.calls.pop(), "stop")
+        verify(dialog.visible)
+    }
     function test_a_lock_can_have_a_reason() {
         const dialog = open(lockMaker, { start: "/boats/bow" })
         keyClick("x")

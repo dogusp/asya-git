@@ -8,7 +8,13 @@ use crate::{
 
 /// Gives them their handlers. Those of the window open what has their name in `WindowBody`.
 pub(super) fn add_to(table: &mut Table) {
-    for id in [CommandId::NewRepository, CommandId::AddRepository, CommandId::CloneRepository, CommandId::Repositories] {
+    for id in [
+        CommandId::NewRepository,
+        CommandId::AddRepository,
+        CommandId::CloneRepository,
+        CommandId::Repositories,
+        CommandId::OpenOtherEditor,
+    ] {
         table.handle(id, Handler::Window);
     }
     let does: [(CommandId, fn()); 4] = [

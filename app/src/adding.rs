@@ -106,12 +106,29 @@ pub(crate) struct Form {
     /// Places in [`IGNORES`] and [`LICENCES`].
     pub(crate) ignore: usize,
     pub(crate) licence: usize,
+    /// A folder that is there, in which one is to be created. It keeps its name, whatever that is.
+    pub(crate) existing: Option<PathBuf>,
+}
+
+/// The name and the place of a folder that was handed over. None if it is no whole path or has no name.
+pub(crate) fn name_and_place(folder: &Path) -> Option<(String, String)> {
+    let (name, place) = (folder.file_name()?, folder.parent()?);
+    Some((name.to_string_lossy().into_owned(), place.display().to_string()))
 }
 
 impl Form {
     /// The folder it will have.
     pub(crate) fn folder(&self) -> PathBuf {
+        let is_it = |folder: &&PathBuf| folder.parent() == Some(self.parent.as_path()) && folder.file_name() == Some(self.name.as_ref());
+        if let Some(existing) = self.existing.as_ref().filter(is_it) {
+            return existing.clone();
+        }
         self.parent.join(folder_name(&self.name))
+    }
+
+    /// Whether it has a name that a folder can have.
+    pub(crate) fn has_name(&self) -> bool {
+        self.folder() != self.parent
     }
 
     /// What Git is asked for. `owner` stands in a licence that names one, and `year` with it.
@@ -267,6 +284,17 @@ mod tests {
             let error = address(bad).unwrap_err();
             assert!(error.ends_with('.') && error.starts_with(char::is_uppercase), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn a_folder_that_is_there_keeps_its_name() {
+        let existing = std::env::temp_dir().join("Long bow (old)");
+        let (name, parent) = name_and_place(&existing).unwrap();
+        let form = Form { name, parent: parent.into(), existing: Some(existing.clone()), ..Form::default() };
+        assert_eq!(form.folder(), existing);
+        // Another name or another place is a new folder.
+        assert_eq!(Form { name: "Long bow".into(), ..form.clone() }.folder(), std::env::temp_dir().join("Long-bow"));
+        assert_eq!(Form { parent: existing.clone(), ..form }.folder(), existing.join("Long-bow-old-"));
     }
 
     #[test]

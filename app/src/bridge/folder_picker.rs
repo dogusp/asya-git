@@ -35,6 +35,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(bool, available, READ, CONSTANT)]
         #[qproperty(bool, failed, READ, NOTIFY)]
+        #[qproperty(bool, picking, READ, NOTIFY)]
         type FolderPicker = super::FolderPickerRust;
 
         /// Asks for a folder. It begins at `start`, or at the nearest folder above that is there.
@@ -55,11 +56,13 @@ pub struct FolderPickerRust {
     available: bool,
     /// The system has no dialog after all: the folder has to be typed.
     failed: bool,
+    /// The dialog is open.
+    picking: bool,
 }
 
 impl Default for FolderPickerRust {
     fn default() -> Self {
-        Self { asking: Asking::default(), available: true, failed: false }
+        Self { asking: Asking::default(), available: true, failed: false, picking: false }
     }
 }
 
@@ -80,12 +83,23 @@ fn nearest(folder: PathBuf) -> PathBuf {
 }
 
 impl qobject::FolderPicker {
-    fn pick(self: Pin<&mut Self>, title: &QString, start: &QString) {
+    fn set_picking(mut self: Pin<&mut Self>, is_open: bool) {
+        self.as_mut().rust_mut().picking = is_open;
+        self.picking_changed();
+    }
+
+    fn pick(mut self: Pin<&mut Self>, title: &QString, start: &QString) {
+        // One dialog at a time: the answer of a second one would leave the first open for nobody.
+        if self.picking {
+            return;
+        }
+        self.as_mut().set_picking(true);
         let (title, start) = (title.to_string(), start.to_string());
         let start = adding::folder(&start).or_else(|_| adding::folder(&adding::usual_folder())).unwrap_or_default();
         let thread = self.qt_thread();
         let question = picking::folder(open_dialog, title, nearest(start));
         self.rust_mut().asking.ask(thread, question, |mut object, answer| {
+            object.as_mut().set_picking(false);
             let failed = answer.is_err();
             if let Err(error) = &answer {
                 tracing::warn!(%error, "no dialog for folders");

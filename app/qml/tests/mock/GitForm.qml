@@ -29,6 +29,12 @@ QtObject {
     }
     function submit(text: string, folder: string, goes: bool) {
         CheckedOut.note("submit " + [text, folder, goes].join("|"))
+        if (fails)
+            return
         finished()
     }
+    function stop() { CheckedOut.note("stop") }
+
+    // Of the stand-in only.
+    property bool fails: false
 }

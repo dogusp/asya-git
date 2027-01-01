@@ -7,10 +7,13 @@ Dialog {
 
     property string start
 
+    ofRepository: true
+    locked: form.busy
     title: "Lock the worktree"
     preferredWidth: Theme.dialogNarrow
     defaultButton: done
     initialFocusItem: why.input
+    problem: form.problem
     Component.onCompleted: form.begin("lock", start)
 
     readonly property GitForm form: GitForm {
@@ -28,7 +31,7 @@ Dialog {
     }
 
     buttons: [
-        Button { objectName: "lockCancel"; text: "Cancel"; onClicked: dialog.close() },
-        Button { id: done; objectName: "lockDone"; kind: Button.Primary; text: "Lock"; onClicked: dialog.form.submit(why.text, "", false) }
+        Button { objectName: "lockCancel"; text: "Cancel"; enabled: !dialog.form.busy; onClicked: dialog.close() },
+        Button { id: done; objectName: "lockDone"; kind: Button.Primary; enabled: !dialog.form.busy; text: "Lock"; onClicked: dialog.form.submit(why.text, "", false) }
     ]
 }

@@ -7,7 +7,10 @@ use asya_for_git_model::{Failure, FailureKind, RepositoryId};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
-use crate::{adding, asking::Asking, listed, open};
+use crate::{
+    adding, asking, listed,
+    open::{self, Again},
+};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -53,7 +56,6 @@ pub mod qobject {
 /// Behind [`qobject::RepositoryFinder`].
 #[derive(Default)]
 pub struct RepositoryFinderRust {
-    asking: Asking,
     busy: bool,
     problem: QString,
     /// There is no repository in the folder: one can be created.
@@ -63,7 +65,15 @@ pub struct RepositoryFinderRust {
 /// What came of it: the repository to open, or what is asked instead.
 enum Found {
     Open(RepositoryId),
-    Foreign(PathBuf, Failure),
+    Foreign(PathBuf, Again),
+}
+
+/// What is done once the owner of the folder is trusted: what was asked for here.
+fn again(known: Option<RepositoryId>, folder: PathBuf) -> Again {
+    match known {
+        Some(id) => Again::Locate(id, folder),
+        None => Again::Add(folder),
+    }
 }
 
 impl qobject::RepositoryFinder {
@@ -75,9 +85,11 @@ impl qobject::RepositoryFinder {
         self.shown_changed();
     }
 
-    fn forget(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().asking.forget();
-        self.show(false, "", false);
+    fn forget(self: Pin<&mut Self>) {
+        // What is being added is not stopped half-way.
+        if !self.busy {
+            self.show(false, "", false);
+        }
     }
 
     fn add(self: Pin<&mut Self>, folder: &QString) {
@@ -91,30 +103,31 @@ impl qobject::RepositoryFinder {
     }
 
     fn find(mut self: Pin<&mut Self>, known: Option<RepositoryId>, folder: &QString) {
-        let Some(core) = open::core() else { return };
+        let Some(core) = open::core().filter(|_| !self.busy) else { return };
         let folder = match adding::folder(&folder.to_string()) {
             Ok(folder) => folder,
             Err(problem) => return self.show(false, &problem, false),
         };
         self.as_mut().show(true, "", false);
         let thread = self.qt_thread();
-        let question = async move {
+        let look = move |_| async move {
             let answer = match known {
                 Some(id) => core.locate(id, &folder).await.map(|()| id),
                 None => core.add(&folder).await,
             };
             match answer {
                 Ok(id) => Ok(Found::Open(id)),
-                Err(failure) if known.is_none() && matches!(failure.kind, FailureKind::OwnedByOther(_)) => {
-                    Ok(Found::Foreign(folder, failure))
-                }
-                Err(failure) => Err(failure),
+                Err(failure) => match &failure.kind {
+                    FailureKind::OwnedByOther(owned) => Ok(Found::Foreign(owned.clone(), again(known, folder))),
+                    _ => Err(failure),
+                },
             }
         };
-        self.rust_mut().asking.ask(thread, question, |mut object, answer| {
+        // It writes to the list, so nothing may cut it off.
+        asking::work("Looking at the folder", thread, look, |mut object, answer| {
             match answer {
                 Ok(Found::Open(id)) => open::open(id),
-                Ok(Found::Foreign(folder, failure)) => open::was_not_added(folder, &failure),
+                Ok(Found::Foreign(folder, again)) => open::ask_owner(folder, again),
                 Err(failure) => {
                     let nothing_there = matches!(failure.kind, FailureKind::RepositoryGone(_));
                     let problem = if nothing_there { "There is no repository in this folder.".to_owned() } else { told(&failure) };
@@ -139,6 +152,13 @@ pub(super) fn told(failure: &Failure) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finding_one_again_never_becomes_adding_another() {
+        let id = RepositoryId(4);
+        assert_eq!(again(Some(id), "/boats/lamp".into()), Again::Locate(id, "/boats/lamp".into()));
+        assert_eq!(again(None, "/boats/lamp".into()), Again::Add("/boats/lamp".into()));
+    }
 
     #[test]
     fn an_unknown_failure_says_what_it_knows() {

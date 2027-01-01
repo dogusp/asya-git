@@ -100,6 +100,13 @@ TestCase {
         verify(part(steps, "ownSecret").visible)
         compare(part(steps, "ownSecret").input.echoMode, TextInput.Password)
     }
+    function test_back_forgets_the_secret() {
+        const steps = make(stepsMaker)
+        steps.session.showForm("bitbucket-data-center")
+        part(steps, "ownSecret").text = "made-up"
+        part(steps, "ownBack").click()
+        compare(part(steps, "ownSecret").text, "")
+    }
     function test_a_failure_says_why_and_is_tried_again() {
         const steps = make(stepsMaker)
         steps.session.problem = "The sign-in took too long."
@@ -143,6 +150,15 @@ TestCase {
         compare([part(welcome, "commitName").text, part(welcome, "commitEmail").text], ["Mara Lind", "mara@example.org"])
         part(welcome, "identitySave").click()
         compare(Repository.calls, ["end welcome"])
+    }
+    function test_a_late_answer_takes_nothing_away_that_was_typed() {
+        const welcome = make(welcomeMaker)
+        part(welcome, "withoutSignIn").click()
+        const name = part(welcome, "commitName")
+        name.text = "Mara L."
+        name.edited()
+        welcome.fill()
+        compare([name.text, part(welcome, "commitEmail").text], ["Mara L.", "mara@example.org"])
     }
     function test_name_and_email_can_wait() {
         const welcome = make(welcomeMaker)

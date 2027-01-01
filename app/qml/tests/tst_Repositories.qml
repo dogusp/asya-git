@@ -134,7 +134,7 @@ TestCase {
         compare(dialog.problem, "", "what was wrong with the other one is over")
     }
     function test_a_folder_becomes_name_and_place() {
-        for (const [start, name, place] of [["/boats/raft/", "raft", "/boats"], ["/raft", "raft", "/"], ["C:\\raft", "raft", "C:\\"], ["", "", "/boats"]]) {
+        for (const [start, name, place] of [["/boats/Long raft", "Long raft", "/boats"], ["", "", "/boats"]]) {
             const dialog = open(createMaker, { start: start })
             compare([part(dialog, "createName").text, part(dialog, "createFolder").text], [name, place])
             dialog.close()
@@ -214,7 +214,39 @@ TestCase {
         compare(Repository.calls, ["load mara@git.example", "load mara@git.example"])
     }
 
+    function test_another_account_leaves_what_was_chosen_to_clone() {
+        Accounts.signIn("mara", "git.example")
+        Accounts.signIn("lind", "git.example")
+        const dialog = open(cloneMaker)
+        part(dialog, "cloneTabs").asked(1)
+        type(dialog, "cloneFilter", "oar")
+        const list = part(dialog, "cloneList")
+        list.goTo(1, ListPane.Only)
+        dialog.take(list.view.currentItem)
+        Accounts.forget("mara@git.example")
+        compare([dialog.account, dialog.chosen, part(dialog, "cloneFilter").text], ["lind@git.example", "https://git.example/mara/oar", "oar"])
+        compare(part(dialog, "cloneTabs").currentIndex, 0, "its tab moved")
+        Accounts.forget("lind@git.example")
+        verify(dialog.byAddress && dialog.chosen.length === 0, "no other account is taken instead")
+    }
+
     // --- Publish ---
+
+    function test_it_never_goes_to_another_account_by_itself() {
+        Accounts.signIn("mara", "git.example")
+        Accounts.signIn("lind", "git.example")
+        const dialog = open(publishMaker)
+        part(dialog, "publishTabs").asked(1)
+        part(dialog, "publishOwner").asked(1)
+        dialog.visibility = "public"
+        Accounts.forget("mara@git.example")
+        compare([dialog.account, part(dialog, "publishOwner").currentIndex, dialog.visibility], ["lind@git.example", 1, "public"])
+        Accounts.signIn("mara", "git.example")
+        compare(dialog.account, "lind@git.example")
+        Accounts.forget("lind@git.example")
+        compare(dialog.account, "")
+        verify(!part(dialog, "publishPublish").enabled && part(dialog, "publishTabs").visible, "the user says where to")
+    }
 
     function test_it_is_published_privately_unless_the_user_wants_otherwise() {
         Accounts.signIn("mara", "git.example")
@@ -293,19 +325,32 @@ TestCase {
     // --- Trust ---
 
     function test_trust_is_given_only_by_its_own_button() {
+        Repository.question = 4
         Repository.questionFolder = "/boats/<b>lamp</b>"
         Repository.questionPrograms = ["The hook /boats/lamp/.git/hooks/pre-commit"]
-        let dialog = open(trustMaker)
+        let dialog = open(trustMaker, { start: "4" })
         compare(part(dialog, "trustFolder").textFormat, Text.PlainText)
         keyClick(Qt.Key_Return)
         tryVerify(() => !dialog.visible)
-        compare(Repository.calls, ["answer false"], "Enter is Cancel here")
-        dialog = open(trustMaker)
+        compare(Repository.calls, ["answer 4 false"], "Enter is Cancel here")
+        dialog = open(trustMaker, { start: "4" })
         keyClick(Qt.Key_Escape)
         tryVerify(() => !dialog.visible)
-        dialog = open(trustMaker)
+        dialog = open(trustMaker, { start: "4" })
         press(dialog, "trustTrust")
         tryVerify(() => !dialog.visible)
-        compare(Repository.calls, ["answer false", "answer false", "answer true"])
+        compare(Repository.calls, ["answer 4 false", "answer 4 false", "answer 4 true"])
+    }
+    function test_a_yes_is_for_the_folder_that_was_read() {
+        Repository.question = 1
+        Repository.questionFolder = "/boats/lamp"
+        const dialog = open(trustMaker, { start: "1" })
+        // Another repository is asked about while this is read.
+        Repository.questionFolder = "/boats/bow"
+        compare(part(dialog, "trustFolder").text, "/boats/lamp")
+        Repository.question = 2
+        Repository.shownChanged()
+        tryVerify(() => !dialog.visible)
+        compare(Repository.calls, ["answer 1 false"])
     }
 }

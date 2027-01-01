@@ -16,6 +16,7 @@ Dialog {
             items.act(row.key, verb)
     }
 
+    ofRepository: true
     title: "Checks"
     defaultButton: done
     initialFocusItem: pane

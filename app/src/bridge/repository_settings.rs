@@ -200,12 +200,12 @@ impl qobject::RepositorySettings {
 
     fn remove_remote(&self, name: &QString) {
         let (Some(repo), Ok(name)) = (self.repo.clone(), RemoteName::new(name.to_string())) else { return };
-        let id = repo.id();
+        let spot = open::Spot::of(&repo);
         let text = "Its branches are not listed here any more. What is at the remote stays there, and so do your own branches.";
         questions::ask(
             Question::new(format!("Remove the remote {name}?"), text)
                 .deleting("Remove", move || doing::run_in(repo.clone(), Command::RemoveRemote(name.clone())))
-                .of(id),
+                .of(spot),
         );
     }
 

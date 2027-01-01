@@ -8,7 +8,6 @@ use cxx_qt_lib::{QString, QStringList};
 use super::values::texts;
 use crate::{
     desk::{self, News},
-    open,
     questions::{self, Shown},
 };
 
@@ -34,6 +33,7 @@ pub mod qobject {
         #[qproperty(QStringList, lines, READ, NOTIFY = shown_changed)]
         #[qproperty(QStringList, ways, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, deletes, READ, NOTIFY = shown_changed)]
+        #[qproperty(i32, deleting, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, leave, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_stop_asking, READ, NOTIFY = shown_changed)]
         type Questions = super::QuestionsRust;
@@ -61,6 +61,8 @@ pub struct QuestionsRust {
     lines: QStringList,
     ways: QStringList,
     deletes: bool,
+    /// Which ways delete: the first is the lowest bit.
+    deleting: i32,
     leave: QString,
     can_stop_asking: bool,
 }
@@ -74,6 +76,7 @@ impl From<Shown> for QuestionsRust {
             lines: texts(shown.lines.iter().map(String::as_str)),
             ways: texts(shown.ways.iter().map(String::as_str)),
             deletes: shown.deletes,
+            deleting: shown.deleting,
             leave: QString::from(shown.leave),
             can_stop_asking: shown.can_stop_asking,
         }
@@ -95,7 +98,7 @@ impl cxx_qt::Initialize for qobject::Questions {
     fn initialize(self: Pin<&mut Self>) {
         desk::news().listen(self.qt_thread(), |object, news| match news {
             News::Questions => object.look_again(),
-            News::Repository => questions::forget_all_but(open::repo().map(|repo| repo.id())),
+            News::Repository => questions::another_is_open(),
             _ => {}
         });
         // What changed between the first look and now, nobody told.
