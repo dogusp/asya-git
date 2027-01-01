@@ -1,5 +1,5 @@
 //! Programs on Linux. In Flatpak the user's editors and terminals are outside of the sandbox, and `flatpak-spawn --host` starts them there; the
-//! manifest has to allow it (`--talk-name=org.freedesktop.Flatpak`).
+//! manifest has to allow it (`--socket=session-bus`).
 
 use std::{
     collections::HashSet,

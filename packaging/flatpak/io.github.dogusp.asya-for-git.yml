@@ -31,10 +31,10 @@ finish-args:
   - --filesystem=host
   # `host` leaves it out. Messages and lists go to Git in files there, and some people have repositories there.
   - --filesystem=/tmp
-  # `flatpak-spawn --host`: Git, editors and terminals. This is the permission that makes the sandbox none.
-  - --talk-name=org.freedesktop.Flatpak
-  # Sign-ins are behind the secret portal. Where a desktop has none, its keyring is asked directly (crates/system/src/secrets/linux.rs).
-  - --talk-name=org.freedesktop.secrets
+  # The session bus itself. `flatpak-spawn --host` runs Git, editors and terminals over it, and whoever may do that has no sandbox; names of single services
+  # would hold nothing back. They would put Flatpak's filter in between, and the xdg-dbus-proxy before 0.1.6 (Debian 12, Ubuntu 24.04) cuts off who greets the
+  # bus in one go, as zbus does (https://github.com/flatpak/xdg-dbus-proxy/issues/21): no keyring and no notifications there.
+  - --socket=session-bus
   # The runtime gives every app KDE's settings; this one takes nothing from a desktop.
   - --nofilesystem=xdg-config/kdeglobals
 

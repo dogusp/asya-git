@@ -284,7 +284,7 @@ Each stands behind a trait in `crates/system` with one file for each system.
 | Opening | portals; desktop files | registry, `App Paths` | bundle ids |
 | One program | D-Bus name; without a session bus a locked file and a socket | locked file and a pipe with a key | locked file and a socket |
 | Folder for repositories | `~/Git` | `Git` in the user's folder | `~/Git`: not Documents, whose cloud copies can damage a `.git` |
-| Flatpak | editors and terminals are at the host, started through `flatpak-spawn --host`; that needs `--talk-name=org.freedesktop.Flatpak`. `git` runs there too | | |
+| Flatpak | editors and terminals are at the host, started through `flatpak-spawn --host`; that needs the session bus (`--socket=session-bus`, reasons in the manifest). `git` runs there too | | |
 | Started programs | editors and own commands start in the user's home, never in the repository, whose files Windows would find before those of `PATH`; only terminals start in it. The app itself goes to the user's home once it has read its arguments | | |
 
 **Packages** (all written by 2027-01-01, none built yet; `packaging/README.md` has the details):

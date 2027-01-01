@@ -4,6 +4,5 @@
 [Context] shared ipc
 [Context] shared network
 [Context] sockets fallback-x11
+[Context] sockets session-bus
 [Context] sockets wayland
-[Session Bus Policy] org.freedesktop.Flatpak talk
-[Session Bus Policy] org.freedesktop.secrets talk

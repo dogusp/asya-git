@@ -97,7 +97,7 @@ jobs:
       - name: Install Flatpak
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends flatpak dbus-daemon
+          sudo apt-get install --yes --no-install-recommends flatpak dbus-daemon xdg-desktop-portal xdg-desktop-portal-gtk xauth xvfb
 
       - name: Install, start and remove
         env:

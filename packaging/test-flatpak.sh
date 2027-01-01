@@ -1,5 +1,6 @@
 #!/bin/bash
-# Installs, looks at, starts and removes the Flatpak. Needs flatpak, dbus-run-session and git, and no screen.
+# Installs, looks at, starts and removes the Flatpak. Needs flatpak, dbus-run-session, git, xvfb-run and the portal with GTK's part, which answers only with a
+# screen; the app itself needs none.
 #
 #   packaging/test-flatpak.sh <folder>/packages
 #
@@ -9,7 +10,7 @@ set -euo pipefail
 [[ ${ASYA_FOR_GIT_THROWAWAY_MACHINE:-} == yes ]] || { echo "error: see the top of $0" >&2; exit 2; }
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$(mktemp -d)}
 # Flatpak's service for the host is started by the bus, with the folder above.
-if [[ ${ASYA_FOR_GIT_TEST_BUS:-} != yes ]]; then ASYA_FOR_GIT_TEST_BUS=yes exec dbus-run-session -- "$0" "$@"; fi
+if [[ ${ASYA_FOR_GIT_TEST_BUS:-} != yes ]]; then ASYA_FOR_GIT_TEST_BUS=yes exec xvfb-run -a dbus-run-session -- "$0" "$@"; fi
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=packaging/version.sh
 source "$here/version.sh"
@@ -66,6 +67,10 @@ answer=$(inside sh -c 'printf "GIT_TRIAL=seen\0" > "$1/env"; exec 3< "$1/env"; e
 [[ $answer == seen ]] || fail "Git at the host: $answer"
 
 say "starts and closes"
+# As every desktop brings it along: who answers for its settings.
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+mkdir -p "$config/xdg-desktop-portal"
+printf '[preferred]\ndefault=gtk\n' > "$config/xdg-desktop-portal/portals.conf"
 log=$data/.local/state/asya-for-git/logs/asya-for-git.log
 flatpak run --user --env=QT_QPA_PLATFORM=offscreen --env=QT_FORCE_STDERR_LOGGING=1 "$id" 2> "$XDG_RUNTIME_DIR/complaints" &
 app=$!
@@ -83,6 +88,7 @@ status=0
 wait "$app" || status=$?
 [[ $status == 0 ]] || stop "it ended with $status"
 grep -q 'ended' "$log" || stop "it did not close in order"
+grep -q 'no session bus' "$log" && stop "it does not reach the session bus: no keyring, no notifications"
 [[ ! -s $XDG_RUNTIME_DIR/complaints ]] || stop "Qt complains"
 
 say "is removed, and settings and repositories stay"
