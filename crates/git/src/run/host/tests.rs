@@ -224,7 +224,9 @@ async fn a_lost_messenger_is_no_end() {
 async fn without_a_messenger_it_is_ended_by_the_host() {
     let harbour = Harbour::new();
     let cancel = CancellationToken::new();
-    let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..harbour.run("while :; do touch alive; sleep 0.05; done") }));
+    // Without the trap bash goes on if the signal comes just as one of these programs ends well.
+    let script = "trap 'exit 1' INT; while :; do touch alive; sleep 0.05; done";
+    let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..harbour.run(script) }));
     harbour.until("alive").await;
     assert!(process::Command::new("kill").args(["-s", "KILL", harbour.read("spawn").trim()]).status().unwrap().success());
     sleep(Duration::from_millis(300)).await;
