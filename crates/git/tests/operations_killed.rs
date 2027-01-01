@@ -67,9 +67,10 @@ enum What {
     Rebase,
     Discard,
     DiscardLines,
+    LeftOut,
 }
 
-const ALL: [What; 13] = [
+const ALL: [What; 14] = [
     What::Amend,
     What::ReplaceStash,
     What::SwitchWithStash,
@@ -83,6 +84,7 @@ const ALL: [What; 13] = [
     What::Rebase,
     What::Discard,
     What::DiscardLines,
+    What::LeftOut,
 ];
 
 /// 64 KB of letters in no order, so that an object of git is larger than the limit too.
@@ -135,6 +137,13 @@ async fn prepare(harbour: &Harbour, what: What) -> Boat {
             boat.write("work", large("older work"));
             repository.stash(false, &control).await.unwrap();
         }
+        What::LeftOut => {
+            // It is staged, and a sparse checkout keeps it off the disk.
+            boat.write("out/b", large("left out"));
+            boat.commit("Out");
+            boat.git(&["sparse-checkout", "set", "--no-cone", "/*", "!/out/"]);
+            boat.git(&["reset", "-q", "--soft", "HEAD^"]);
+        }
         _ => {}
     }
     boat.write("work", format!("{}more\nand more\n", large("work")));
@@ -163,6 +172,10 @@ async fn act(repository: &Repository, boat: &Boat, folder: &Path, what: What) ->
         What::Amend => {
             let wanted = request(repository, "Other", &["staged", "new"]).await;
             repository.commit(&CommitRequest { amend: true, ..wanted }, &control).await.map(|_| ())
+        }
+        What::LeftOut => {
+            let wanted = request(repository, "Out again", &["out/b"]).await;
+            repository.commit(&wanted, &control).await.map(|_| ())
         }
         What::ReplaceStash => repository.stash(true, &control).await.map(|_| ()),
         What::SwitchWithStash => repository.switch(&Switch::Branch(branch("side")), carry, &control).await.map(|_| ()),
@@ -293,6 +306,11 @@ async fn round(ready: &Ready, known: &mut HashMap<String, Vec<u8>>, at: Option<(
     assert!(lost.is_empty(), "{place} lost {lost:?}");
     assert!(before.commits.iter().all(|id| now.objects.contains(id)), "{place} lost a commit");
     assert_eq!(read(boat, ".env"), "secret\n", "{place}");
+    if what == What::LeftOut {
+        // It would count as deleted on the disk, and the next commit would take it out.
+        let said = boat.git(&["status", "--porcelain", "--", "out"]);
+        assert!(!said.lines().any(|line| line.chars().nth(1) == Some('D')), "{place}: {said}");
+    }
     let is_whole = [What::ReplaceStash, What::SwitchWithStash, What::DiscardLines].contains(&what);
     if at.is_none() && what == What::DiscardLines {
         // The rest of the file is too large to be written, so it must not have been begun in the place of the file.
@@ -349,4 +367,5 @@ every! {
     a_rebase: Rebase,
     discarded_files: Discard,
     discarded_lines: DiscardLines,
+    a_commit_of_a_file_that_is_left_out: LeftOut,
 }

@@ -159,6 +159,11 @@ impl Course<'_> {
                 None => file.kind,
             };
             whole.push((&file.path, file.from.as_ref(), kind));
+            // It changed so much since that git takes it for a new file, and what the user saw as its old name for a deleted one. Both belong to what was chosen.
+            let old = file.from.as_ref().filter(|_| file.kind == ChangeKind::Renamed && kind != ChangeKind::Renamed);
+            if let Some(old) = old.filter(|old| fresh.get(&(*old, false)) == Some(&ChangeKind::Deleted)) {
+                whole.push((old, None, ChangeKind::Deleted));
+            }
         }
         self.take_changes(Some(&own), whole.into_iter()).await?;
         for picked in &wanted.files {

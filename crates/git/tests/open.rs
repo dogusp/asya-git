@@ -162,6 +162,32 @@ async fn hooks_count_with_their_content() {
     assert_ne!(before.hash(), found.programs().await.unwrap().hash());
 }
 
+/// It starts whatever is there one day, and the day nobody tells of it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_leads_to_nothing_is_told() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    fs::create_dir_all(boat.root.join(".git/hooks")).unwrap();
+    std::os::unix::fs::symlink("../../later", boat.root.join(".git/hooks/pre-push")).unwrap();
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    let before = found.programs().await.unwrap();
+    assert!(matches!(&before.list()[..], [only] if matches!(&only.starts, Starts::Hook { content, .. } if content.is_empty())));
+    program(&boat, "later", "ran");
+    assert_ne!(before.hash(), found.programs().await.unwrap().hash());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_list_of_a_rebase_is_no_link() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    fs::create_dir_all(boat.root.join(".git/rebase-merge")).unwrap();
+    std::os::unix::fs::symlink("/nowhere/list", boat.root.join(".git/rebase-merge/git-rebase-todo")).unwrap();
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    found.programs().await.unwrap_err();
+}
+
 #[tokio::test]
 async fn an_included_file_and_a_folder_of_hooks_are_seen() {
     let harbour = Harbour::new();

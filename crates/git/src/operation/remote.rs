@@ -272,7 +272,14 @@ impl Course<'_> {
     pub(super) async fn fetch(&self, remote: &Remote, prune: bool) -> Result<(), Failure> {
         let command = self.reaching("fetch", remote.fetch.as_ref())?;
         let command = if prune { command.option("--prune") } else { command };
-        command.value(&remote.name).done().await?;
+        self.fetched(command.value(&remote.name)).await
+    }
+
+    /// Runs a command that fetches. It has the way to the sign-in in its environment, and a hook of the repository would see it there (`reference-transaction` runs
+    /// for each fetch), so it starts none. What is fetched only comes into refs of its own; the hooks for files and commits run when it is joined.
+    pub(super) async fn fetched(&self, command: Command) -> Result<(), Failure> {
+        let nothing = self.space()?;
+        command.without_hooks(nothing.path()).done().await?;
         Ok(())
     }
 
@@ -283,8 +290,7 @@ impl Course<'_> {
         if let Some(to) = to {
             what = [&b"+"[..], &what[..], b":", to.as_bytes()].concat();
         }
-        self.reaching("fetch", remote.fetch.as_ref())?.value(&remote.name).value(&Raw(&what)).done().await?;
-        Ok(())
+        self.fetched(self.reaching("fetch", remote.fetch.as_ref())?.value(&remote.name).value(&Raw(&what))).await
     }
 
     async fn push_to(&self, name: &RemoteName) -> Result<Command, Failure> {

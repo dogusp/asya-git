@@ -135,7 +135,11 @@ since `merge-tree` shows its whole result first.
 
 **Partial clones.** An operation first fetches the contents it will need, in a command of its own that may ask for a sign-in and starts no hook; without a connection nothing begins.
 
-**In a Flatpak** a run at the host is over only when the script around `git` closes its pipe, never because `flatpak-spawn` ended: that can end while `git` still writes.
+**In a Flatpak** a run at the host is over only when the script around `git` closes its pipe, never because `flatpak-spawn` ended: that can end while `git` still writes. What a
+repository would start is looked for where `git` runs: its hooks are listed and hashed at the host, and a repository whose folders are not the same on both sides is not opened.
+
+**A fetch starts no hooks**, neither those of the repository nor those of its submodules: it has the way to the sign-in in its environment, and `reference-transaction` would see
+it there. This holds for the fetch of a pull and for the contents of a partial clone too. The merge or rebase after it runs hooks as always, without that way, and a push keeps `pre-push`.
 
 ## 6. Strangers' repositories
 

@@ -349,3 +349,32 @@ async fn one_under_the_old_name_of_a_renamed_file_goes_along() {
         assert!(held, "{skip}");
     }
 }
+
+/// Git puts changes aside for a merge by itself and brings them back with its folder renames.
+#[tokio::test]
+async fn a_merge_that_puts_aside_carries_no_new_file_onto_one() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("old/a", "1\n2\n3\n4\n");
+    boat.write("b", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.git(&["mv", "old", "renamed"]);
+    let side = boat.commit("Another name");
+    boat.git(&["checkout", "-q", "main"]);
+    boat.git(&["config", "merge.autoStash", "true"]);
+    boat.write(".git/info/exclude", "renamed/kept\n");
+    boat.write("renamed/kept", "mine\n");
+    boat.write("b", "2\n");
+    boat.write("old/kept", "new\n");
+    boat.git(&["add", "old/kept"]);
+    let repository = harbour.open(&boat).await;
+    let name = RefName::new("refs/heads/side").unwrap();
+    let refused = repository.merge(&name, &side, MergeKind::Merge, true, &Control::default()).await;
+    assert_eq!(kind(refused), FailureKind::WouldOverwrite(vec![path("old/kept")]));
+    assert_eq!((read(&boat, "renamed/kept").as_str(), read(&boat, "old/kept").as_str()), ("mine\n", "new\n"));
+    // Without a new file it goes on as the user set it.
+    boat.git(&["rm", "-q", "-f", "old/kept"]);
+    repository.merge(&name, &side, MergeKind::Merge, true, &Control::default()).await.unwrap();
+    assert_eq!((boat.id("HEAD"), read(&boat, "b").as_str(), read(&boat, "renamed/kept").as_str()), (side, "2\n", "mine\n"));
+}

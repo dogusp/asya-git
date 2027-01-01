@@ -19,7 +19,7 @@ use crate::{
     failure::{of_system, without_secrets},
     open::{Layout, Scene, ask_path},
     read::config::{self, Entry, Scope},
-    run::is_program,
+    run::{Git, is_program},
 };
 
 /// More submodules than this are not looked into; such a repository can't be opened.
@@ -52,7 +52,7 @@ pub enum Starts {
     Hook {
         /// The file.
         file: PathBuf,
-        /// The SHA-256 of its content, so that another content is another hook.
+        /// The SHA-256 of its content, so that another content is another hook. Empty for a link that leads to nothing: it starts whatever is there one day.
         content: String,
     },
     /// A command in the list of a rebase that waits. Going on with it starts the command.
@@ -168,6 +168,13 @@ fn hash(pieces: &[Piece]) -> String {
 pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, Failure> {
     let mut pieces = Vec::new();
     let mut waiting = vec![(scene.clone(), None::<RepoPath>)];
+    if let Some(host) = scene.git().host() {
+        // Lists and scripts in these folders are read here and started there. Where a sandbox has another folder under the name, or none, nobody could say what runs.
+        let folders = [scene.folder(), &layout.git_dir, &layout.common_dir];
+        if let Some(other) = host.differs(&folders).await.map_err(|error| of_system(scene.folder(), &error))? {
+            return Err(Failure::new(FailureKind::AccessDenied(other.to_path_buf())));
+        }
+    }
     let mut seen = 0;
     while let Some((scene, submodule)) = waiting.pop() {
         let is_bare = submodule.is_none() && layout.bare;
@@ -202,7 +209,8 @@ pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, F
         found.extend(with_scripts(commands, folders).await?);
         if hooks_are_own(&settings) {
             let folder = scene.command("rev-parse").options(&["--path-format=absolute", "--git-path", "hooks"]).done().await?;
-            found.extend(hooks(bytes::path(bytes::one_answer(&folder.stdout))).await?);
+            let folder = bytes::path(bytes::one_answer(&folder.stdout)).ok_or(bytes::Malformed("a folder that is not Unicode"))?;
+            found.extend(hooks(scene.git(), folder).await?);
         }
         pieces.extend(found.into_iter().map(|mut piece| {
             piece.program.submodule.clone_from(&submodule);
@@ -251,6 +259,11 @@ async fn waiting_commands(git_dir: PathBuf) -> Result<Vec<(Option<String>, Vec<u
         let mut commands = Vec::new();
         for name in ["rebase-merge/git-rebase-todo", "sequencer/todo"] {
             let place = git_dir.join(name);
+            // Git makes no links here. One could lead to another list where git runs, or to one that comes later.
+            let real = name.split('/').fold(bytes::real(&git_dir), |place, part| place.join(part));
+            if place.symlink_metadata().is_ok() && place.canonicalize().ok().as_ref() != Some(&real) {
+                return Err(io::Error::other("the list of the rebase lies elsewhere"));
+            }
             match place.metadata() {
                 // A pipe under this name would keep us waiting for ever.
                 Ok(found) if !found.is_file() => return Err(io::Error::other("the list of the rebase is no file")),
@@ -468,29 +481,46 @@ fn is_git_lfs(value: &str) -> bool {
     .contains(&value)
 }
 
-/// The files in the folder that git would start, each with the hash of its content.
-async fn hooks(folder: Option<PathBuf>) -> Result<Vec<Piece>, Failure> {
-    let Some(folder) = folder else { return Ok(Vec::new()) };
+/// The files in the folder that git would start, each with the hash of its content, as they are where git runs.
+async fn hooks(git: &Git, folder: PathBuf) -> Result<Vec<Piece>, Failure> {
     let named = folder.clone();
-    let found = off_thread(move || {
-        let entries = match folder.read_dir() {
-            Ok(entries) => entries,
-            Err(error) if is_absent(&error) => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        let mut found = Vec::new();
-        for entry in entries {
-            let file = entry?.path();
-            // Names are not compared with a list: a new version of Git has new hooks.
-            if file.extension().is_none_or(|ending| ending != "sample") && is_program(&file) {
-                let content = bytes::hash_of_file(&file)?;
-                let exact = vec![content.clone().into_bytes()];
-                found.push(Piece { program: Program { submodule: None, starts: Starts::Hook { file, content } }, exact });
-            }
+    let found = match git.host() {
+        Some(host) => host.hooks(&folder).await,
+        None => off_thread(move || hooks_here(folder)).await,
+    };
+    let piece = |(file, content): (PathBuf, Option<String>)| {
+        let content = content.unwrap_or_default();
+        let exact = vec![content.clone().into_bytes()];
+        Piece { program: Program { submodule: None, starts: Starts::Hook { file, content } }, exact }
+    };
+    Ok(found.map_err(|error| of_system(&named, &error))?.into_iter().map(piece).collect())
+}
+
+/// Without a hash it is a link that leads to nothing.
+fn hooks_here(folder: PathBuf) -> io::Result<Vec<(PathBuf, Option<String>)>> {
+    let leads_nowhere = |place: &Path| {
+        place.symlink_metadata().is_ok_and(|found| found.is_symlink()) && matches!(place.metadata(), Err(error) if is_absent(&error))
+    };
+    let entries = match folder.read_dir() {
+        Ok(entries) => entries,
+        Err(error) if is_absent(&error) => return Ok(if leads_nowhere(&folder) { vec![(folder, None)] } else { Vec::new() }),
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let file = entry?.path();
+        // Names are not compared with a list: a new version of Git has new hooks.
+        if file.extension().is_some_and(|ending| ending == "sample") {
+            continue;
         }
-        Ok(found)
-    });
-    found.await.map_err(|error| of_system(&named, &error))
+        if is_program(&file) {
+            let content = bytes::hash_of_file(&file)?;
+            found.push((file, Some(content)));
+        } else if leads_nowhere(&file) {
+            found.push((file, None));
+        }
+    }
+    Ok(found)
 }
 
 async fn off_thread<T: Send + 'static>(read: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {

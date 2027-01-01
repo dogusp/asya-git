@@ -11,9 +11,16 @@ use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs, io,
-    os::{fd::OwnedFd, unix::ffi::OsStrExt as _},
+    os::{
+        fd::OwnedFd,
+        unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
+    },
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -29,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Look,
-    process::{self, Launch, LaunchError},
+    process::{self, End, Launch, LaunchError},
 };
 use crate::bytes::{self, Malformed};
 
@@ -74,8 +81,8 @@ echo "$asya_code" >&9
 exit "$asya_code"
 "#;
 
-/// Ends a whole group.
-const END_GROUP: &str = r#"kill -s KILL -- "-$1""#;
+/// Gives a whole group a signal.
+const SIGNAL_GROUP: &str = r#"kill -s "$1" -- "-$2""#;
 
 /// The variables of the user's session that the engine itself has to know. Those of the sandbox are others.
 const SESSION: [&str; 4] = ["GIT_ASKPASS", "SSH_ASKPASS", "LC_ALL", "GIT_CONFIG_COUNT"];
@@ -83,17 +90,55 @@ const SESSION: [&str; 4] = ["GIT_ASKPASS", "SSH_ASKPASS", "LC_ALL", "GIT_CONFIG_
 /// Where git is, then each of [`SESSION`]: nothing if it is not set, else `=` and its value.
 const LOOK: &str = r#"printf '%s\0' "$(command -v git)" "${GIT_ASKPASS+=$GIT_ASKPASS}" "${SSH_ASKPASS+=$SSH_ASKPASS}" "${LC_ALL+=$LC_ALL}" "${GIT_CONFIG_COUNT+=$GIT_CONFIG_COUNT}""#;
 
+/// The files in a folder of hooks that git would start, each with the SHA-256 of its content. A link that leads to nothing has none, and one that stands in the
+/// place of the folder itself has no name either. A name can hold any bytes, so every part ends with a zero byte.
+const HOOKS: &str = r#"LC_ALL=C
+export LC_ALL
+if [ ! -d "$1" ]; then
+    [ ! -L "$1" ] || [ -e "$1" ] || printf '\0\0'
+    exit 0
+fi
+[ -r "$1" ] && cd "$1" || exit 3
+for file in * .[!.]* ..?*; do
+    case $file in *.sample) continue ;; esac
+    if [ -f "./$file" ] && [ -x "./$file" ]; then
+        sum=$(sha256sum <"./$file") || exit 4
+        printf '%s\0%s\0' "$file" "${sum%% *}"
+    elif [ -L "./$file" ] && [ ! -e "./$file" ]; then
+        printf '%s\0\0' "$file"
+    fi
+done
+"#;
+
+/// Which folder it is: the number of its disk and its own. Both sides of a sandbox have the same for the same folder.
+const WHICH: &str = r#"exec stat -L -c '%d:%i' -- "$@""#;
+
 /// The computer outside of the sandbox.
 #[derive(Debug, Clone)]
 pub(crate) struct Host {
     spawn: PathBuf,
     info: PathBuf,
+    /// How many runs do not end although nobody can reach them or they were told to.
+    silent: Arc<AtomicUsize>,
+}
+
+/// Counts a run as long as it lives.
+struct Silent(Arc<AtomicUsize>);
+
+impl Drop for Silent {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Host {
     /// None if we are in no Flatpak.
     pub(crate) fn of_this_sandbox() -> Option<Self> {
-        Path::new(INFO).is_file().then(|| Self { spawn: SPAWN.into(), info: INFO.into() })
+        Path::new(INFO).is_file().then(|| Self { spawn: SPAWN.into(), info: INFO.into(), silent: Arc::default() })
+    }
+
+    pub(crate) fn silent(&self) -> usize {
+        self.silent.load(Ordering::Acquire)
     }
 
     /// Looks for git in the `PATH` of the user's session, and what else of that session matters.
@@ -111,6 +156,48 @@ impl Host {
         })
         .await?;
         parse_look(&said.stdout).map_err(|error| LaunchError::Talk(io::Error::other(error)))
+    }
+
+    /// The hooks in a folder as the host has them: a link can lead to a program that is not in the sandbox, or is another one there. Without a hash it leads to
+    /// nothing, for now.
+    pub(crate) async fn hooks(&self, folder: &Path) -> io::Result<Vec<(PathBuf, Option<String>)>> {
+        let found = parse_hooks(&self.script(HOOKS, &[folder]).await?).map_err(io::Error::other)?;
+        Ok(found.into_iter().map(|(name, hash)| (name.map_or_else(|| folder.to_path_buf(), |name| folder.join(name)), hash)).collect())
+    }
+
+    /// The first of these folders that is another one at the host, or that one of both sides does not have.
+    pub(crate) async fn differs<'f>(&self, folders: &[&'f Path]) -> io::Result<Option<&'f Path>> {
+        for &folder in folders {
+            let here = fs::metadata(folder).map(|found| format!("{}:{}", found.dev(), found.ino()));
+            let there = self.script(WHICH, &[folder]).await;
+            if !matches!((here, there), (Ok(here), Ok(there)) if there.trim_ascii() == here.as_bytes()) {
+                return Ok(Some(folder));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Runs one of our scripts there, with these names as its arguments. Anything but 0 is an error.
+    async fn script(&self, script: &'static str, names: &[&Path]) -> io::Result<Vec<u8>> {
+        let mut arguments: Vec<OsString> = vec!["-c".into(), script.into(), "sh".into()];
+        arguments.extend(names.iter().map(|name| name.as_os_str().to_owned()));
+        let said = process::launch(Launch {
+            program: "/bin/sh".into(),
+            arguments,
+            environment: Vec::new(),
+            folder: None,
+            input: Vec::new(),
+            limit: 64 << 20,
+            progress: None,
+            cancel: CancellationToken::new(),
+            host: Some(self.clone()),
+        });
+        let said = said.await.map_err(|LaunchError::Start(error)| LaunchError::Talk(error) | error)?;
+        if said.code == Some(0) && said.end == End::Own {
+            Ok(said.stdout)
+        } else {
+            Err(io::Error::other(String::from_utf8_lossy(&said.stderr).trim().to_owned()))
+        }
     }
 
     /// What the host calls a file of the app. It is read anew each time; a file that is not the app's has the same name on both sides.
@@ -149,16 +236,17 @@ impl Host {
         tokio::spawn(async move {
             let _ = ours.write_all(&handed).await;
         });
-        Ok((command, Far { spawn: self.spawn.clone(), told, heard: Vec::new(), closed: false }))
+        Ok((command, Far { host: self.clone(), told, heard: Vec::new(), closed: false, silent: None }))
     }
 }
 
 /// A run at the host.
 pub(crate) struct Far {
-    spawn: PathBuf,
+    host: Host,
     told: pipe::Receiver,
     heard: Vec<u8>,
     closed: bool,
+    silent: Option<Silent>,
 }
 
 impl Far {
@@ -179,15 +267,33 @@ impl Far {
         Ok(())
     }
 
-    /// Ends the whole group at the host. To kill `flatpak-spawn` would only ask it once more. Gives whether the host did it; the end itself is to be awaited.
+    /// From now on it counts as one that does not answer, until it has ended.
+    pub(crate) fn is_silent(&mut self) {
+        if self.silent.is_none() {
+            self.host.silent.fetch_add(1, Ordering::AcqRel);
+            self.silent = Some(Silent(Arc::clone(&self.host.silent)));
+        }
+    }
+
+    /// Asks the whole group at the host to end when `flatpak-spawn` can't be told any more.
+    pub(crate) async fn ask_by_the_host(&mut self) {
+        self.signal("INT").await;
+    }
+
+    /// Ends the whole group at the host; the end itself is to be awaited. If the host refuses, `false`: then `flatpak-spawn` can be killed, and the group is asked
+    /// once more. While the number of the group is not known that would be too early: it may be about to start, and nobody would ask it then.
     pub(crate) async fn end_hard(&mut self) -> bool {
+        self.signal("KILL").await
+    }
+
+    async fn signal(&mut self, signal: &str) -> bool {
         if timeout(GLANCE, self.ended()).await.is_ok() {
             return true;
         }
         // The pipe is open, so the script is still there and the number is its own.
-        let Some(group) = self.line(0).and_then(|line| line.parse::<u32>().ok()).filter(|group| *group > 1) else { return false };
-        let mut command = Command::new(&self.spawn);
-        command.args(["--host", "--directory=/", "/bin/sh", "-c", END_GROUP, "sh"]).arg(group.to_string());
+        let Some(group) = self.line(0).and_then(|line| line.parse::<u32>().ok()).filter(|group| *group > 1) else { return true };
+        let mut command = Command::new(&self.host.spawn);
+        command.args(["--host", "--directory=/", "/bin/sh", "-c", SIGNAL_GROUP, "sh", signal]).arg(group.to_string());
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
         matches!(timeout(PATIENCE, command.status()).await, Ok(Ok(status)) if status.success())
     }
@@ -272,6 +378,30 @@ fn parse_look(answer: &[u8]) -> Result<Look, Malformed> {
     }
     // A folder of `PATH` that is not absolute would mean another git wherever we stand.
     Ok(Look { git: git.filter(|git| git.is_absolute()), session })
+}
+
+/// Name and hash, each with a zero byte at its end. An empty one is none.
+fn parse_hooks(answer: &[u8]) -> Result<Vec<(Option<PathBuf>, Option<String>)>, Malformed> {
+    let wrong = || Malformed("the hooks at the host");
+    let Some(answer) = answer.strip_suffix(&[0]) else { return if answer.is_empty() { Ok(Vec::new()) } else { Err(wrong()) } };
+    let parts: Vec<_> = answer.split(|byte| *byte == 0).collect();
+    if !parts.len().is_multiple_of(2) {
+        return Err(wrong());
+    }
+    let mut found = Vec::new();
+    for pair in parts.chunks(2) {
+        let name = Some(pair[0]).filter(|name| !name.is_empty());
+        if name.is_some_and(|name| name.contains(&b'/')) {
+            return Err(wrong());
+        }
+        let hash = match pair[1] {
+            b"" => None,
+            hash if hash.len() == 64 && hash.iter().all(u8::is_ascii_hexdigit) => Some(String::from_utf8_lossy(hash).into_owned()),
+            _ => return Err(wrong()),
+        };
+        found.push((name.map(|name| PathBuf::from(OsStr::from_bytes(name))), hash));
+    }
+    Ok(found)
 }
 
 /// `app-path` of the group `Instance`, in the form of a key file of `GLib`.

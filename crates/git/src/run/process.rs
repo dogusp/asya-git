@@ -34,6 +34,8 @@ use super::{
 
 /// How long git may take to tidy up after it was asked to end.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long a run at the host may go on without the one who started it before that is told.
+const SILENCE: Duration = Duration::from_secs(3);
 /// Something git left running (a hook's child) can hold the pipes open. All that git itself wrote stands in them when it ended, so after this
 /// long without a byte there is no more to come.
 const QUIET: Duration = Duration::from_millis(500);
@@ -141,7 +143,12 @@ impl Leash {
         let status = self.child.inner_mut().wait().await?;
         if let Some(far) = &mut self.far {
             // Who started it can go before it does. It may still be writing then, so nobody goes on before it has ended, however long that takes.
-            far.ended().await?;
+            if let Ok(ended) = timeout(SILENCE, far.ended()).await {
+                ended?;
+            } else {
+                far.is_silent();
+                far.ended().await?;
+            }
         }
         Ok(status)
     }
@@ -161,15 +168,35 @@ impl Leash {
             self.end_rest();
             return status;
         }
-        let by_the_host = match &mut self.far {
-            Some(far) => far.end_hard().await,
-            None => false,
-        };
-        if !by_the_host {
-            // It fails only if all of them are gone already, and then the wait below ends at once.
-            let _ = self.child.start_kill();
+        if self.far.is_some() {
+            return self.stopped_far().await;
         }
+        // It fails only if all of them are gone already, and then the wait below ends at once.
+        let _ = self.child.start_kill();
         self.over().await
+    }
+
+    /// At the host nobody can be sure that a word arrives, so it is said again until the end is known.
+    async fn stopped_far(&mut self) -> io::Result<ExitStatus> {
+        if let Some(far) = self.far.as_mut().filter(|_| matches!(self.child.inner_mut().try_wait(), Ok(Some(_)))) {
+            // Who could have handed on the polite wish is gone, so git has not heard it.
+            far.ask_by_the_host().await;
+            if let Ok(status) = timeout(PATIENCE, self.over()).await {
+                return status;
+            }
+        }
+        loop {
+            let Some(far) = &mut self.far else { return self.over().await };
+            if !far.end_hard().await {
+                let _ = self.child.start_kill();
+            }
+            if let Ok(status) = timeout(PATIENCE, self.over()).await {
+                return status;
+            }
+            if let Some(far) = &mut self.far {
+                far.is_silent();
+            }
+        }
     }
 
     /// Git has ended and tidied up, so nothing is lost. What it started may not have heard the wish. At the host the script around git does this.

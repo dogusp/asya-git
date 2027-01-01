@@ -174,6 +174,13 @@ impl Git {
         self.found.host.as_ref().map_or_else(|| file.to_path_buf(), |host| host.name_of(file))
     }
 
+    /// How many runs of git at the host do not answer: whoever started them is gone, or they go on although they were told to end. They may still write, so what
+    /// waits for them goes on waiting, and for the user it is time to hear of it. It falls again when they have ended. Always 0 outside of a Flatpak.
+    #[must_use]
+    pub fn unanswered(&self) -> usize {
+        self.found.host.as_ref().map_or(0, Host::silent)
+    }
+
     /// What the `ssh` that git starts outside of any repository says about its version. None if it says nothing.
     pub async fn ssh_version(&self) -> Option<String> {
         self.ssh_version_of(self.command(SSH_VERSION)).await
@@ -188,6 +195,11 @@ impl Git {
 
     pub(crate) fn command(&self, name: &'static str) -> Command {
         Command::new(self.clone(), name)
+    }
+
+    /// The computer where git runs, if it is not in the sandbox with us.
+    pub(crate) fn host(&self) -> Option<&Host> {
+        self.found.host.as_ref()
     }
 
     /// A variable as the user has it where git runs. At the host only those that it was asked for are known.

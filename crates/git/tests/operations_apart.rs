@@ -281,3 +281,55 @@ async fn without_a_connection_nothing_begins() {
     assert_eq!((boat.id("HEAD"), read(&boat, "b").as_str()), (head, "work\n"));
     assert_eq!((repository.stashes().await.unwrap(), repository.undos().await.unwrap()), (Vec::new(), Vec::new()));
 }
+
+/// Writes down what the hooks see.
+#[cfg(unix)]
+fn with_hooks(harbour: &Harbour, boat: &Boat, names: &[&str]) {
+    use std::os::unix::fs::PermissionsExt as _;
+    for name in names {
+        let text = format!("#!/bin/sh\n{{ echo \"hook ${{0##*/}}\"; env; }} >>'{}'\n", harbour.path("heard").display());
+        boat.write(&format!(".git/hooks/{name}"), text);
+        fs::set_permissions(boat.root.join(".git/hooks").join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn no_hook_sees_the_way_to_the_sign_in() {
+    use asya_for_git_git::{Carry, Pull, Switch};
+    let harbour = Harbour::new();
+    let server = harbour.init("server", &[]);
+    server.write("a", "1\n");
+    server.commit("One");
+    server.git(&["clone", "-q", server.root.to_str().unwrap(), "../a"]);
+    let boat = harbour.boat("a");
+    with_hooks(&harbour, &boat, &["reference-transaction", "pre-auto-gc", "pre-merge-commit"]);
+    let repository = harbour.open(&boat).await;
+    let heard = || fs::read_to_string(harbour.path("heard")).unwrap_or_default();
+    let control = with_a_way_to_sign_in();
+    server.write("b", "1\n");
+    let two = server.commit("Two");
+    let fetched = repository.fetch(None, false, &control).await.unwrap();
+    assert!(fetched.iter().all(|one| one.failure.is_none()), "{fetched:?}");
+    assert_eq!((boat.id("origin/main"), heard()), (two, String::new()));
+
+    // The join after it runs them as always.
+    server.write("c", "1\n");
+    server.commit("Three");
+    boat.write("mine", "1\n");
+    boat.commit("Mine");
+    fs::remove_file(harbour.path("heard")).unwrap();
+    repository.pull(Some(Pull::Merge), &control).await.unwrap();
+    let said = heard();
+    assert!(said.lines().any(|line| line == "hook pre-merge-commit"), "{said}");
+    assert!(!said.contains("one-time"), "{said}");
+
+    // What a partial clone fetches first is a fetch too.
+    let harbour = Harbour::new();
+    let (boat, _) = partial(&harbour, "blob:none");
+    with_hooks(&harbour, &boat, &["reference-transaction"]);
+    let repository = harbour.open(&boat).await;
+    repository.switch(&Switch::Branch(common::branch("side")), Carry::Bring, &control).await.unwrap();
+    assert!(read(&harbour.boat("."), "seen").contains("one-time"));
+    assert!(!fs::read_to_string(harbour.path("heard")).unwrap_or_default().contains("one-time"));
+}

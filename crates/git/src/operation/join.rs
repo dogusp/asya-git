@@ -3,7 +3,7 @@
 //! *Can lose*: where the branch stood, which is behind an [`Undo`](super::Undo). Files that Git does not know are looked for first, also ignored ones.
 //! *Cut off*: git's own way back is taken (`--abort`). If the app was killed, the operation waits in the repository, as after one in a terminal.
 
-use asya_for_git_model::{Failure, FailureKind, ObjectId, OperationKind, RefName, RepoPath, Revision, Status};
+use asya_for_git_model::{ChangeKind, Failure, FailureKind, ObjectId, OperationKind, RefName, RepoPath, Revision, Status, Tracking};
 
 use super::{
     Carry, Control, Course, NO_FOLDER_RENAMES, Switch, Takes, branch_of, busy,
@@ -188,6 +188,13 @@ impl Course<'_> {
         }
         if self.puts_aside_itself("merge.autoStash").await? {
             self.can_be_put_aside(&status, false).await?;
+            // Git brings them back with the folder renames of a merge, and this merge keeps those. A new file could be carried onto an ignored one.
+            let is_new = |kind| matches!(kind, ChangeKind::Added | ChangeKind::Renamed | ChangeKind::Copied);
+            let new = status.changes.iter().filter(|change| change.tracking == Tracking::Tracked && is_new(change.kind));
+            let new: Vec<_> = new.map(|change| change.path.clone()).collect();
+            if !new.is_empty() {
+                return Err(Failure::new(FailureKind::WouldOverwrite(new)));
+            }
         }
         self.bring_sides(&head, &[(self.parted(&head, other).await?, Some(other.clone()))]).await?;
         let preview = self.repository.merge_preview(&Revision::Head, &theirs).await?;

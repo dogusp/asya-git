@@ -106,6 +106,7 @@ pub(crate) struct Command {
     git: Git,
     name: &'static str,
     settings: Vec<&'static str>,
+    no_hooks: Option<PathBuf>,
     options: Vec<OsString>,
     values: Vec<OsString>,
     paths: Option<Vec<Place>>,
@@ -130,6 +131,7 @@ impl Command {
             git,
             name,
             settings: Vec::new(),
+            no_hooks: None,
             options: Vec::new(),
             values: Vec::new(),
             paths: None,
@@ -200,6 +202,13 @@ impl Command {
     pub(crate) fn setting(mut self, setting: &'static str) -> Self {
         self.settings.push(setting);
         self
+    }
+
+    /// It starts no hook, and neither does a git that it starts, such as one for a submodule. `nothing` is an empty folder of ours: on Windows there is no
+    /// `/dev/null` to look for hooks in. Newer versions know hooks that stand in the configuration, which no folder keeps away; those of a fetch have these names.
+    pub(crate) fn without_hooks(mut self, nothing: &Path) -> Self {
+        self.no_hooks = Some(nothing.to_path_buf());
+        self.setting("hook.reference-transaction.enabled=false").setting("hook.pre-auto-gc.enabled=false")
     }
 
     pub(crate) fn option(mut self, option: &'static str) -> Self {
@@ -361,8 +370,14 @@ impl Command {
         let mut environment = environment::fixed(self.git.install(), self.named.as_ref(), self.access, self.git.variable("LC_ALL"));
         environment.extend(more);
         environment.extend(self.variables.into_iter().map(|(name, value)| (name.into(), Some(value))));
+        let mut arguments = arguments(self.name, &self.settings, self.options, self.values, self.paths, self.access.writes);
+        if let Some(nothing) = self.no_hooks {
+            let mut setting = OsString::from("core.hooksPath=");
+            setting.push(nothing);
+            arguments.splice(..0, ["-c".into(), setting]);
+        }
         let mut output = process::launch(Launch {
-            arguments: arguments(self.name, &self.settings, self.options, self.values, self.paths, self.access.writes),
+            arguments,
             program: program.clone(),
             environment,
             folder: self.folder,

@@ -8,10 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use asya_for_git_model::{ChangeKind, Failure, ObjectId, RepoPath, Revision};
+use asya_for_git_model::{ChangeKind, Failure, FailureKind, ObjectId, RepoPath, Revision};
 use tempfile::TempDir;
 
-use super::{Course, listed, portions};
+use super::{Course, LOCK_WAITS, listed, portions};
 use crate::{
     bytes::{self, Malformed},
     failure::of_system,
@@ -65,13 +65,67 @@ struct Indexed {
     entry: Entry,
 }
 
+/// What tells one state of the index from the next: git never writes into it but puts another file in its place.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    written: std::time::SystemTime,
+    size: u64,
+    #[cfg(unix)]
+    number: u64,
+}
+
+impl Seen {
+    fn of(index: &Path) -> std::io::Result<Self> {
+        let found = index.metadata()?;
+        Ok(Self {
+            written: found.modified()?,
+            size: found.len(),
+            #[cfg(unix)]
+            number: std::os::unix::fs::MetadataExt::ino(&found),
+        })
+    }
+}
+
+fn same_age(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::File::options().write(true).open(to)?.set_modified(from.metadata()?.modified()?)
+}
+
+fn lock_of(index: &Path) -> PathBuf {
+    index.with_extension("lock")
+}
+
+/// Puts a file in the place of the index while holding git's own lock. Not if somebody else has the lock or has written the index since.
+fn take_place(own: &Path, index: &Path, seen: &Seen) -> std::io::Result<bool> {
+    let lock = lock_of(index);
+    match std::fs::File::options().write(true).create_new(true).open(&lock) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    // From here on the lock is ours. It becomes the new index, as with git, or it goes.
+    let done = Seen::of(index).and_then(|now| {
+        if now != *seen {
+            return Ok(false);
+        }
+        std::fs::rename(own, &lock)?;
+        std::fs::rename(&lock, index)?;
+        Ok(true)
+    });
+    if !matches!(done, Ok(true)) {
+        let _ = std::fs::remove_file(&lock);
+    }
+    done
+}
+
 impl Course<'_> {
     /// A copy of the user's index.
     pub(super) async fn own_index(&self) -> Result<OwnIndex, Failure> {
         let own = OwnIndex { space: self.space()? };
         let (from, to) = (self.repository.layout().git_dir.join("index"), own.file());
         match std::fs::copy(&from, &to) {
-            Ok(_) => {}
+            // Git looks into a file that was written at the same moment as the index or later, since its times can't tell then whether it changed. A copy that
+            // seems younger would take such a one for known.
+            Ok(_) => same_age(&from, &to).map_err(|error| of_system(&from, &error))?,
             // Nothing was ever added.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(of_system(&from, &error)),
@@ -201,16 +255,46 @@ impl Course<'_> {
         }
         // A new entry does not know that a sparse checkout left the file out, and it would count as deleted.
         let names: Vec<_> = entries.iter().filter(|(_, entry)| entry.is_some()).map(|(file, _)| file.clone()).collect();
-        let known = self.indexed(&names).await?;
-        let left_out: Vec<_> = names.into_iter().filter(|name| known.get(name).is_some_and(|known| known.left_out)).collect();
         let lines = self.lines_of(entries);
-        self.unlocked(|| self.tidy("update-index").options(&["-z", "--index-info"]).input(lines.clone())).await?;
-        if !left_out.is_empty() {
-            let options = ["--skip-worktree", "-z", "--stdin"];
-            self.unlocked(|| self.tidy("update-index").options(&options).input(listed(&left_out))).await?;
+        if self.marked(&names).await?.is_empty() {
+            self.unlocked(|| self.tidy("update-index").options(&["-z", "--index-info"]).input(lines.clone())).await?;
+        } else {
+            self.put_marked(&names, &lines).await?;
         }
         self.refresh().await;
         Ok(())
+    }
+
+    /// Those that git was told to leave alone on the disk.
+    async fn marked(&self, names: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
+        let known = self.indexed(names).await?;
+        Ok(names.iter().filter(|name| known.get(name).is_some_and(|known| known.left_out)).cloned().collect())
+    }
+
+    /// Writing entries and marking them are two steps of git. Between them the files would count as deleted, so both are done in a copy, and that takes the place of
+    /// the user's index as git would do it. If somebody wrote the index meanwhile, it begins anew.
+    async fn put_marked(&self, names: &[RepoPath], lines: &[u8]) -> Result<(), Failure> {
+        // Git follows a link here too.
+        let place = bytes::real(&self.repository.layout().git_dir.join("index"));
+        let refused = |error: std::io::Error| of_system(&place, &error);
+        for wait in LOCK_WAITS.into_iter().map(Some).chain([None]) {
+            let seen = Seen::of(&place).map_err(refused)?;
+            let own = self.own_index().await?;
+            let marked = self.marked(names).await?;
+            own.with(self.tidy("update-index")).options(&["-z", "--index-info"]).input(lines.to_vec()).done().await?;
+            own.with(self.tidy("update-index")).options(&["--skip-worktree", "-z", "--stdin"]).input(listed(&marked)).done().await?;
+            let rights = place.metadata().map_err(refused)?.permissions();
+            std::fs::set_permissions(own.file(), rights).map_err(refused)?;
+            match take_place(&own.file(), &place, &seen) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => return Err(refused(error)),
+            }
+            if let Some(wait) = wait {
+                tokio::time::sleep(wait).await;
+            }
+        }
+        Err(Failure::new(FailureKind::Locked(lock_of(&place))))
     }
 
     /// Entries as `update-index --index-info` reads them.
@@ -369,6 +453,37 @@ mod tests {
         assert_eq!(read, [entry("a b\n", 0o100_644), entry("sub", SUBMODULE)]);
         assert_eq!(parse_tree(b""), Ok(Vec::new()));
         assert!(parse_tree(b"100644 blob x").is_err());
+    }
+
+    #[test]
+    fn only_the_index_that_was_seen_is_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let (own, index, lock) = (folder.path().join("own"), folder.path().join("index"), folder.path().join("index.lock"));
+        let write = |place: &Path, text: &str| std::fs::write(place, text).unwrap();
+        write(&own, "new");
+        write(&index, "old");
+        let seen = Seen::of(&index).unwrap();
+        write(&lock, "somebody");
+        assert!(!take_place(&own, &index, &seen).unwrap());
+        assert_eq!(std::fs::read(&lock).unwrap(), b"somebody");
+        std::fs::remove_file(&lock).unwrap();
+        write(&index, "older");
+        assert!(!take_place(&own, &index, &seen).unwrap());
+        assert_eq!((std::fs::read(&index).unwrap(), lock.exists()), (b"older".to_vec(), false));
+        assert!(take_place(&own, &index, &Seen::of(&index).unwrap()).unwrap());
+        assert_eq!((std::fs::read(&index).unwrap(), lock.exists(), own.exists()), (b"new".to_vec(), false, false));
+    }
+
+    #[test]
+    fn a_copy_is_as_old_as_the_index() {
+        let folder = tempfile::tempdir().unwrap();
+        let (from, to) = (folder.path().join("index"), folder.path().join("copy"));
+        std::fs::write(&from, "x").unwrap();
+        let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(&from).unwrap().set_modified(then).unwrap();
+        std::fs::copy(&from, &to).unwrap();
+        same_age(&from, &to).unwrap();
+        assert_eq!(to.metadata().unwrap().modified().unwrap(), then);
     }
 
     #[test]

@@ -114,8 +114,7 @@ impl Course<'_> {
         let options = ["--no-tags", "--no-prune", "--no-write-fetch-head", "--no-auto-maintenance", "--filter=blob:none", "--stdin"];
         let command = self.reaching("fetch", remote.fetch.as_ref())?.setting("fetch.negotiationAlgorithm=noop").options(&options);
         let input = ids.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
-        command.option("--recurse-submodules=no").value(&remote.name).input(input).done().await?;
-        Ok(())
+        self.fetched(command.option("--recurse-submodules=no").value(&remote.name).input(input)).await
     }
 
     /// The remote that has promised to have what is missing.

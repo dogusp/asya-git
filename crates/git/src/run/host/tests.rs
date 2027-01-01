@@ -13,7 +13,7 @@ use tokio::time::sleep;
 
 use super::*;
 use crate::{
-    Control, NewRepository,
+    Control, Found, NewRepository, Programs, Starts,
     run::{
         Asking, Git, Install,
         process::{End, launch},
@@ -35,7 +35,7 @@ impl Harbour {
         let path = std::env::var("PATH").unwrap();
         fs::write(folder.path().join("session"), format!("export PATH='{path}' GIT_ASKPASS=/user/ask GIT_DIR=/elsewhere\n")).unwrap();
         fs::write(folder.path().join("config"), "[user]\n\tname = Mara\n\temail = mara@boats.example\n[gc]\n\tauto = 0\n").unwrap();
-        let host = Host { spawn, info: folder.path().join("info") };
+        let host = Host { spawn, info: folder.path().join("info"), silent: Arc::default() };
         Self { folder, host }
     }
 
@@ -219,8 +219,58 @@ async fn without_a_messenger_it_is_ended_by_the_host() {
     let start = Instant::now();
     cancel.cancel();
     assert_eq!(running.await.unwrap().unwrap().end, End::Cancelled);
-    assert!(start.elapsed() < Duration::from_secs(10));
+    // It listens, so it goes at the first wish.
+    assert!(start.elapsed() < PATIENCE);
     assert!(!harbour.is_made("alive").await);
+}
+
+#[tokio::test]
+async fn a_word_that_does_not_arrive_is_said_again() {
+    let harbour = Harbour::new();
+    fs::write(harbour.path("fails-once"), "").unwrap();
+    let cancel = CancellationToken::new();
+    let script = "trap '' INT; while :; do touch alive; sleep 0.05; done";
+    let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..harbour.run(script) }));
+    harbour.until("alive").await;
+    cancel.cancel();
+    assert_eq!(running.await.unwrap().unwrap().end, End::Cancelled);
+    assert!(!harbour.path("fails-once").exists());
+    assert!(!harbour.is_made("alive").await);
+}
+
+#[tokio::test]
+async fn one_that_begins_after_the_patience_is_ended_too() {
+    let harbour = Harbour::new();
+    fs::write(harbour.path("slow"), "").unwrap();
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(launch(Launch { cancel: cancel.clone(), ..harbour.run("while :; do touch alive; sleep 0.05; done") }));
+    harbour.until("spawn").await;
+    sleep(Duration::from_millis(500)).await;
+    cancel.cancel();
+    assert_eq!(running.await.unwrap().unwrap().end, End::Cancelled);
+    assert!(!harbour.is_made("alive").await);
+    assert_eq!(harbour.host.silent(), 0);
+}
+
+#[tokio::test]
+async fn a_run_that_nobody_reaches_is_told_until_it_ends() {
+    let harbour = Harbour::new();
+    let git = harbour.git().await;
+    let running = tokio::spawn(launch(harbour.run("touch begun; while [ ! -e enough ]; do sleep 0.05; done")));
+    harbour.until("begun").await;
+    assert_eq!(git.unanswered(), 0);
+    assert!(process::Command::new("kill").args(["-s", "KILL", harbour.read("spawn").trim()]).status().unwrap().success());
+    timeout(Duration::from_secs(20), async {
+        while git.unanswered() == 0 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!running.is_finished());
+    fs::write(harbour.path("enough"), "").unwrap();
+    assert_eq!(running.await.unwrap().unwrap().code, Some(0));
+    assert_eq!(git.unanswered(), 0);
 }
 
 #[tokio::test]
@@ -230,6 +280,73 @@ async fn a_dropped_one_is_stopped() {
     harbour.until("ready").await;
     running.abort();
     harbour.until("ended").await;
+}
+
+/// The sandbox has no folder `/outside`.
+#[tokio::test]
+async fn hooks_are_those_of_the_host() {
+    let harbour = Harbour::new();
+    let hooks = harbour.path("outside/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let program = |name: &str, content: &str| {
+        fs::write(hooks.join(name), content).unwrap();
+        fs::set_permissions(hooks.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    program("pre-commit", "x");
+    program("pre-rebase.sample", "x");
+    fs::write(hooks.join("commit-msg"), "no program").unwrap();
+    std::os::unix::fs::symlink("nowhere", hooks.join("pre-push")).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", hooks.join("post merge")).unwrap();
+    let git = harbour.git().await;
+    let root = harbour.path("a");
+    fs::create_dir(&root).unwrap();
+    git.command("init").at(&root, None).writes().done().await.unwrap();
+    let set = git.command("config").option("core.hooksPath").option("/outside/hooks").at(&root, None).writes();
+    set.done().await.unwrap();
+
+    let found = Found::look(&git, &root).await.unwrap();
+    let hooks_of = |programs: &Programs| {
+        let list = programs.list().iter().map(|program| match &program.starts {
+            Starts::Hook { file, content } => (file.to_str().unwrap().to_owned(), content.len()),
+            other => panic!("{other:?}"),
+        });
+        list.collect::<Vec<_>>()
+    };
+    let programs = found.programs().await.unwrap();
+    let wanted = [("/outside/hooks/post merge", 64), ("/outside/hooks/pre-commit", 64), ("/outside/hooks/pre-push", 0)];
+    assert_eq!(hooks_of(&programs), wanted.map(|(name, length)| (name.to_owned(), length)));
+    // What was agreed to is not what the link leads to now.
+    program("nowhere", "y");
+    let now = found.programs().await.unwrap();
+    assert_ne!(now.hash(), programs.hash());
+    assert_eq!(hooks_of(&now).len(), 4);
+    // Nothing there is no hook, a link in the place of the folder is one.
+    fs::remove_dir_all(&hooks).unwrap();
+    assert!(found.programs().await.unwrap().is_empty());
+    std::os::unix::fs::symlink("nowhere", &hooks).unwrap();
+    assert_eq!(hooks_of(&found.programs().await.unwrap()), [("/outside/hooks".to_owned(), 0)]);
+}
+
+#[tokio::test]
+async fn a_folder_that_is_another_at_the_host_is_told() {
+    let harbour = Harbour::new();
+    fs::create_dir_all(harbour.path("outside/only-there")).unwrap();
+    let (same, there) = (harbour.folder.path(), Path::new("/outside/only-there"));
+    assert_eq!(harbour.host.differs(&[same, Path::new("/")]).await.unwrap(), None);
+    assert_eq!(harbour.host.differs(&[same, there]).await.unwrap(), Some(there));
+    let nowhere = Path::new("/nowhere/at all");
+    assert_eq!(harbour.host.differs(&[nowhere]).await.unwrap(), Some(nowhere));
+}
+
+#[test]
+fn hooks_are_read_by_their_bytes() {
+    let hash = "0a".repeat(32);
+    let read = parse_hooks(format!("a\nb\0{hash}\0broken\0\0\0\0").as_bytes()).unwrap();
+    assert_eq!(read, [(Some("a\nb".into()), Some(hash.clone())), (Some("broken".into()), None), (None, None)]);
+    assert_eq!(parse_hooks(b"").unwrap(), []);
+    for wrong in ["a", "a\0", "a\0short\0", &format!("../a\0{hash}\0")] {
+        assert!(parse_hooks(wrong.as_bytes()).is_err(), "{wrong}");
+    }
 }
 
 #[test]
@@ -294,6 +411,7 @@ proptest! {
         if let Ok(look) = parse_look(&bytes) {
             prop_assert!(look.git.is_none_or(|git| git.is_absolute()));
         }
+        let _ = parse_hooks(&bytes);
         prop_assert!(app_path(&[&b"[Instance]\napp-path="[..], &bytes].concat()).is_none_or(|path| path.is_absolute()));
     }
 

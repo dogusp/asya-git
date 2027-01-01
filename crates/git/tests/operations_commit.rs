@@ -444,3 +444,20 @@ async fn a_file_that_loses_lines_stays_private() {
         assert_eq!(fs::metadata(boat.root.join("a")).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }
+
+#[tokio::test]
+async fn the_old_name_of_a_renamed_file_goes_however_much_it_changed() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("old", "1\n2\n3\n4\n5\n");
+    boat.commit("One");
+    boat.git(&["mv", "old", "new"]);
+    let repository = harbour.open(&boat).await;
+    let wanted = request(&repository, "Another name", &["new"]).await;
+    boat.write("new", "nothing of it is left\n");
+    boat.git(&["add", "new"]);
+    repository.commit(&wanted, &Control::default()).await.unwrap();
+    assert_eq!(boat.git(&["ls-tree", "--name-only", "HEAD"]), "new");
+    assert_eq!(boat.git(&["show", "HEAD:new"]), "nothing of it is left");
+    assert_eq!(status(&repository).await.changes, []);
+}
