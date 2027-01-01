@@ -263,8 +263,7 @@ pub(super) mod tests {
     fn colours_words_and_hidden_characters_are_runs() {
         let mut line = cell(LineKind::Added, 1, "ü let\\u{202e}");
         line.colours = vec![(3..6, Class::Keyword)];
-        #[allow(clippy::single_range_in_vec_init, reason = "it is one range")]
-        line.words = vec![3..6];
+        line.words.push(3..6);
         line.marks = vec![mark(6..14, MarkKind::Direction)];
         let line = Line::from(line);
         assert_eq!(line.runs, [2, 3, Ink::Word as i32, 2, 3, Ink::Keyword as i32, 5, 8, Ink::Hidden as i32]);

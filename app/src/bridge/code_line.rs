@@ -6,7 +6,6 @@ use core::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QString, QVariant};
 
-#[allow(clippy::float_cmp, reason = "what cxx-qt makes: a property that is set to the same value is not told again")]
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {

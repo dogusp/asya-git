@@ -70,7 +70,6 @@ pub mod qobject {
 
         /// Only files with this text in their path, and of the kinds that are on; none on shows all.
         #[qinvokable]
-        #[allow(clippy::fn_params_excessive_bools, reason = "one for each box of the filter")]
         fn filter(self: Pin<&mut ChangeList>, text: &QString, is_new: bool, changed: bool, deleted: bool, chosen: bool);
 
         /// Selects rows, as `ListPane.chosen` tells it.
@@ -430,7 +429,6 @@ impl qobject::ChangeList {
         self.shown_changed();
     }
 
-    #[allow(clippy::fn_params_excessive_bools, reason = "one for each box of the filter")]
     fn filter(mut self: Pin<&mut Self>, text: &QString, is_new: bool, changed: bool, deleted: bool, chosen: bool) {
         self.as_mut().rust_mut().filter = ChangeFilter { text: text.to_string(), new: is_new, changed, deleted, chosen };
         self.look_again();

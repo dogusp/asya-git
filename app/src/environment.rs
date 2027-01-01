@@ -23,7 +23,7 @@ pub(crate) fn keep_from_qt(set: impl Fn(&str, Option<&str>)) {
     let before = KEPT.map(|name| (name, std::env::var_os(name)));
     if BEFORE.set(before.into()).is_ok() {
         for name in KEPT {
-            set(name, (*name == GARBAGE).then_some("0"));
+            set(name, (name == GARBAGE).then_some("0"));
         }
     }
 }

@@ -13,9 +13,11 @@ mod about;
 mod accounts;
 mod at_service;
 mod branch_choices;
+#[allow(clippy::fn_params_excessive_bools, reason = "one for each box of the filter")]
 mod change_list;
 mod checked_out;
 mod cloner;
+#[allow(clippy::float_cmp, reason = "what cxx-qt makes: a property that is set to the same value is not told again")]
 mod code_line;
 mod commands;
 mod commit_box;

@@ -200,6 +200,7 @@ fn every_test_file_runs() {
     assert_eq!(on_disk, TEST_FILES.iter().map(|file| format!("qml/tests/{file}")).collect::<BTreeSet<_>>());
 }
 
+#[allow(clippy::case_sensitive_file_extension_comparisons, reason = "they are our own files")]
 #[test]
 fn the_module_has_every_file() {
     let views: BTreeSet<_> = files("qml", "qml").into_iter().filter(|file| !file.starts_with("qml/tests/")).collect();
@@ -210,7 +211,6 @@ fn the_module_has_every_file() {
     }
     let resources: BTreeSet<_> = files("resources", "svg").into_iter().chain(files("resources", "ttf")).collect();
     let listed: BTreeSet<_> =
-        #[allow(clippy::case_sensitive_file_extension_comparisons, reason = "they are our own files")]
         RESOURCES.iter().map(|file| (*file).to_owned()).filter(|file| file.ends_with(".svg") || file.ends_with(".ttf")).collect();
     assert_eq!(resources, listed);
 }
