@@ -18,6 +18,16 @@ FocusScope {
 
     signal compareTaken()
 
+    // Rust has one signal for all that it shows, so `onOtherChanged` of the list itself would come with every row that is found. These change only when they
+    // are others.
+    readonly property string comparedWith: commits.other
+    readonly property string repository: Repository.key
+    onComparedWithChanged: search.text = ""
+    onRepositoryChanged: {
+        search.text = ""
+        historyPane.closeBranches()
+    }
+
     function takeWish() {
         if (!compareWanted)
             return
@@ -83,7 +93,6 @@ FocusScope {
         }
         // The rows are others: what was pulled out of them may not be there any more.
         onModelReset: pull.stop()
-        onOtherChanged: search.text = ""
     }
     BranchChoices { id: others }
     Connections {
@@ -93,14 +102,6 @@ FocusScope {
             // The window shows the tab first.
             if (name === "history")
                 Qt.callLater(historyPane.focusList)
-        }
-    }
-    Connections {
-        target: Repository
-
-        function onKeyChanged() {
-            search.text = ""
-            historyPane.closeBranches()
         }
     }
     Connections {

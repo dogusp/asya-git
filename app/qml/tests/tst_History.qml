@@ -308,6 +308,33 @@ TestCase {
         compare(asked(pane), ["look bo"])
     }
 
+    // Rust has one signal for all that it shows: it says "other" and "key" too when only the rows are others.
+    function test_what_is_looked_for_stays_while_rows_are_found() {
+        const pane = make(paneMaker)
+        const search = findChild(pane, "commitSearch")
+        search.input.forceActiveFocus()
+        keyClick(Qt.Key_B)
+        pane.compare()
+        pane.model.otherChanged()
+        Repository.keyChanged()
+        compare(search.text, "b")
+        verify(pane.choosing)
+        pane.model.other = "bow"
+        compare(search.text, "")
+    }
+
+    function test_another_commit_is_read_from_its_beginning() {
+        const view = make(viewMaker)
+        view.model.body = "It cuts the waves.\n".repeat(200)
+        waitForRendering(view)
+        const words = findChild(view, "commitHead")
+        words.contentY = 50
+        view.model.commitIdChanged()
+        compare(words.contentY, 50)
+        view.model.commitId = "ccccccccdddd"
+        compare(words.contentY, 0)
+    }
+
     function test_a_branch_to_compare_with() {
         const pane = make(paneMaker)
         const branches = findChild(pane, "compareBranches")

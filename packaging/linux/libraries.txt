@@ -16,6 +16,8 @@ system libEGL.so.1 libegl1
 system libGL.so.1 libgl1
 system libX11.so.6 libx11-6
 system libX11-xcb.so.1 libx11-xcb1
+# Named by the small parts of libxcb in Rocky Linux; libxcb itself needs it everywhere.
+system libXau.so.6 libxau6
 system libxcb.so.1 libxcb1
 system libxcb-glx.so.0 libxcb-glx0
 system libxcb-randr.so.0 libxcb-randr0

@@ -11,6 +11,9 @@ FocusScope {
     property int corner: 0
     readonly property alias model: details
     readonly property alias list: fileList
+    // Another commit is read from its beginning. Rust has one signal for all that it shows, and it comes every minute for the time alone.
+    readonly property string commit: details.commitId
+    onCommitChanged: words.contentY = 0
     readonly property bool empty: details.state === "nothing" || details.state === "apart"
 
     function shownTime(): string {
@@ -24,7 +27,6 @@ FocusScope {
         id: details
 
         onCurrentChanged: if (current >= 0) fileList.currentIndex = current
-        onCommitIdChanged: words.contentY = 0
     }
 
     Timer {
