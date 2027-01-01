@@ -95,6 +95,17 @@ impl Scene {
         self.git.command(name).at(&self.folder, self.named.as_ref()).git_dirs(&self.git_dirs).setting(NO_FOUND_BARE)
     }
 
+    /// A repository that is named to git, in the folder of its files.
+    pub(crate) fn named(git: &Git, named: Named) -> Self {
+        let folder = named.root.clone().unwrap_or_else(|| named.git_dir.clone());
+        Self { git: git.clone(), folder, git_dirs: vec![named.git_dir.clone()], named: Some(named) }
+    }
+
+    /// Its own folder of git, if it is named.
+    pub(crate) fn git_dir(&self) -> Option<&Path> {
+        self.named.as_ref().map(|named| named.git_dir.as_path())
+    }
+
     pub(crate) fn folder(&self) -> &Path {
         &self.folder
     }

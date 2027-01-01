@@ -267,6 +267,7 @@ impl Core {
             lines: None,
             asking: attended.as_ref().map(|attended| attended.asking.clone()),
             folders: false,
+            submodules: true,
         };
         let tell = Arc::clone(&self.0.parts.tell);
         self.written(async move {

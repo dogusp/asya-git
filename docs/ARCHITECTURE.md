@@ -156,6 +156,10 @@ A clone starts none either, its checkout included, since LFS and submodules fetc
   start (`core.fsmonitor`, `core.sshCommand`, filters, `gpg.program`…), with the contents of the scripts they name; to `exec` lines of a waiting rebase; to settings that loosen
   a check or lead a connection elsewhere; and to files that lie in an unexpected folder (`core.worktree`). Reading this starts nothing. The agreement is a hash over the exact
   bytes. The list is made again after each change and before each run that may sign in; anything new needs a new yes. What a script calls in turn is not followed.
+- What git keeps of submodules in `.git/modules` is looked through as well, whether or not the index or a folder names it: git uses it, with its configuration and hooks, as soon
+  as a commit from the remote names it, and a folder from a stranger can bring it. Every folder below is looked into, as the name of a submodule can have slashes. What goes
+  on by itself, as the fetch in the background, never fetches for submodules (`--recurse-submodules=no`). Found by our own review on 2027-01-01; a test breaks in that way.
+- A push that goes to more than one address, because the repository's own configuration names several, is part of that question.
 - **Our sign-in is never sent** while the repository decides whose certificates are believed, even after a yes: with a proxy or a fixed address beside it, a false server would
   get the token.
 - Git's owner check (`safe.directory`) stays on; the app explains it and adds one folder only on the user's word. Bare repositories inside

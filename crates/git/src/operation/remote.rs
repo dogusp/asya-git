@@ -260,7 +260,8 @@ impl Course<'_> {
         let address = address.ok_or_else(|| Failure::new(FailureKind::NotFound))?;
         let command = self.control.asks(self.command(name)).option("--progress");
         if address.transport() != Transport::Local {
-            return Ok(command.reaches(false));
+            let command = command.reaches(false);
+            return Ok(if self.control.submodules { command } else { command.option("--recurse-submodules=no") });
         }
         if !self.control.folders {
             return Err(Failure::new(FailureKind::FolderNotChosen(PathBuf::from(address.to_git()))));

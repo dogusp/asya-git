@@ -12,6 +12,11 @@ pub(crate) fn line(text: &str) -> String {
     })
 }
 
+/// What the user has to agree to: nothing in it is left out, line ends and tabs neither.
+pub(crate) fn whole(text: &str) -> String {
+    written(text, |_| None)
+}
+
 /// A text of several lines: the body of a message. Line ends and tabs stay.
 pub(crate) fn lines(text: &str) -> String {
     written(&text.replace("\r\n", "\n"), |c| matches!(c, '\n' | '\t').then_some(c))
@@ -52,6 +57,11 @@ mod tests {
     use asya_for_git_model::BranchName;
 
     use super::*;
+
+    #[test]
+    fn nothing_hides_from_who_has_to_agree() {
+        assert_eq!(whole("look\nThe hook x\r\t\u{202e}"), "look\\u{a}The hook x\\u{d}\\u{9}\\u{202e}");
+    }
 
     #[test]
     fn what_turns_the_direction_or_hides_is_written_out() {

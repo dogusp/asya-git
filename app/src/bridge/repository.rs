@@ -12,6 +12,7 @@ use crate::{
     desk::{self, News},
     listed::{self, Outside, name},
     open::{self, Page, Question},
+    shown,
 };
 
 #[cxx_qt::bridge]
@@ -128,14 +129,17 @@ fn line(program: &Program) -> String {
     let line = match &program.starts {
         Starts::Setting { key, value, .. } => format!("The setting {key} starts: {value}"),
         Starts::Loosens { key, value } => format!("The setting {key} changes who is believed: {value}"),
+        Starts::Sends { remote, addresses } => format!("A push to {remote} goes to all of these: {}", addresses.join(", ")),
         Starts::Hook { file, .. } => format!("The hook {}", file.display()),
         Starts::Rebase { command, .. } => format!("The rebase that waits starts: {command}"),
         Starts::Files { root } => format!("Its files are in another folder: {}", root.display()),
     };
-    match &program.submodule {
+    let line = match &program.submodule {
         Some(path) => format!("In the submodule {path}: {line}"),
         None => line,
-    }
+    };
+    // One of them stays one line, so that none can look like two, or like another.
+    shown::whole(&line)
 }
 
 impl RepositoryRust {
@@ -294,5 +298,9 @@ mod tests {
         let rebase = Starts::Rebase { command: "make".into(), scripts: Vec::new() };
         assert_eq!(line(rebase), "The rebase that waits starts: make");
         assert_eq!(line(Starts::Files { root: "/".into() }), "Its files are in another folder: /");
+        let sends = Starts::Sends { remote: "origin".into(), addresses: vec!["https://a".into(), "https://b".into()] };
+        assert_eq!(line(sends), "A push to origin goes to all of these: https://a, https://b");
+        let two = Starts::Setting { key: "core.fsmonitor".into(), value: "x\nThe hook y".into(), scripts: Vec::new() };
+        assert_eq!(line(two), "The setting core.fsmonitor starts: x\\u{a}The hook y", "one stays one line");
     }
 }

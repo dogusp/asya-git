@@ -38,6 +38,7 @@ impl Line {
             lines: self.lines.clone(),
             asking: attended.as_ref().map(|attended| attended.asking.clone()),
             folders: core.saved(repo.0.id).is_ok_and(|saved| saved.folder_remotes),
+            submodules: self.asks,
         };
         Ok((control, attended))
     }

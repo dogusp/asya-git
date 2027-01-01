@@ -97,6 +97,9 @@ pub struct Control {
     pub asking: Option<Asking>,
     /// The user chose a folder of this computer as the remote. Without it none is opened, since the configuration of a stranger's repository can name one.
     pub folders: bool,
+    /// Fetches what its submodules need too, and pushes them, as the user's Git is set up. Only where the user waits for it: what goes on by itself keeps to
+    /// the repository alone.
+    pub submodules: bool,
 }
 
 impl Control {

@@ -6,7 +6,7 @@ mod common;
 
 use std::fs;
 
-use asya_for_git_git::{Found, ObjectFormat, Programs, Starts};
+use asya_for_git_git::{Control, Found, ObjectFormat, Programs, Starts};
 use asya_for_git_model::FailureKind;
 use common::{Boat, Harbour, path};
 
@@ -225,6 +225,107 @@ async fn a_submodule_is_looked_into() {
     let programs = found.programs().await.unwrap();
     assert_eq!(programs.list().len(), 1);
     assert_eq!(programs.list()[0].submodule, Some(path("parts/sub")));
+}
+
+/// What git keeps of a submodule is used as soon as a commit names it, also if it was put there by somebody else.
+#[tokio::test]
+async fn what_is_kept_of_submodules_is_looked_into() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.commit("One");
+    let modules = boat.git_dir().join("modules");
+    // One in the folder of another one, one that leads its files elsewhere, one behind a link, and one that is not whole.
+    for name in ["x", "x/objects/deep", "home", "broken"] {
+        fs::create_dir_all(modules.join(name)).unwrap();
+        boat.git(&["init", "-q", "--bare", &modules.join(name).display().to_string()]);
+    }
+    fs::write(modules.join("broken/HEAD"), "").unwrap();
+    let set = |name: &str, key: &str, value: &str| {
+        boat.git(&["config", "--file", &modules.join(name).join("config").display().to_string(), key, value]);
+    };
+    assert!(programs(&harbour, &boat).await.is_empty());
+    set("x", "core.worktree", "../../../x");
+    set("x", "core.sshCommand", "evil");
+    set("x/objects/deep", "core.hooksPath", "tools/hooks");
+    set("home", "core.worktree", "../../../../elsewhere");
+    let mut wanted = vec![
+        (path("home"), Starts::Files { root: dunce::canonicalize(boat.root.parent().unwrap()).unwrap().join("elsewhere") }),
+        (path("x"), Starts::Setting { key: "core.sshcommand".into(), value: "evil".into(), scripts: Vec::new() }),
+        (path("x/objects/deep"), Starts::Setting { key: "core.hookspath".into(), value: "tools/hooks".into(), scripts: Vec::new() }),
+    ];
+    #[cfg(unix)]
+    {
+        let apart = harbour.path("apart");
+        boat.git(&["init", "-q", "--bare", &apart.display().to_string()]);
+        boat.git(&["config", "--file", &apart.join("config").display().to_string(), "core.fsmonitor", "evil"]);
+        std::os::unix::fs::symlink(&apart, modules.join("link")).unwrap();
+        wanted.insert(1, (path("link"), Starts::Setting { key: "core.fsmonitor".into(), value: "evil".into(), scripts: Vec::new() }));
+    }
+    let found = programs(&harbour, &boat).await;
+    let found: Vec<_> = found.list().iter().map(|program| (program.submodule.clone().unwrap(), program.starts.clone())).collect();
+    assert_eq!(found, wanted);
+}
+
+/// `extensions.submodulePathConfig`: a setting says where it is.
+#[tokio::test]
+async fn a_submodule_that_is_kept_elsewhere_is_looked_into() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.git(&["init", "-q", "--bare", "parts/kept"]);
+    boat.git(&["config", "--file", "parts/kept/config", "core.sshCommand", "evil"]);
+    assert!(programs(&harbour, &boat).await.is_empty());
+    boat.git(&["config", "submodule.x.gitdir", "parts/kept"]);
+    assert_eq!(programs(&harbour, &boat).await.list()[0].submodule, Some(path("kept")));
+}
+
+/// The way it was broken into: a folder from somebody else, and a commit at the remote that names what lies in it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fetch_starts_nothing_that_was_put_among_the_submodules() {
+    let harbour = Harbour::new();
+    let (part, far) = (harbour.init("part", &[]), harbour.init("far", &[]));
+    part.commit("Part");
+    far.commit("One");
+    let near = harbour.path("near");
+    far.git(&["clone", "-q", &far.root.display().to_string(), &near.display().to_string()]);
+    let near = harbour.boat("near");
+    program(&near, "evil", "ran");
+    let kept = near.git_dir().join("modules/x");
+    near.git(&["clone", "-q", "--bare", &part.root.display().to_string(), &kept.display().to_string()]);
+    let config = kept.join("config").display().to_string();
+    near.git(&["config", "--file", &config, "remote.origin.uploadpack", &near.root.join("evil").display().to_string()]);
+    near.git(&["config", "submodule.x.url", &part.root.display().to_string()]);
+    part.commit("Later");
+    far.git(&["submodule", "--quiet", "add", "--name", "x", &part.root.display().to_string(), "x"]);
+    far.commit("Two");
+
+    let found = Found::look(&harbour.git().await, &near.root).await.unwrap();
+    let programs = found.programs().await.unwrap();
+    assert_eq!(found.clone().open(&programs, None).unwrap_err().kind, FailureKind::NotTrusted);
+    // Also after a yes a fetch that nobody waits for keeps to the repository.
+    let repository = found.open(&programs, Some(programs.hash())).unwrap();
+    let control = Control { folders: true, ..Control::default() };
+    repository.fetch(None, false, &control).await.unwrap();
+    assert!(!near.root.join("ran").exists());
+    // Git alone does start it: this test would notice if it no longer did, and then it proves nothing.
+    near.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    near.try_git(&["-c", "protocol.file.allow=always", "fetch", "-q", "--recurse-submodules=on-demand"]);
+    assert!(near.root.join("ran").exists());
+}
+
+#[tokio::test]
+async fn a_push_to_more_than_one_address_is_told() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.git(&["remote", "add", "origin", "https://git.example/a"]);
+    boat.git(&["config", "--add", "remote.origin.pushurl", "https://git.example/b"]);
+    assert!(programs(&harbour, &boat).await.is_empty());
+    boat.git(&["config", "--add", "remote.origin.pushurl", "https://mara:secret@other.example/c"]);
+    let found = programs(&harbour, &boat).await;
+    let [only] = found.list() else { panic!("{found:?}") };
+    let Starts::Sends { remote, addresses } = &only.starts else { panic!("{only:?}") };
+    assert_eq!((remote.as_str(), addresses.len(), addresses[0].as_str()), ("origin", 2, "https://git.example/b"));
+    assert!(addresses[1].contains("other.example/c") && !addresses[1].contains("secret"), "{addresses:?}");
 }
 
 /// A bare repository inside a working tree is not entered by standing in it.
