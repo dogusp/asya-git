@@ -5,9 +5,9 @@
 
 name: CI
 
-# Until the first build of the whole code it starts by hand only (CLAUDE.md, "Write first, build once"). With that build it gets back
-# `push: branches: [main]`.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
