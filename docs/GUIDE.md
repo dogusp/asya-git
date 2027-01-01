@@ -12,7 +12,7 @@ On a Mac, press `Cmd` where this guide says `Ctrl`.
 | System | Package | |
 | --- | --- | --- |
 | Linux | `.deb`, `.rpm`, AppImage or Flatpak | Uses the Git of your computer, 2.39 or newer. If it is missing, install your system's package `git`. |
-| Windows | `.exe` | Installs for you alone, without an administrator. Git and Git LFS come with it. |
+| Windows | `.exe` | Installs for you alone, without an administrator. Git and Git LFS come with it. If the installer is not signed, Windows may stop it at first: "More info", then "Run anyway". |
 | macOS | `.dmg` | Git comes with it. If the package is not signed, a text in the image says how to open it. |
 
 Uninstalling never touches your repositories. On Windows you are asked whether settings and sign-ins go too.
