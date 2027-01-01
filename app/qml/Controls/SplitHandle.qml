@@ -35,31 +35,35 @@ T.Control {
         Rectangle {
             objectName: "splitLine"
             anchors { top: parent.top; bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
-            width: handle.visualFocus || drag.active ? Theme.focusRing : Theme.borderWidth
-            color: handle.visualFocus || drag.active ? Theme.accent : hover.hovered ? Theme.borderStrong : Theme.border
+            width: handle.visualFocus || area.pressed ? Theme.focusRing : Theme.borderWidth
+            color: handle.visualFocus || area.pressed ? Theme.accent : area.containsMouse ? Theme.borderStrong : Theme.border
         }
     }
 
-    HoverHandler {
-        id: hover
-
-        cursorShape: Qt.SplitHCursor
-    }
-    DragHandler {
-        id: drag
+    // Not a handler: half of this lies over the pane beside it, and what can be pulled there would take the drag away. An area keeps a press to itself.
+    MouseArea {
+        id: area
 
         property real start: 0
-        // In the window: the handle moves along under the pointer.
-        readonly property real way: centroid.scenePosition.x - centroid.scenePressPosition.x
+        property real from: 0
 
-        target: null
-        yAxis.enabled: false
-        onActiveChanged: if (active) start = handle.size
-        onWayChanged: if (active) handle.ask(start + way)
-    }
-    TapHandler {
-        objectName: "splitTaps"
-        onDoubleTapped: handle.ask(handle.initial)
+        // In the window: the handle moves along under the pointer.
+        function across(event: MouseEvent): real { return mapToItem(null, event.x, 0).x }
+
+        objectName: "splitArea"
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.SplitHCursor
+        preventStealing: true
+        onPressed: (event) => {
+            start = handle.size
+            from = across(event)
+        }
+        onPositionChanged: (event) => {
+            if (pressed)
+                handle.ask(start + across(event) - from)
+        }
+        onDoubleClicked: handle.ask(handle.initial)
     }
 
     Keys.onPressed: (event) => {

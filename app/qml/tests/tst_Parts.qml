@@ -23,6 +23,20 @@ TestCase {
     Component { id: announcerMaker; Announcer {} }
     Component { id: rowMaker; SettingRow { width: 500; title: "Worktrees in the toolbar"; note: "Between repository and branch"; Switch { spoken: "Worktrees" } } }
     Component { id: splitMaker; SplitHandle { id: handle; height: 200; name: "Width of the sidebar"; size: 280; minimum: 220; maximum: 600; initial: 280; onAsked: (wanted) => handle.size = wanted } }
+    Component {
+        id: overListMaker
+
+        Item {
+            property alias handle: edge
+            readonly property bool pulls: pulled.active
+            property bool pulledOnce: false
+            onPullsChanged: pulledOnce = true
+
+            width: 600; height: 200
+            Item { id: below; width: 300; height: 200; DragHandler { id: pulled; target: null } }
+            SplitHandle { id: edge; x: below.width - width / 2; height: 200; name: "Width of the sidebar"; size: 280; minimum: 220; maximum: 600; initial: 280; onAsked: (wanted) => edge.size = wanted }
+        }
+    }
     Component { id: toolbarMaker; ToolbarButton { caption: "Current branch"; value: "main"; glyph: "branch"; opens: true } }
     Component { id: titleMaker; TitleBar { width: 1000; MenuBar { Menu { title: "&File" } } } }
     Component { id: spyMaker; SignalSpy {} }
@@ -111,17 +125,6 @@ TestCase {
         verify(row.implicitHeight > 60)
     }
 
-    // QtTest leaves half a second between two releases, so that no two taps become a double one. The second one is said here.
-    function doubleTap(item, left, top, handler) {
-        const taps = findChild(item, handler)
-        let point = null
-        const keep = (at) => point = at
-        taps.tapped.connect(keep)
-        mouseClick(item, left, top)
-        taps.tapped.disconnect(keep)
-        taps.doubleTapped(point, Qt.LeftButton)
-    }
-
     function test_the_handle_by_keys() {
         const handle = make(splitMaker)
         const said = spyOn(handle, "said")
@@ -138,8 +141,17 @@ TestCase {
         const handle = make(splitMaker, { x: 300 })
         mouseDrag(handle, 3, 100, 60, 0)
         tryVerify(() => handle.size > 300 && handle.size <= 345, 1000, String(handle.size))
-        doubleTap(handle, 3, 100, "splitTaps")
+        mouseDoubleClickSequence(handle, 3, 100)
         compare(handle.size, 280)
+    }
+    // Half of it lies over the pane beside it, whose rows can be pulled too: the history.
+    function test_the_handle_over_a_list_data() { return [{ tag: "left half", at: 1 }, { tag: "right half", at: 5 }] }
+    function test_the_handle_over_a_list(data) {
+        const both = make(overListMaker)
+        const handle = both.handle
+        mouseDrag(handle, data.at, 100, 60, 0)
+        tryVerify(() => handle.size > 300 && handle.size <= 345, 1000, String(handle.size))
+        verify(!both.pulledOnce)
     }
 
     function test_a_part_of_the_toolbar() {
