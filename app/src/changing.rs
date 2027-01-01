@@ -17,6 +17,7 @@ use crate::{
     notices, open,
     questions::{self, Question},
     rows, shown,
+    system::TRASH,
 };
 
 /// So many letters of a line are enough to know it again.
@@ -359,7 +360,7 @@ fn question_of_lines(count: usize, name: &str, lines: Vec<String>, discard: impl
     let what = if count == 1 { "1 changed line".to_owned() } else { format!("{count} changed lines") };
     Question::new(
         format!("Discard {what} of {name}?"),
-        "The file as it is now goes to the trash first. Where there is none, you are asked again before anything is lost.",
+        format!("The file as it is now goes to the {TRASH} first. Where there is none, you are asked again before anything is lost."),
     )
     .about_first(lines, count)
     .deleting("Discard", discard)
@@ -386,15 +387,18 @@ fn discard_words(paths: &[RepoPath], repositories: &[RepoPath]) -> (String, Stri
         ([one], _) => format!("Discard the changes of {}?", one.file_name()),
         (more, _) => format!("Discard the changes of {}?", files(more.len())),
     };
-    let trash = "They go to the trash. Where there is none, you are asked again before anything is lost.";
+    let trash = format!("They go to the {TRASH}. Where there is none, you are asked again before anything is lost.");
     let text = match repositories.len() {
-        0 => trash.to_owned(),
-        1 if paths.len() == 1 => {
-            "It is a repository of its own, with commits that may be nowhere else. It goes to the trash as a whole. Where there is none, it stays."
-                .to_owned()
-        }
-        1 => format!("{trash} One of them is a repository of its own, with commits that may be nowhere else. It goes to the trash as a whole; where there is none, it stays."),
-        number => format!("{trash} {number} of them are repositories of their own, with commits that may be nowhere else. They go to the trash as a whole; where there is none, they stay."),
+        0 => trash,
+        1 if paths.len() == 1 => format!(
+            "It is a repository of its own, with commits that may be nowhere else. It goes to the {TRASH} as a whole. Where there is none, it stays."
+        ),
+        1 => format!(
+            "{trash} One of them is a repository of its own, with commits that may be nowhere else. It goes to the {TRASH} as a whole; where there is none, it stays."
+        ),
+        number => format!(
+            "{trash} {number} of them are repositories of their own, with commits that may be nowhere else. They go to the {TRASH} as a whole; where there is none, they stay."
+        ),
     };
     (title, text)
 }
@@ -608,7 +612,7 @@ mod tests {
         };
         let shown = ask();
         assert_eq!((shown.title.as_str(), shown.deletes, shown.can_stop_asking), ("Discard 2 changed lines of bow.rs?", true, true));
-        assert!(shown.text.contains("trash") && shown.lines == ["+ Longer bow", "and 1 more"]);
+        assert!(shown.text.contains(TRASH) && shown.lines == ["+ Longer bow", "and 1 more"]);
         questions::answer(shown.number, None, true);
         assert_eq!(gone.load(Ordering::SeqCst), 0, "nothing goes at Cancel");
         let shown = ask();

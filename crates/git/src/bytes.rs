@@ -32,10 +32,13 @@ pub(crate) fn path(bytes: &[u8]) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
-/// A folder or file of this computer. Git for Windows writes them in UTF-8.
+/// A folder or file of this computer. Git for Windows writes them in UTF-8, and whole ones with `/`, where people and other programs have `\`. A part of
+/// one stays as it is: it can be what Git is asked for.
 #[cfg(not(unix))]
 pub(crate) fn path(bytes: &[u8]) -> Option<PathBuf> {
-    std::str::from_utf8(bytes).ok().map(PathBuf::from)
+    let text = std::str::from_utf8(bytes).ok()?;
+    let path = Path::new(text);
+    Some(if path.is_absolute() { PathBuf::from(text.replace('/', "\\")) } else { path.to_path_buf() })
 }
 
 /// The bytes of an argument, for what git reads from its input. On Windows names are checked to be Unicode before, so that this is UTF-8.
@@ -196,6 +199,16 @@ mod tests {
         assert_eq!(moment(b"-60 +0000").0, SystemTime::UNIX_EPOCH - Duration::from_secs(60));
         for text in ["", "x", "x +0200x", "99999999999999999999 +0000"] {
             assert_eq!(moment(text.as_bytes()), (SystemTime::UNIX_EPOCH, 0), "{text}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn whole_paths_look_as_windows_writes_them() {
+        for (git, shown) in
+            [("C:/Users/ann/Git", r"C:\Users\ann\Git"), ("//server/share/bow", r"\\server\share\bow"), ("src/bow.rs", "src/bow.rs")]
+        {
+            assert_eq!(path(git.as_bytes()).unwrap().to_str(), Some(shown));
         }
     }
 

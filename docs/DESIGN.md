@@ -7,7 +7,7 @@ test compares the two: change both together.
 ## 1. Principles
 
 1. **One thing to do next.** The toolbar button, an empty page and a banner each name the one step that makes sense now.
-2. **Nothing is lost, and it says so.** What discards says where the work goes: "to the trash", "put aside on main".
+2. **Nothing is lost, and it says so.** What discards says where the work goes, as the system calls it: "to the trash", "put aside on main".
 3. **Words a person uses.** Git's terms where people who use Git know them (commit, branch, stash), never its error text as a headline.
 4. **Every system the same.** Only the menu bar, window buttons and key names follow the system.
 5. **Keyboard, screen reader and pointer reach everything.**

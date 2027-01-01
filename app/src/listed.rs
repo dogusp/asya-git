@@ -9,6 +9,7 @@ use crate::{
     desk,
     notices::{self, Act, Banner, Kind},
     open, rows, running,
+    system::TRASH,
 };
 
 /// A row: a repository under one of the headings. One that was open lately stands there twice.
@@ -119,15 +120,17 @@ pub(crate) fn trash(id: RepositoryId) {
     let Some(core) = open::core() else { return };
     let name = name(id);
     notices::action_begins();
-    let running = running::begin(format!("Moving {name} to the trash"));
+    let running = running::begin(format!("Moving {name} to the {TRASH}"));
     desk::spawn(async move {
         match core.trash_folder(id).await {
             Ok(()) => {
                 open::close_if(id);
-                notices::show(Banner::new(Kind::Done, format!("The folder of {name} is in the trash.")));
+                notices::show(Banner::new(Kind::Done, format!("The folder of {name} is in the {TRASH}.")));
             }
             // If it is open it stays so: the core follows it again.
-            Err(failure) => notices::failed("The folder was not moved to the trash. The repository is still in the list.", &failure, &[]),
+            Err(failure) => {
+                notices::failed(&format!("The folder was not moved to the {TRASH}. The repository is still in the list."), &failure, &[]);
+            }
         }
         drop(running);
     });
@@ -150,7 +153,7 @@ pub(crate) fn show_outside(id: RepositoryId, program: Outside) {
         let (answer, title) = match program {
             Outside::Editor => (core.open_in_editor(&folder, None).await, "The editor could not be opened."),
             Outside::Terminal => (core.open_in_terminal(&folder).await, "The terminal could not be opened."),
-            Outside::Files => (core.show_in_folder(&folder, None).await, "The folder could not be shown."),
+            Outside::Files => (core.open_folder(&folder, None).await, "The folder could not be shown."),
         };
         if let Err(failure) = answer {
             tell_program(title, &failure);

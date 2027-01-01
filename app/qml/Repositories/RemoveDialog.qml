@@ -16,14 +16,14 @@ Dialog {
     Label {
         objectName: "removeText"
         width: parent.width
-        text: "It goes from the list of Asya for Git. " + (dialog.trashes ? "Its folder goes to the trash, with all changes and commits that are only there." : "Its folder stays where it is.")
+        text: "It goes from the list of Asya for Git. " + (dialog.trashes ? "Its folder goes to the " + Session.trash + ", with all changes and commits that are only there." : "Its folder stays where it is.")
         wrapMode: Text.Wrap
     }
     CheckBox {
         id: trash
 
         objectName: "removeTrash"
-        text: "Move its folder to the trash too"
+        text: "Move its folder to the " + Session.trash + " too"
         note: Repository.folderOf(dialog.start)
         onAsked: (on) => checkState = on ? CheckBox.On : CheckBox.Off
     }

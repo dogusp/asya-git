@@ -15,6 +15,7 @@ QtObject {
     property real textScale: 1.0
     // "linux", "windows" or "macos".
     property string system: "linux"
+    property string trash: "trash"
 
     // The eight colours that follow the accent, for the light or dark in force. These are Blue's.
     property color accent: dark ? "#47b0ff" : "#0062b8"

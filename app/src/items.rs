@@ -19,6 +19,7 @@ use crate::{
     open::{self, Spot},
     questions::{self, Question},
     rows, shown, signing,
+    system::TRASH,
 };
 
 /// So many pages of pull requests are asked for. More nobody looks through here.
@@ -663,7 +664,7 @@ fn act_on_worktree(repo: Repo, worktree: &Worktree, verb: &str) {
                 let answer = match verb.as_str() {
                     "terminal" => core.open_in_terminal(&folder).await,
                     "editor" => core.open_in_editor(&folder, None).await,
-                    _ => core.show_in_folder(&folder, None).await,
+                    _ => core.open_folder(&folder, None).await,
                 };
                 if let Err(failure) = answer {
                     notices::failed("The folder could not be opened.", &failure, &[]);
@@ -679,7 +680,7 @@ fn lost(told: Leaving, is_missing: bool) -> String {
     let mut text = if is_missing {
         "Its folder is gone already; only its entry is taken away. Its branch and commits stay.".to_owned()
     } else {
-        "Its folder goes to the trash. Its branch and commits stay.".to_owned()
+        format!("Its folder goes to the {TRASH}. Its branch and commits stay.")
     };
     if told.uncommitted > 0 {
         let are = if told.uncommitted == 1 { "is" } else { "are" };

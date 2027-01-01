@@ -60,7 +60,7 @@ SettingsFrame {
         Column {
             Label { width: parent.width; tone: Label.Soft; wrapMode: Text.Wrap; text: "Ask before…" }
             SwitchRow { key: "askRemove"; title: "Removing a repository from the list" }
-            SwitchRow { key: "askDiscard"; title: "Discarding changes"; note: "They go to the trash. What can't go there is always asked about." }
+            SwitchRow { key: "askDiscard"; title: "Discarding changes"; note: "They go to the " + Session.trash + ". What can't go there is always asked about." }
             SwitchRow { key: "askDiscardStash"; title: "Discarding stashed changes" }
             SwitchRow { key: "askCheckOut"; title: "Checking out a commit" }
             SwitchRow { key: "askForcePush"; title: "Replacing commits at the remote" }

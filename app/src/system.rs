@@ -31,3 +31,10 @@ impl System {
         }
     }
 }
+
+/// What the system calls the place deleted files go to, inside a sentence.
+pub(crate) const TRASH: &str = match System::HERE {
+    System::Linux => "trash",
+    System::Windows => "Recycle Bin",
+    System::Mac => "Trash",
+};

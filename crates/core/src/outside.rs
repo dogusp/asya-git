@@ -71,6 +71,14 @@ impl Core {
         open::show(path, activation).await.map_err(|error| not_opened(&error))
     }
 
+    /// Opens a folder in the file manager.
+    ///
+    /// # Errors
+    /// As in [`Core::open_in_editor`].
+    pub async fn open_folder(&self, folder: &Path, activation: Option<&str>) -> Result<(), Failure> {
+        open::folder(folder, activation).await.map_err(|error| not_opened(&error))
+    }
+
     /// Opens a file with the program the user has for it. One that would run is shown in its folder instead, which is false.
     ///
     /// # Errors

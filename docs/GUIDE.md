@@ -97,7 +97,7 @@ After most things you do, a banner has an "Undo". It is there until your next ac
 
 | What you did | Where the work is |
 | --- | --- |
-| Discarded files | In your system's trash. The banner can bring back what was staged of them, not the files. |
+| Discarded files | In the trash, on Windows the Recycle Bin. The banner can bring back what was staged of them, not the files. |
 | Discarded lines | The whole file, as it was, is in the trash. |
 | No trash, for example on some network drives | You are asked again before anything goes for good. |
 | Undid a commit | Its changes are in your files again, its message in the box. |

@@ -18,6 +18,7 @@ use crate::{
     open::{self, Spot},
     questions::{self, Question},
     running, shown, signing,
+    system::TRASH,
 };
 
 /// What runs, in the order in which it was asked for, so that the toolbar can stop it.
@@ -131,8 +132,8 @@ fn tell_done(repo: &Repo, command: &Command, done: Done) {
     let is_discarded = matches!(command, Command::Discard(_) | Command::DiscardForGood(_) | Command::DiscardLines { .. });
     // Where the discarded work is has to be said, above all when no question said it before. Notes tell that less went than was asked for.
     let is_told = if is_discarded { done.notes.is_empty() } else { done.undo.is_some() || done.kept.is_some() };
-    let own = if done.words.is_empty() && is_told { was_done(command) } else { "" };
-    let (words, warns) = sentences(if own.is_empty() { &done.words } else { own }, &done.notes);
+    let own = if done.words.is_empty() && is_told { was_done(command) } else { String::new() };
+    let (words, warns) = sentences(if own.is_empty() { &done.words } else { &own }, &done.notes);
     if !words.is_empty() {
         let mut banner = Banner::new(if warns { Kind::Warning } else { Kind::Done }, words);
         if let Some(number) = done.undo {
@@ -169,13 +170,16 @@ fn left_of(command: &Command) -> Command {
 }
 
 /// What can be taken back and the core has no words for. A new commit stands under the box for the next one, with its own "Undo".
-const fn was_done(command: &Command) -> &'static str {
+fn was_done(command: &Command) -> String {
     match command {
         Command::Commit(_, options) if options.amend.is_some() => "The last commit was changed.",
         Command::DiscardForGood(_) | Command::DiscardLines { for_good: true, .. } => "The changes were discarded for good.",
-        Command::Discard(_) | Command::DiscardLines { .. } => "The changes were discarded. What was in the files is in the trash.",
+        Command::Discard(_) | Command::DiscardLines { .. } => {
+            return format!("The changes were discarded. What was in the files is in the {TRASH}.");
+        }
         _ => "",
     }
+    .to_owned()
 }
 
 /// What the banner says, and whether something in it has to be looked after.
@@ -437,7 +441,7 @@ fn question(repo: &Repo, command: &Command, ask: Ask) -> Question {
         .deleting("Replace", runs(repo, vec![*then])),
         Ask::NoTrash { files: left, then } => Question::new(
             format!("Discard {} for good?", files(left.len())),
-            "There is no trash for them here, so nobody can bring them back.",
+            format!("There is no {TRASH} for them here, so nobody can bring them back."),
         )
         .about(names(&left))
         .deleting("Discard for good", runs(repo, vec![*then])),
@@ -446,7 +450,7 @@ fn question(repo: &Repo, command: &Command, ask: Ask) -> Question {
                 Command::RemoveWorktree { folder, told, .. } => Command::RemoveWorktree { folder, told, for_good: true },
                 other => other,
             };
-            Question::new("Delete the worktree for good?", "There is no trash for its folder, so nobody can bring it back.")
+            Question::new("Delete the worktree for good?", format!("There is no {TRASH} for its folder, so nobody can bring it back."))
                 .deleting("Delete for good", runs(repo, vec![then]))
         }
         Ask::WorktreeLocked(reason) => {
@@ -525,7 +529,7 @@ mod tests {
 
     #[test]
     fn where_discarded_work_is_is_always_said() {
-        assert!(was_done(&Command::Discard(Vec::new())).contains("in the trash"));
+        assert!(was_done(&Command::Discard(Vec::new())).contains(&format!("in the {TRASH}")));
         assert_eq!(was_done(&Command::Fetch(None)), "");
     }
 

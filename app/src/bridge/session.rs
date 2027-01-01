@@ -9,7 +9,7 @@ use cxx_qt_lib::{QColor, QString};
 use crate::{
     desk::{self, News},
     look::Look,
-    system::System,
+    system::{System, TRASH},
 };
 
 #[cxx_qt::bridge]
@@ -33,6 +33,7 @@ pub mod qobject {
         #[qproperty(bool, reduce_motion, READ, NOTIFY = look_changed)]
         #[qproperty(f64, text_scale, READ, NOTIFY = look_changed)]
         #[qproperty(QString, system, READ, CONSTANT)]
+        #[qproperty(QString, trash, READ, CONSTANT)]
         #[qproperty(QColor, accent, READ, NOTIFY = look_changed)]
         #[qproperty(QColor, accent_hover, READ, NOTIFY = look_changed)]
         #[qproperty(QColor, accent_fill, READ, NOTIFY = look_changed)]
@@ -68,6 +69,8 @@ pub struct SessionRust {
     reduce_motion: bool,
     text_scale: f64,
     system: QString,
+    /// What the system calls where deleted files go.
+    trash: QString,
     accent: QColor,
     accent_hover: QColor,
     accent_fill: QColor,
@@ -102,6 +105,7 @@ impl From<Look> for SessionRust {
             reduce_motion: look.reduce_motion,
             text_scale: look.text_scale,
             system: QString::from(System::HERE.name()),
+            trash: QString::from(TRASH),
             accent: colour(accent.accent),
             accent_hover: colour(accent.accent_hover),
             accent_fill: colour(accent.accent_fill),
