@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::fs;
+
 use asya_for_git_git::{Carry, Control, Joined, MergeKind, MergePreview, Repository, Side, Step, Takes, UndoState};
 use asya_for_git_model::{FailureKind, ObjectId, OperationKind, RefName, Revision};
 use common::{Boat, Harbour, branch, commit, exists, kind, object, path, read, status, text};
@@ -69,7 +71,7 @@ async fn a_merge_is_looked_at_made_and_taken_back() {
     let blocked = repository.merge(&side(), &tip, MergeKind::Merge, true, &Control::default()).await;
     assert_eq!(kind(blocked), FailureKind::WouldOverwrite(vec![path("b")]));
     assert_eq!(read(&boat, "b"), "mine\n");
-    std::fs::remove_file(boat.root.join("b")).unwrap();
+    fs::remove_file(boat.root.join("b")).unwrap();
     assert_eq!(kind(repository.merge(&side(), &main, MergeKind::Merge, true, &Control::default()).await), FailureKind::ChangedMeanwhile);
     let forward = repository.merge(&side(), &tip, MergeKind::FastForward, true, &Control::default()).await;
     assert_eq!(kind(forward), FailureKind::BehindRemote);
@@ -340,14 +342,15 @@ async fn many_solved_conflicts_push_nothing_out() {
     numbers.dedup();
     let undos = repository.undos().await.unwrap();
     let found: Vec<_> = undos.iter().map(|undo| (undo.takes, undo.state)).collect();
-    let wanted = [(Takes::Solve, UndoState::OnlyKept), (Takes::Merge, UndoState::Unfinished), (Takes::Commit, UndoState::Ready)];
+    let wanted = [(Takes::Solve, UndoState::Ready), (Takes::Merge, UndoState::Unfinished), (Takes::Commit, UndoState::Ready)];
     assert_eq!((found, numbers), (wanted.to_vec(), vec![undos[0].number]));
     assert_eq!((undos[0].kept.len(), undos[2].number), (25, before.undo));
     // The record leads to them as they are. If it had to make a commit for each again, the last of many files would take as long as all before it.
     let parents = boat.git(&["rev-parse", &format!("refs/asya-for-git/undo/{}^@", undos[0].number)]);
-    let mut kept: Vec<_> = undos[0].kept.iter().map(ToString::to_string).collect();
-    kept.sort();
-    assert_eq!(parents.lines().collect::<Vec<_>>(), kept);
+    let parents: Vec<_> = parents.lines().collect();
+    // One with each file and one with the stages of its conflict.
+    assert_eq!(parents.len(), 50);
+    assert!(undos[0].kept.iter().all(|kept| parents.contains(&kept.as_str())));
     for (kept, name) in undos[0].kept.iter().zip(&names) {
         assert_eq!(boat.git(&["show", &format!("{kept}:{name}")]), format!("{name} typed"));
     }
@@ -369,7 +372,165 @@ async fn a_record_of_an_operation_that_is_over_is_not_taken_for_a_later_one() {
     repository.mark_solved(&[path("a")], false, &Control::default()).await.unwrap();
     let undo = done(repository.go_on(None, true, &Control::default()).await.unwrap());
     let found: Vec<_> = repository.undos().await.unwrap().iter().map(|undo| (undo.number, undo.takes, undo.state)).collect();
-    assert_eq!(found, [(undo, Takes::Rebase, UndoState::Ready), (undo - 1, Takes::Merge, UndoState::OnlyKept)]);
+    let wanted = [
+        (undo, Takes::Rebase, UndoState::Ready),
+        (undo - 1, Takes::Solve, UndoState::Ready),
+        (undo - 2, Takes::Merge, UndoState::OnlyKept),
+    ];
+    assert_eq!(found, wanted);
     repository.take_back(undo, &Control::default()).await.unwrap();
     assert_eq!(boat.id("main"), main);
+}
+
+/// What git says of the conflicts: modes, objects and stages.
+fn stages(boat: &Boat) -> String {
+    boat.git(&["ls-files", "--unmerged"])
+}
+
+/// Conflicts of every kind: changed twice, deleted by one, added by both, and with other rights.
+fn of_every_kind(harbour: &Harbour) -> (Boat, ObjectId) {
+    let boat = harbour.init("a", &[]);
+    for name in ["both", "ours gone", "theirs gone", "run"] {
+        boat.write(name, format!("{name}\n"));
+    }
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    for name in ["both", "ours gone", "new", "run"] {
+        boat.write(name, format!("{name} side\n"));
+    }
+    boat.git(&["rm", "-q", "theirs gone"]);
+    boat.git(&["add", "."]);
+    boat.git(&["update-index", "--chmod=+x", "run"]);
+    boat.git(&["commit", "-q", "-m", "Side"]);
+    let tip = boat.id("HEAD");
+    boat.git(&["checkout", "-q", "-f", "main"]);
+    for name in ["both", "theirs gone", "new", "run"] {
+        boat.write(name, format!("{name} main\n"));
+    }
+    boat.git(&["rm", "-q", "ours gone"]);
+    boat.commit("Main");
+    (boat, tip)
+}
+
+#[tokio::test]
+async fn solved_conflicts_come_back_one_after_the_other() {
+    let harbour = Harbour::new();
+    let (boat, tip) = of_every_kind(&harbour);
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    let names = ["both", "new", "ours gone", "run", "theirs gone"];
+    stopped_at(&merge(&repository, &tip, MergeKind::Merge).await, &names);
+    boat.write("both", "typed\n");
+    fs::remove_file(boat.root.join("new")).unwrap();
+    let look = || (stages(&boat), names.map(|name| fs::read(boat.root.join(name)).ok()));
+    for side in [Side::Ours, Side::Theirs] {
+        let mut looks = vec![look()];
+        let mut number = 0;
+        for name in names {
+            number = repository.solve_with(&path(name), side, &control).await.unwrap();
+            looks.push(look());
+        }
+        assert_eq!(looks.pop().unwrap().0, "", "nothing is in conflict any more");
+        // It could be another run of the app by now.
+        let repository = harbour.open(&boat).await;
+        while let Some(before) = looks.pop() {
+            assert_eq!(repository.take_back(number, &control).await.unwrap(), None);
+            assert_eq!(look(), before, "{side:?}");
+        }
+        assert_eq!(kind(repository.take_back(number, &control).await), FailureKind::ChangedMeanwhile);
+    }
+    // Together solved, together back.
+    let before = look();
+    let files = names.map(path);
+    let number = repository.mark_solved(&files, true, &control).await.unwrap().undo.unwrap();
+    boat.write("both", "typed after it\n");
+    repository.take_back(number, &control).await.unwrap();
+    assert_eq!(stages(&boat), before.0);
+    assert_eq!(read(&boat, "both"), "typed after it\n");
+}
+
+#[tokio::test]
+async fn work_after_a_solution_is_not_written_over() {
+    let harbour = Harbour::new();
+    let (boat, _, tip) = parted(&harbour, "sha1");
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    stopped_at(&merge(&repository, &tip, MergeKind::Merge).await, &["a"]);
+    boat.write("a", "typed\n");
+    let number = repository.solve_with(&path("a"), Side::Theirs, &control).await.unwrap();
+    boat.write("a", "newer\n");
+    assert_eq!(kind(repository.take_back(number, &control).await), FailureKind::WouldOverwrite(vec![path("a")]));
+    assert_eq!((read(&boat, "a").as_str(), stages(&boat)), ("newer\n", String::new()));
+    // Also if it was staged in a terminal.
+    boat.git(&["add", "a"]);
+    assert_eq!(kind(repository.take_back(number, &control).await), FailureKind::ChangedMeanwhile);
+    boat.write("a", "1\nside\n3\n");
+    boat.git(&["add", "a"]);
+    repository.take_back(number, &control).await.unwrap();
+    assert_eq!(read(&boat, "a"), "typed\n");
+    assert!(!stages(&boat).is_empty());
+}
+
+#[tokio::test]
+async fn a_solution_of_a_step_that_is_over_is_only_looked_at() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    boat.git(&["branch", "side"]);
+    boat.write("a", "2\n");
+    boat.commit("Two");
+    boat.write("a", "3\n");
+    boat.commit("Three");
+    boat.git(&["checkout", "-q", "side"]);
+    boat.write("a", "side\n");
+    let tip = boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    stopped_at(&repository.rebase(&object(&tip), &control).await.unwrap(), &["a"]);
+    boat.write("a", "first\n");
+    let number = repository.solve_with(&path("a"), Side::Theirs, &control).await.unwrap();
+    boat.write("a", "mixed\n");
+    stopped_at(&repository.go_on(None, true, &control).await.unwrap(), &["a"]);
+    let marks = read(&boat, "a");
+    assert_eq!(kind(repository.take_back(number, &control).await), FailureKind::ChangedMeanwhile);
+    assert_eq!(read(&boat, "a"), marks);
+    let undo = repository.undos().await.unwrap().into_iter().find(|undo| undo.number == number).unwrap();
+    assert_eq!(boat.git(&["show", &format!("{}:a", undo.kept[0])]), "first");
+    // One of this step comes back, and then there is none of it left.
+    boat.write("a", "second\n");
+    let number = repository.solve_with(&path("a"), Side::Ours, &control).await.unwrap();
+    repository.take_back(number, &control).await.unwrap();
+    assert_eq!(read(&boat, "a"), "second\n");
+    assert_eq!(kind(repository.take_back(number, &control).await), FailureKind::ChangedMeanwhile);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn links_come_back_as_links() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    let link = |to: &str| {
+        let place = boat.root.join("link");
+        let _ = fs::remove_file(&place);
+        std::os::unix::fs::symlink(to, place).unwrap();
+    };
+    link("one");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    link("side");
+    let tip = boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    link("main");
+    boat.commit("Main");
+    let repository = harbour.open(&boat).await;
+    stopped_at(&merge(&repository, &tip, MergeKind::Merge).await, &["link"]);
+    link("mine");
+    let before = stages(&boat);
+    let number = repository.solve_with(&path("link"), Side::Theirs, &Control::default()).await.unwrap();
+    let leads = || fs::read_link(boat.root.join("link")).unwrap();
+    assert_eq!(leads(), std::path::Path::new("side"));
+    repository.take_back(number, &Control::default()).await.unwrap();
+    assert_eq!((leads().as_path(), stages(&boat)), (std::path::Path::new("mine"), before));
 }

@@ -74,6 +74,29 @@ async fn a_rebase_keeps_the_commit_of_a_submodule() {
 }
 
 #[tokio::test]
+async fn a_submodule_comes_back_into_conflict() {
+    for here in [true, false] {
+        let harbour = Harbour::new();
+        let (boat, theirs, _) = with_a_part(&harbour, true);
+        let ours = harbour.boat("a/part").commit("Another").to_string();
+        boat.git(&["add", "part"]);
+        boat.git(&["commit", "-q", "-m", "Another part"]);
+        if !here {
+            boat.git(&["submodule", "deinit", "-q", "--force", "--all"]);
+        }
+        let repository = harbour.open(&boat).await;
+        assert!(matches!(merge_side(&repository, &boat).await, Joined::Stopped { .. }));
+        let before = boat.git(&["ls-files", "--unmerged"]);
+        let out = || boat.git(&["-C", "part", "rev-parse", "HEAD"]);
+        let number = repository.solve_with(&path("part"), Side::Theirs, &Control::default()).await.unwrap();
+        assert!(!here || out() == theirs);
+        repository.take_back(number, &Control::default()).await.unwrap();
+        assert_eq!(boat.git(&["ls-files", "--unmerged"]), before, "{here}");
+        assert!(!here || out() == ours);
+    }
+}
+
+#[tokio::test]
 async fn a_submodule_in_conflict_that_is_not_here_needs_a_side() {
     let harbour = Harbour::new();
     let (boat, _, old) = with_a_part(&harbour, true);

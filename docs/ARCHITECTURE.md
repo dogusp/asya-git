@@ -119,7 +119,8 @@ The whole group ends, a waiting askpass included; on Windows it stands in one jo
 them.
 
 **Undo records** are commits below `refs/asya-for-git/undo/`; tag objects are held below `refs/asya-for-git/kept/`. Taking back is refused if the branch or the index has moved
-since. After a forced push, a solved conflict, an operation given up and a removed worktree the old contents are only kept: there is no way back in one step.
+since. A solved conflict can be taken back, the last one first, as long as the same merge, rebase or pick waits at the same step. After that, and after a forced
+push, an operation given up and a removed worktree, the old contents are only kept: there is no way back in one step.
 
 **One writing operation at a time** for each repository, across all its worktrees.
 

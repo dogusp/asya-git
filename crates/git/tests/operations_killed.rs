@@ -26,7 +26,7 @@ use std::{
     process::Command,
 };
 
-use asya_for_git_git::{Carry, CommitRequest, Control, Git, Gone, Install, MergeKind, Repository, ResetKind, Side, Switch};
+use asya_for_git_git::{Carry, CommitRequest, Control, Git, Gone, Install, MergeKind, Repository, ResetKind, Side, Switch, Takes};
 use asya_for_git_model::{Failure, ObjectId, RefName};
 use common::{Boat, Harbour, State, branch, changes, chosen, look, object, open, path, read, request, status, trash};
 
@@ -62,6 +62,8 @@ enum What {
     TakeBackReset,
     Merge,
     Solve,
+    MarkSolved,
+    TakeBackSolved,
     GiveUp,
     CherryPickElsewhere,
     Rebase,
@@ -70,7 +72,7 @@ enum What {
     LeftOut,
 }
 
-const ALL: [What; 14] = [
+const ALL: [What; 16] = [
     What::Amend,
     What::ReplaceStash,
     What::SwitchWithStash,
@@ -79,6 +81,8 @@ const ALL: [What; 14] = [
     What::TakeBackReset,
     What::Merge,
     What::Solve,
+    What::MarkSolved,
+    What::TakeBackSolved,
     What::GiveUp,
     What::CherryPickElsewhere,
     What::Rebase,
@@ -128,9 +132,12 @@ async fn prepare(harbour: &Harbour, what: What) -> Boat {
     let control = Control::default();
     match what {
         What::Rebase => return boat,
-        What::Solve | What::GiveUp => {
+        What::Solve | What::MarkSolved | What::TakeBackSolved | What::GiveUp => {
             repository.merge(&side(), &boat.id("side"), MergeKind::Merge, true, &control).await.unwrap();
             boat.write("both", large("half solved"));
+            if what == What::TakeBackSolved {
+                repository.solve_with(&path("both"), Side::Theirs, &control).await.unwrap();
+            }
             return boat;
         }
         What::ReplaceStash => {
@@ -184,7 +191,8 @@ async fn act(repository: &Repository, boat: &Boat, folder: &Path, what: What) ->
             repository.unstash(&stash, &control).await.map(|_| ())
         }
         What::HardReset => repository.reset(&boat.id("HEAD^"), &head, ResetKind::Hard, &control).await.map(|_| ()),
-        What::TakeBackReset => {
+        What::MarkSolved => repository.mark_solved(&[path("both")], true, &control).await.map(|_| ()),
+        What::TakeBackReset | What::TakeBackSolved => {
             let number = repository.undos().await?.remove(0).number;
             repository.take_back(number, &control).await.map(|_| ())
         }
@@ -311,7 +319,8 @@ async fn round(ready: &Ready, known: &mut HashMap<String, Vec<u8>>, at: Option<(
         let said = boat.git(&["status", "--porcelain", "--", "out"]);
         assert!(!said.lines().any(|line| line.chars().nth(1) == Some('D')), "{place}: {said}");
     }
-    let is_whole = [What::ReplaceStash, What::SwitchWithStash, What::DiscardLines].contains(&what);
+    let is_whole = [What::ReplaceStash, What::SwitchWithStash, What::DiscardLines, What::Solve, What::MarkSolved, What::TakeBackSolved]
+        .contains(&what);
     if at.is_none() && what == What::DiscardLines {
         // The rest of the file is too large to be written, so it must not have been begun in the place of the file.
         assert!(said.contains(REFUSED), "{place}");
@@ -322,6 +331,15 @@ async fn round(ready: &Ready, known: &mut HashMap<String, Vec<u8>>, at: Option<(
     }
     // The next run of the app can work with what it finds.
     let repository = harbour.open(boat).await;
+    if [What::Solve, What::MarkSolved, What::TakeBackSolved].contains(&what) {
+        // Wherever it ended, the file and its conflict come back, unless that is done.
+        let solved = repository.undos().await.unwrap().into_iter().find(|undo| undo.takes == Takes::Solve);
+        if let Some(solved) = solved {
+            repository.take_back(solved.number, &Control::default()).await.unwrap_or_else(|failure| panic!("{place}: {failure:?}"));
+        }
+        assert_eq!(read(boat, "both"), large("half solved"), "{place}");
+        assert!(status(&repository).await.conflicts().any(|change| change.path == path("both")), "{place}");
+    }
     if status(&repository).await.operation.is_some() {
         repository.give_up(&Control::default()).await.unwrap_or_else(|failure| panic!("{place}: {failure:?}"));
     }
@@ -362,6 +380,8 @@ every! {
     a_reset_that_is_taken_back: TakeBackReset,
     a_merge: Merge,
     a_solved_conflict: Solve,
+    a_conflict_taken_as_it_stands: MarkSolved,
+    a_solved_conflict_that_is_taken_back: TakeBackSolved,
     a_merge_that_is_given_up: GiveUp,
     commits_copied_to_another_branch: CherryPickElsewhere,
     a_rebase: Rebase,

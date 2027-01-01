@@ -189,6 +189,24 @@ async fn step(
             }
             repository.go_on(None, true, control).await?;
         }
+        // Solved, and then not.
+        36 => {
+            let conflicts: Vec<_> = now.conflicts().map(|change| change.path.clone()).collect();
+            let before = boat.git(&["ls-files", "--unmerged"]);
+            let mut number = None;
+            for file in &conflicts {
+                number = match one {
+                    0 => repository.solve_with(file, if two == 0 { Side::Ours } else { Side::Theirs }, control).await.map(Some)?,
+                    _ => repository.mark_solved(std::slice::from_ref(file), true, control).await?.undo,
+                };
+            }
+            if let Some(number) = number {
+                for _ in &conflicts {
+                    repository.take_back(number, control).await?;
+                }
+                assert_eq!(boat.git(&["ls-files", "--unmerged"]), before);
+            }
+        }
         16 => {
             repository.give_up(control).await?;
         }
@@ -277,7 +295,7 @@ async fn run(choices: Vec<Choice>) {
 }
 
 fn choice() -> impl Strategy<Value = Choice> {
-    (0..36_u8, 0..3_usize, 0..2_usize, proptest::option::weighted(0.2, 0..20_u8))
+    (0..37_u8, 0..3_usize, 0..2_usize, proptest::option::weighted(0.2, 0..20_u8))
 }
 
 /// Chance decides, but each run says with what it began: `ASYA_TEST_SEED` with that number makes the same steps again.

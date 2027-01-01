@@ -441,7 +441,7 @@ fn look(place: &Path) -> io::Result<String> {
 }
 
 /// Takes away the folders a file stood in, as git does. One with anything in it stays.
-fn without_empty_folders(root: &Path, file: &Path) {
+pub(super) fn without_empty_folders(root: &Path, file: &Path) {
     for folder in file.ancestors().skip(1).take_while(|folder| *folder != root) {
         if fs::remove_dir(folder).is_err() {
             break;
@@ -533,7 +533,7 @@ pub(super) async fn throw(place: PathBuf, gone: Gone<'_>) -> Result<bool, Failur
 }
 
 /// Brings a file that is ready to its place, over the one that is there or where none is.
-fn bring(from: &Path, to: &Path, over: bool) -> io::Result<()> {
+pub(super) fn bring(from: &Path, to: &Path, over: bool) -> io::Result<()> {
     let step = |from: &Path| if over { fs::rename(from, to) } else { put(from, to) };
     let folder = to.parent().ok_or(io::ErrorKind::NotFound)?;
     fs::create_dir_all(folder)?;

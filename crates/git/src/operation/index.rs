@@ -57,12 +57,12 @@ fn is_without_repository(root: &Path, file: &RepoPath) -> bool {
 
 /// What the user's index says of a name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-struct Indexed {
+pub(super) struct Indexed {
     /// Git does not look at the disk for it: a sparse checkout left it out, or the user said so (`--skip-worktree`).
-    left_out: bool,
+    pub(super) left_out: bool,
     is_submodule: bool,
     /// None also while it is in conflict.
-    entry: Entry,
+    pub(super) entry: Entry,
 }
 
 /// What tells one state of the index from the next: git never writes into it but puts another file in its place.
@@ -168,7 +168,7 @@ impl Course<'_> {
     /// index counts. It stays as it is, and one of ours gets what stands there.
     pub(super) async fn take_from_disk(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
         let Some(root) = &self.repository.layout().root else { return Ok(Vec::new()) };
-        let known = self.indexed(files).await?;
+        let known = self.indexed(None, files).await?;
         let (mut there, mut gone, mut stays) = (Vec::new(), Vec::new(), HashMap::new());
         for file in files {
             let on_its_own = |known: &&Indexed| known.left_out || (known.is_submodule && is_without_repository(root, file));
@@ -183,7 +183,7 @@ impl Course<'_> {
         }
         self.take_out_of(index, &gone).await?;
         if let Some(own) = index.filter(|_| !stays.is_empty()) {
-            own.with(self.tidy("update-index")).options(&["-z", "--index-info"]).input(self.lines_of(&stays)).done().await?;
+            self.put_into(own, &stays).await?;
         }
         let stays = stays.into_keys().collect();
         if there.is_empty() {
@@ -197,13 +197,38 @@ impl Course<'_> {
         Ok(stays)
     }
 
-    async fn indexed(&self, files: &[RepoPath]) -> Result<HashMap<RepoPath, Indexed>, Failure> {
+    pub(super) async fn indexed(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<HashMap<RepoPath, Indexed>, Failure> {
         let mut known = HashMap::new();
         for names in portions(files) {
-            let command = self.repository.command("ls-files").options(&["-t", "--stage", "-z"]);
+            let command = within(index, self.repository.command("ls-files")).options(&["-t", "--stage", "-z"]);
             known.extend(parse_indexed(&names.iter().fold(command, Command::path).done().await?.stdout)?);
         }
         Ok(known)
+    }
+
+    /// What git would put into the user's index for these files as they stand on the disk, without doing it. Beside it those of which the disk says nothing, as
+    /// [`take_from_disk`](Self::take_from_disk) tells them.
+    pub(super) async fn on_disk(&self, files: &[RepoPath]) -> Result<(HashMap<RepoPath, Entry>, Vec<RepoPath>), Failure> {
+        // A copy and not an empty one: line ends are read with a look at what the index has.
+        let own = self.own_index().await?;
+        let stays = self.take_from_disk(Some(&own), files).await?;
+        let known = self.indexed(Some(&own), files).await?;
+        let entry = |file: &RepoPath| known.get(file).and_then(|known| known.entry.clone());
+        Ok((files.iter().map(|file| (file.clone(), entry(file))).collect(), stays))
+    }
+
+    /// The tree with these entries and no others. What a partial clone left out may be among them.
+    pub(super) async fn tree_from(&self, entries: &HashMap<RepoPath, Entry>) -> Result<ObjectId, Failure> {
+        let own = OwnIndex { space: self.space()? };
+        self.reset_index(&own, None).await?;
+        self.put_into(&own, entries).await?;
+        let answer = own.with(self.tidy("write-tree")).option("--missing-ok").done().await?;
+        Ok(bytes::id(bytes::one_answer(&answer.stdout)).ok_or(Malformed("the tree of an index"))?)
+    }
+
+    pub(super) async fn put_into(&self, index: &OwnIndex, entries: &HashMap<RepoPath, Entry>) -> Result<(), Failure> {
+        index.with(self.tidy("update-index")).options(&["-z", "--index-info"]).input(self.lines_of(entries)).done().await?;
+        Ok(())
     }
 
     /// Takes names out of an index, whatever stands on the disk.
@@ -267,7 +292,7 @@ impl Course<'_> {
 
     /// Those that git was told to leave alone on the disk.
     async fn marked(&self, names: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
-        let known = self.indexed(names).await?;
+        let known = self.indexed(None, names).await?;
         Ok(names.iter().filter(|name| known.get(name).is_some_and(|known| known.left_out)).cloned().collect())
     }
 

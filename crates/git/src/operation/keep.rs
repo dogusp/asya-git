@@ -13,9 +13,9 @@
 
 use std::{path::PathBuf, time::SystemTime};
 
-use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, Operation, OperationKind, RefName, Revision, Status};
+use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, Operation, OperationKind, RefName, RepoPath, Revision, Status};
 
-use super::{Control, Course, branch_of, busy, dirty, nothing_waits};
+use super::{Control, Course, branch_of, busy, conflict::place_of, dirty, index::Entry, nothing_waits};
 use crate::{
     Repository,
     bytes::{self, Malformed},
@@ -76,7 +76,7 @@ pub enum Takes {
     RemoveWorktree,
     /// The solutions in a merge or the like that was given up.
     Abort,
-    /// The files as they were before the conflicts in them were solved.
+    /// The solving of conflicts. Each time it is taken back, what was solved last is in conflict again, and what was solved before that stays.
     Solve,
 }
 
@@ -107,7 +107,7 @@ const TAKES: &[(Takes, &str)] = &[
 /// Whether it can be taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UndoState {
-    /// Yes, as long as nothing newer came after it.
+    /// Yes, as long as nothing newer came after it. Solved conflicts only while the same merge or the like still waits at the same step.
     Ready,
     /// The operation still waits for the user, or it was cut off.
     Unfinished,
@@ -144,6 +144,19 @@ pub(super) struct Move {
     pub(super) after: Option<ObjectId>,
 }
 
+/// Conflicts that were solved in one go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Solve {
+    /// What waited then, and at which step ([`place_of`]). One word.
+    pub(super) at: String,
+    /// A commit with the stages of the conflicts: `1/name`, `2/name` and `3/name`. Nothing else may have what git made for a conflict.
+    pub(super) stages: ObjectId,
+    /// A commit with the files as they stood on the disk. It is among those that are kept.
+    pub(super) held: ObjectId,
+    /// What they were solved with.
+    pub(super) files: Vec<(RepoPath, Entry)>,
+}
+
 /// What stands in the message of our commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Record {
@@ -167,6 +180,8 @@ pub(super) struct Record {
     pub(super) other: Option<ObjectId>,
     /// Commits or trees that are only kept.
     pub(super) kept: Vec<ObjectId>,
+    /// In the order they were solved.
+    pub(super) solves: Vec<Solve>,
 }
 
 /// A record that has its ref.
@@ -193,6 +208,7 @@ impl Record {
             message: None,
             other: None,
             kept: Vec::new(),
+            solves: Vec::new(),
         }
     }
 
@@ -203,7 +219,8 @@ impl Record {
     }
 
     fn state(&self) -> UndoState {
-        if self.moves.is_empty() && self.stash.is_none() && self.index.is_none() && self.settings.is_empty() {
+        let nothing = self.moves.is_empty() && self.stash.is_none() && self.index.is_none() && self.settings.is_empty();
+        if nothing && self.solves.is_empty() {
             UndoState::OnlyKept
         } else if self.finished {
             UndoState::Ready
@@ -237,6 +254,13 @@ impl Record {
         lines.extend(self.message.iter().map(|message| format!("message {}", hex(message.as_bytes()))));
         lines.extend(self.other.iter().map(|other| format!("other {other}")));
         lines.extend(self.kept.iter().map(|kept| format!("kept {kept}")));
+        for Solve { at, stages, held, files } in &self.solves {
+            lines.push(format!("solve {at} {stages} {held}"));
+            lines.extend(files.iter().map(|(file, entry)| {
+                let entry = entry.as_ref().map_or_else(|| "- -".to_owned(), |(mode, id)| format!("{mode:06o} {id}"));
+                format!("solved {entry} {}", hex(file.as_bytes()))
+            }));
+        }
         lines.push(String::new());
         lines.join("\n")
     }
@@ -258,6 +282,7 @@ impl Record {
             message: None,
             other: None,
             kept: Vec::new(),
+            solves: Vec::new(),
         };
         let id = |word: &str| bytes::id(word.as_bytes());
         let maybe = |word: &str| if word == "-" { Some(None) } else { id(word).map(Some) };
@@ -278,6 +303,13 @@ impl Record {
                 ["message", message] => record.message = Some(String::from_utf8(unhex(message)?).ok()?),
                 ["other", other] => record.other = Some(id(other)?),
                 ["kept", kept] => record.kept.push(id(kept)?),
+                ["solve", at, stages, held] => {
+                    record.solves.push(Solve { at: at.to_owned(), stages: id(stages)?, held: id(held)?, files: Vec::new() });
+                }
+                ["solved", mode, object, file] => {
+                    let entry = if mode == "-" { None } else { Some((bytes::mode(mode.as_bytes())?, id(object)?)) };
+                    record.solves.last_mut()?.files.push((RepoPath::new(unhex(file)?).ok()?, entry));
+                }
                 _ => return None,
             }
         }
@@ -305,6 +337,8 @@ impl Record {
 
     /// All that it has is only kept from now on.
     fn close(&mut self) {
+        // The files as they were are kept anyway. The stages are of no use without the operation.
+        self.solves.clear();
         let held = self.holds().into_iter().cloned().collect();
         self.kept = held;
         (self.moves, self.index, self.away, self.stash, self.message) = (Vec::new(), None, None, None, None);
@@ -317,7 +351,7 @@ impl Record {
         let moves = self.moves.iter().filter_map(|moved| moved.before.as_ref());
         let index = self.index.iter().map(|(before, _)| before);
         let stash = self.stash.iter().map(|(stash, _)| stash);
-        moves.chain(index).chain(&self.away).chain(stash).chain(&self.kept).collect()
+        moves.chain(index).chain(&self.away).chain(stash).chain(&self.kept).chain(self.solves.iter().map(|solve| &solve.stages)).collect()
     }
 }
 
@@ -352,10 +386,13 @@ impl Repository {
     }
 
     /// Takes something back. That can mostly be taken back again: it is an [`Undo`] itself then, and its number is the answer. A branch, a tag, a remote or a
-    /// stash that came back is simply deleted again.
+    /// stash that came back is simply deleted again, and a conflict is solved again.
+    ///
+    /// Of solved conflicts ([`Takes::Solve`]) the last ones come back, those of one call, with the file as it was before. The number stays good for those before them.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if something newer came after it, `WouldOverwrite` if files have changes that would be lost, `Conflicts` while a merge or
+    /// `ChangedMeanwhile` if something newer came after it or what had the conflict does not wait at that step any more, `WouldOverwrite` if files have
+    /// changes that would be lost, `Conflicts` while a merge or
     /// the like waits, `BranchElsewhere` if another worktree has the branch out, `Exists` if a setting is there again. Nothing was changed then.
     pub async fn take_back(&self, number: u64, control: &Control) -> Result<Option<u64>, Failure> {
         let course = Course::begin(self, control).await?;
@@ -417,18 +454,27 @@ impl Course<'_> {
         Ok(kept)
     }
 
-    /// Closes the records of this worktree, and of those that are gone, that were begun and whose operation does not wait any more.
+    /// Closes the records of this worktree, and of those that are gone, that were begun and whose operation does not wait any more; also those of conflicts that
+    /// were solved in it.
     async fn close_stale(&self, mut records: Vec<Kept>) -> Result<Vec<Kept>, Failure> {
         let here = &self.repository.layout().git_dir;
-        let is_open =
-            |kept: &Kept| kept.record.state() == UndoState::Unfinished && (kept.record.worktree == *here || !kept.record.worktree.is_dir());
+        let is_open = |kept: &Kept| {
+            let waits = kept.record.state() == UndoState::Unfinished || !kept.record.solves.is_empty();
+            waits && (kept.record.worktree == *here || !kept.record.worktree.is_dir())
+        };
         if !records.iter().any(is_open) {
             return Ok(records);
         }
         // A bare repository has no files, and so nothing waits in it.
-        let waits = if self.repository.layout().bare { None } else { self.status().await?.operation };
+        let status = if self.repository.layout().bare { None } else { Some(self.status().await?) };
+        let still = |record: &Record| {
+            status.as_ref().is_some_and(|status| match record.solves.last() {
+                Some(solve) => record.worktree == *here && solve.at == place_of(status),
+                None => status.operation.as_ref().is_some_and(|operation| record.is_of(operation)),
+            })
+        };
         for kept in records.iter_mut().filter(|kept| is_open(kept)) {
-            if !waits.as_ref().is_some_and(|operation| kept.record.is_of(operation)) {
+            if !still(&kept.record) {
                 self.close(kept).await?;
             }
         }
@@ -570,6 +616,10 @@ impl Course<'_> {
         let record = &kept.record;
         if record.state() != UndoState::Ready {
             return Err(changed());
+        }
+        if !record.solves.is_empty() {
+            self.back_to_conflict(kept.clone()).await?;
+            return Ok(None);
         }
         let here = record.worktree == self.repository.layout().git_dir;
         let bare = self.repository.layout().bare;
@@ -786,6 +836,12 @@ mod tests {
             message: Some("One\n\n# two\n".into()),
             other: Some(id("7")),
             kept: vec![id("6")],
+            solves: vec![Solve {
+                at: "merge/-".into(),
+                stages: id("8"),
+                held: id("6"),
+                files: vec![(RepoPath::new("a b\n").unwrap(), Some((0o100_755, id("9")))), (RepoPath::new("c").unwrap(), None)],
+            }],
         }
     }
 
@@ -793,10 +849,11 @@ mod tests {
     fn what_is_written_is_read() {
         let full = record();
         assert_eq!(Record::read(&full.write()), Some(full.clone()));
-        assert_eq!(full.holds().len(), 5);
+        assert_eq!(full.holds().len(), 6);
         assert_eq!(full.state(), UndoState::Ready);
         let kept = Record { moves: Vec::new(), index: None, stash: None, settings: Vec::new(), ..full.clone() };
-        assert_eq!(kept.state(), UndoState::OnlyKept);
+        assert_eq!(kept.state(), UndoState::Ready);
+        assert_eq!(Record { solves: Vec::new(), ..kept }.state(), UndoState::OnlyKept);
         assert_eq!(Record { finished: false, ..full }.state(), UndoState::Unfinished);
         for (takes, _) in TAKES {
             let one = Record { takes: *takes, ..record() };
@@ -807,7 +864,7 @@ mod tests {
     #[test]
     fn one_that_is_closed_keeps_everything() {
         let mut closed = record();
-        let held: Vec<_> = closed.holds().into_iter().cloned().collect();
+        let held: Vec<_> = Record { solves: Vec::new(), ..record() }.holds().into_iter().cloned().collect();
         closed.close();
         assert_eq!((closed.kept.clone(), closed.state()), (held, UndoState::OnlyKept));
         assert_eq!(Record::read(&closed.write()), Some(closed));

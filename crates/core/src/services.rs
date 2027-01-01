@@ -9,7 +9,7 @@ use asya_for_git_auth::{AuthError, Client, Kept, Revoked, Server, SignIn, Stop};
 use asya_for_git_git::PullBranch;
 use asya_for_git_model::{
     Account, AccountId, BranchName, Capabilities, Check, Commit, Failure, FailureKind, Issue, Mention, NewPullRequest, NewRepository,
-    ObjectId, Owner, PullRequest, Remote, RemoteAddress, RemoteName, RemoteRepository, Rules, Transport, Words,
+    ObjectId, Owner, PullRequest, Remote, RemoteAddress, RemoteName, RemoteRepository, Rules, Status, Transport, Words,
 };
 use asya_for_git_services::{Checks, Mark, Page, Picture, Place, Service, Source, Talk, connect};
 use asya_for_git_store::ForkUse;
@@ -61,6 +61,12 @@ pub(crate) fn account_for(chosen: Option<&AccountId>, addresses: &[RemoteAddress
 /// The account whose sign-in git gets for these addresses. A chosen one is kept away from a server that is not its own.
 pub(crate) fn account_at(chosen: Option<&AccountId>, addresses: &[RemoteAddress], accounts: &[Account]) -> Option<AccountId> {
     account_for(chosen.filter(|chosen| addresses.iter().any(|address| is_of(chosen, address))), addresses, accounts)
+}
+
+/// What the branch that is checked out is called at its remote: a service knows only that name. Its own name if it was never sent.
+fn name_at_remote(status: &Status) -> Option<BranchName> {
+    let branch = status.head.branch()?;
+    Some(status.upstream.as_ref().map_or(branch, |upstream| &upstream.branch).clone())
 }
 
 /// The name under which a fork remembers where it came from. None if a remote leads there already. An `upstream` of the user's that leads somewhere else
@@ -374,12 +380,11 @@ impl Repo {
     /// As in [`Repo::at_service`].
     pub async fn pull_request_here(&self) -> Result<Option<PullRequest>, Failure> {
         let Some(status) = self.status() else { return Ok(None) };
-        let Some(branch) = status.head.branch() else { return Ok(None) };
-        let name = status.upstream.as_ref().map_or(branch, |upstream| &upstream.branch);
+        let Some(name) = name_at_remote(&status) else { return Ok(None) };
         let at = self.at().await?;
         let mut mark = None;
         loop {
-            let asked = at.service.pull_requests(&at.repository, Some(name), mark.as_ref());
+            let asked = at.service.pull_requests(&at.repository, Some(&name), mark.as_ref());
             let page = self.0.core.told(&at.account, asked).await?;
             let is_ours = |request: &PullRequest| !request.from_fork || Some(&request.head) == status.head.commit();
             if let Some(found) = page.items.into_iter().find(is_ours) {
@@ -491,7 +496,7 @@ impl Repo {
     /// As in [`Repo::at_service`]; `NotFound` without a branch.
     pub async fn new_pull_request_page(&self, into: &BranchName) -> Result<String, Failure> {
         let at = self.at().await?;
-        let from = self.branch().ok_or_else(|| Failure::new(FailureKind::NotFound))?;
+        let from = self.status().as_deref().and_then(name_at_remote).ok_or_else(|| Failure::new(FailureKind::NotFound))?;
         Ok(at.service.new_pull_request_page(&at.repository, &NewPullRequest { into: into.clone(), from, from_fork: None }))
     }
 
@@ -550,7 +555,7 @@ impl Repo {
 
 #[cfg(test)]
 mod tests {
-    use asya_for_git_model::{Host, ServiceKind};
+    use asya_for_git_model::{Head, Host, ServiceKind, Upstream};
 
     use super::*;
 
@@ -607,6 +612,24 @@ mod tests {
         assert_eq!(at(&["https://github.com/a/b"]).as_deref(), Some("github.com"));
         assert_eq!(at(&["https://gitlab.com/a/b"]).as_deref(), Some("gitlab.com"));
         assert_eq!(at(&["https://other.example/a/b"]), None);
+    }
+
+    #[test]
+    fn a_service_hears_the_name_the_branch_has_there() {
+        let name = |text: &str| BranchName::new(text).unwrap();
+        let commit = ObjectId::parse(&"a".repeat(40)).unwrap();
+        let mut status = Status {
+            head: Head::Branch(name("lamp"), commit.clone()),
+            upstream: None,
+            changes: Vec::new(),
+            cut_off: None,
+            operation: None,
+        };
+        assert_eq!(name_at_remote(&status), Some(name("lamp")));
+        status.upstream = Some(Upstream { remote: RemoteName::origin(), branch: name("sam/lamp"), exists: true, ahead: 0, behind: 0 });
+        assert_eq!(name_at_remote(&status), Some(name("sam/lamp")));
+        status.head = Head::Detached(commit);
+        assert_eq!(name_at_remote(&status), None);
     }
 
     #[test]
