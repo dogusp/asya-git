@@ -1,10 +1,6 @@
 //! `stand_in.sh` stands in for `flatpak-spawn`. It follows its source: a group of its own, `SIGINT` to all of it, the variables of a session.
 
-use std::{
-    os::unix::{ffi::OsStringExt as _, fs::PermissionsExt as _},
-    process,
-    time::Instant,
-};
+use std::{os::unix::ffi::OsStringExt as _, process, time::Instant};
 
 use asya_for_git_model::{CommitText, FailureKind};
 use proptest::prelude::*;
@@ -31,7 +27,7 @@ impl Harbour {
         let folder = tempfile::tempdir().unwrap();
         let spawn = folder.path().join("flatpak-spawn");
         fs::write(&spawn, include_str!("stand_in.sh")).unwrap();
-        fs::set_permissions(&spawn, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::run::can_run(&spawn);
         let path = std::env::var("PATH").unwrap();
         fs::write(folder.path().join("session"), format!("export PATH='{path}' GIT_ASKPASS=/user/ask GIT_DIR=/elsewhere\n")).unwrap();
         fs::write(folder.path().join("config"), "[user]\n\tname = Mara\n\temail = mara@boats.example\n[gc]\n\tauto = 0\n").unwrap();
@@ -292,7 +288,7 @@ async fn hooks_are_those_of_the_host() {
     fs::create_dir_all(&hooks).unwrap();
     let program = |name: &str, content: &str| {
         fs::write(hooks.join(name), content).unwrap();
-        fs::set_permissions(hooks.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        crate::run::can_run(&hooks.join(name));
     };
     program("pre-commit", "x");
     program("pre-rebase.sample", "x");

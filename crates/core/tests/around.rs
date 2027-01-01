@@ -174,8 +174,6 @@ async fn large_files_are_kept_by_git_lfs_from_then_on() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_of_the_users_own_gets_the_path_as_one_argument() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use asya_for_git_store::{OwnProgram, Program};
 
     let yard = yard();
@@ -183,7 +181,7 @@ async fn a_program_of_the_users_own_gets_the_path_as_one_argument() {
     let (program, got) = (yard.path("editor"), yard.path("got"));
     let script = format!("#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" > '{0}.new'\nmv '{0}.new' '{0}'\n", got.display());
     fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    common::can_run(&program);
     let own = |program: &Path| Some(Program::Own(OwnProgram::new(program, "--new \"%TARGET_PATH%\"")));
     yard.store.change_settings(|settings| {
         settings.integrations.editor = own(&program);

@@ -226,11 +226,10 @@ async fn ssh_keygen_gets_the_passphrase() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_users_own_askpass_is_started() {
-    use std::os::unix::fs::PermissionsExt as _;
     let folder = tempfile::tempdir().unwrap();
     let own = folder.path().join("own askpass");
     std::fs::write(&own, "#!/bin/sh\necho \"$1$ASYA_FOR_GIT_KEY$ASYA_FOR_GIT_ADDRESS\"\n").unwrap();
-    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+    can_run(&own);
     let desk = Desk::open().unwrap();
     let run = desk.run(Some(account("git.example")), Vec::new(), SSH).unwrap();
     for (server, wanted) in [("other.example", Some("Username for 'https://other.example': \n")), ("git.example", None)] {
@@ -248,11 +247,10 @@ async fn the_users_own_askpass_is_started() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_users_own_askpass_ends_with_the_run() {
-    use std::os::unix::fs::PermissionsExt as _;
     let folder = tempfile::tempdir().unwrap();
     let (own, started) = (folder.path().join("askpass"), folder.path().join("started"));
     std::fs::write(&own, format!("#!/bin/sh\n: > '{}'\nexec sleep 600\n", started.display())).unwrap();
-    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+    can_run(&own);
     let desk = Desk::open().unwrap();
     let run = desk.run(None, Vec::new(), SSH).unwrap();
     let mut command = program(&run, "Username for 'https://other.example': ");
@@ -269,4 +267,12 @@ async fn the_users_own_askpass_ends_with_the_run() {
     // It holds the same output, so this waits for both to end.
     let said = asking.await.unwrap();
     assert_eq!((said.code, said.stdout.as_str()), (Some(1), ""));
+}
+
+/// Lets a file that a test has just written run. A process that another thread starts meanwhile holds all files open that are being written here, until it is its own program, and
+/// what is open for writing can't be started ("Text file busy"). So the file that runs is a copy that this process never had open.
+#[cfg(unix)]
+fn can_run(file: &std::path::Path) {
+    let script = "cp \"$0\" \"$0.new\" && chmod 755 \"$0.new\" && mv \"$0.new\" \"$0\"";
+    assert!(std::process::Command::new("sh").args(["-c", script]).arg(file).status().unwrap().success());
 }

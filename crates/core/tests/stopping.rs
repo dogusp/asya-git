@@ -9,7 +9,6 @@ mod common;
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -55,7 +54,7 @@ fn far(yard: &Yard) -> PathBuf {
         far = far.join(".git").display(),
     );
     fs::write(&ssh, script).unwrap();
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    common::can_run(&ssh);
     yard.configure(&format!("[core]\n\tsshCommand = {}\n", ssh.display()));
     far
 }

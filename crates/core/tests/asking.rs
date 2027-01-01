@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::{env, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, time::Duration};
+use std::{env, fs, path::PathBuf, time::Duration};
 
 use asya_for_git_core::{About, Command, Event, Outcome, Reply, Repo};
 use asya_for_git_model::{Failure, FailureKind, RemoteAddress, RemoteName};
@@ -44,7 +44,7 @@ async fn stage() -> (Yard, Repo) {
         told.display()
     );
     fs::write(&ssh, script).unwrap();
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    common::can_run(&ssh);
     yard.configure(&format!("[core]\n\tsshCommand = {}\n", ssh.display()));
     let repo = yard.open(&yard.boat("lamp", &[])).await;
     let address = RemoteAddress::parse("ssh://git@boats.example/harbour/lamp.git").unwrap();

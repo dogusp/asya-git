@@ -232,7 +232,6 @@ async fn a_deleted_file_that_is_back_is_not_deleted() {
 /// A clone that has only the contents of `main`. Whoever asks the server for more leaves a trace in `seen`, with what it was told.
 #[cfg(unix)]
 fn partial(harbour: &Harbour, filter: &str) -> (Boat, Boat) {
-    use std::os::unix::fs::PermissionsExt as _;
     let server = harbour.init("server", &[]);
     server.git(&["config", "uploadpack.allowFilter", "true"]);
     server.git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
@@ -254,7 +253,7 @@ fn partial(harbour: &Harbour, filter: &str) -> (Boat, Boat) {
     let script = harbour.path("upload-pack");
     let text = format!("#!/bin/sh\nenv | grep ASYA_FOR_GIT_ >>'{}'\nexec git upload-pack \"$@\"\n", harbour.path("seen").display());
     fs::write(&script, text).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    common::can_run(&script);
     boat.git(&["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
     (boat, server)
 }
@@ -357,11 +356,10 @@ async fn without_a_connection_nothing_begins() {
 /// Writes down what the hooks see.
 #[cfg(unix)]
 fn with_hooks(harbour: &Harbour, boat: &Boat, names: &[&str]) {
-    use std::os::unix::fs::PermissionsExt as _;
     for name in names {
         let text = format!("#!/bin/sh\n{{ echo \"hook ${{0##*/}}\"; env; }} >>'{}'\n", harbour.path("heard").display());
         boat.write(&format!(".git/hooks/{name}"), text);
-        fs::set_permissions(boat.root.join(".git/hooks").join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        common::can_run(&boat.root.join(".git/hooks").join(name));
     }
 }
 

@@ -17,8 +17,7 @@ fn program(boat: &Boat, name: &str, trace: &str) {
     fs::write(&file, format!("#!/bin/sh\ntouch '{}'\n", boat.root.join(trace).display())).unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        common::can_run(&file);
     }
 }
 

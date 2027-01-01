@@ -323,14 +323,13 @@ async fn what_was_stopped_before_it_began_does_nothing() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_end_in_the_middle_waits_for_what_writes() {
-    use std::os::unix::fs::PermissionsExt as _;
     let yard = yard();
     let root = yard.boat("lamp", &[("a", "one\n")]);
     fs::write(root.join("a"), "two\n").unwrap();
     let hook = root.join(".git/hooks/pre-commit");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
     fs::write(&hook, "#!/bin/sh\ntouch begun\nsleep 1\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    common::can_run(&hook);
     let repo = yard.open(&root).await;
     let asked = tokio::spawn({
         let repo = repo.clone();

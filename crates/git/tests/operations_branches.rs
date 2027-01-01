@@ -449,7 +449,7 @@ async fn what_a_remote_may_have_lost_stays_kept() {
     std::fs::create_dir_all(&hooks).unwrap();
     let hook = hooks.join("reference-transaction");
     std::fs::write(&hook, "#!/bin/sh\nif [ \"$1\" = committed ]; then kill -9 $PPID; fi\n").unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::can_run(&hook);
     let repository = harbour.open(&ours).await;
     let push = Push { force: Some(Lease::At(there.clone())), ..push_main() };
     repository.push(&push, &folders()).await.unwrap_err();

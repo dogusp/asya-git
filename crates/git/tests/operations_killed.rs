@@ -21,7 +21,6 @@ mod common;
 use std::{
     collections::HashMap,
     env, fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -239,7 +238,7 @@ fn run(harbour: &Harbour, git: &Path, what: What, at: Option<(usize, &str)>) -> 
     let folder = harbour.path("");
     fs::write(folder.join("count"), "0\n").unwrap();
     fs::write(folder.join("git"), GIT).unwrap();
-    fs::set_permissions(folder.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    common::can_run(&folder.join("git"));
     let this = env::current_exe().unwrap();
     let mut command = if at.is_some() {
         Command::new(this)

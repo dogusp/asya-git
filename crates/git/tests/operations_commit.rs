@@ -199,8 +199,6 @@ async fn a_commit_that_a_hook_makes_after_ours_stays() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_commit_that_came_in_between_is_not_taken_back_by_ours() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use asya_for_git_git::{Git, Install};
 
     for amend in [false, true] {
@@ -213,7 +211,7 @@ async fn a_commit_that_came_in_between_is_not_taken_back_by_ours() {
         let script = "#!/bin/sh\ncase \" $* \" in *' commit --file=-'*)\n\
             (unset GIT_INDEX_FILE; echo theirs > theirs; git add theirs; git commit -q -m Theirs) < /dev/null ;;\nesac\nexec git \"$@\"\n";
         fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        common::can_run(&program);
         let git = Git::find(Install { program: Some(program), ..harbour.install() }).await.unwrap();
         let repository = common::open(&git, &boat.root).await;
         let wanted = CommitRequest { amend, ..request(&repository, "Two", &["a"]).await };

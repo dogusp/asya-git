@@ -274,7 +274,6 @@ async fn the_users_own_settings_need_no_repository() {
 #[cfg(unix)]
 #[tokio::test]
 async fn hooks_of_a_template_come_into_a_clone_and_see_no_sign_in() {
-    use std::os::unix::fs::PermissionsExt as _;
     let harbour = Harbour::new();
     let server = harbour.init("server", &[]);
     server.write("a", "1\n");
@@ -285,7 +284,7 @@ async fn hooks_of_a_template_come_into_a_clone_and_see_no_sign_in() {
         let hook = harbour.path("template/hooks").join(name);
         let heard = harbour.path("heard");
         fs::write(&hook, format!("#!/bin/sh\n{{ echo \"hook ${{0##*/}} $*\"; env; }} >>'{}'\n", heard.display())).unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        common::can_run(&hook);
     }
     let git = harbour.git().await;
     let template = harbour.path("template");

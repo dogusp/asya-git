@@ -242,6 +242,15 @@ fn not_run(program: &Path, error: &LaunchError) -> Failure {
     Failure::with_details(kind, format!("{}: {error}", program.display()))
 }
 
+/// Lets a file that a test has just written run. A process that another thread starts meanwhile holds all files open that are being written here, until it is its own program, and
+/// what is open for writing can't be started ("Text file busy"). So the file that runs is a copy that this process never had open.
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, reason = "a failing step of a test is a failing test")]
+pub(crate) fn can_run(file: &std::path::Path) {
+    let script = "cp \"$0\" \"$0.new\" && chmod 755 \"$0.new\" && mv \"$0.new\" \"$0\"";
+    assert!(std::process::Command::new("sh").args(["-c", script]).arg(file).status().unwrap().success());
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -294,12 +303,11 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_that_is_no_program_is_passed_over() {
-        use std::os::unix::fs::PermissionsExt;
         let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(first.path().join("git"), "").unwrap();
         let program = second.path().join("git");
         std::fs::write(&program, "").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::can_run(&program);
         let folders = env::join_paths([first.path(), second.path()]).unwrap();
         assert_eq!(in_path(&folders), Some(program));
     }
@@ -322,12 +330,11 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_old_one_and_something_else_are_told() {
-        use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
         for (says, wanted) in [("git version 2.25.1", FailureKind::GitTooOld("2.25.1".into())), ("hello", FailureKind::Unknown)] {
             let program = folder.path().join(format!("git-{}", says.len()));
             std::fs::write(&program, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            super::can_run(&program);
             let install = Install { program: Some(program), ..Install::default() };
             assert_eq!(Git::find(install).await.unwrap_err().kind, wanted);
         }

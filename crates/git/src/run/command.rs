@@ -581,12 +581,11 @@ mod tests {
     /// A program that writes down what it was started with, and answers with what the real one looks for.
     #[cfg(unix)]
     fn helper(folder: &Path, name: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let file = folder.join(name);
         let script = "#!/bin/sh\ncat > /dev/null\necho \"$1\" >> \"$0.log\"\n[ \"$1\" = get ] || exit 0\n\
                       echo \"username=${ASYA_FOR_GIT_OWN_ASKPASS:-none}\"\necho \"password=$ASYA_FOR_GIT_ADDRESS-$ASYA_FOR_GIT_KEY\"\n";
         std::fs::write(&file, script).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::run::can_run(&file);
         file
     }
 

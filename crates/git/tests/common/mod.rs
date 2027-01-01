@@ -224,14 +224,21 @@ pub(crate) fn kind<T: std::fmt::Debug>(answer: Result<T, Failure>) -> FailureKin
     answer.unwrap_err().kind
 }
 
+/// Lets a file that a test has just written run. A process that another thread starts meanwhile holds all files open that are being written here, until it is its own program, and
+/// what is open for writing can't be started ("Text file busy"). So the file that runs is a copy that this process never had open.
+#[cfg(unix)]
+pub(crate) fn can_run(file: &Path) {
+    let script = "cp \"$0\" \"$0.new\" && chmod 755 \"$0.new\" && mv \"$0.new\" \"$0\"";
+    assert!(std::process::Command::new("sh").args(["-c", script]).arg(file).status().unwrap().success());
+}
+
 /// A hook of the repository. It has to be there before the repository is opened.
 #[cfg(unix)]
 pub(crate) fn hook(boat: &Boat, name: &str, script: &str) {
-    use std::os::unix::fs::PermissionsExt as _;
     let file = boat.git_dir().join("hooks").join(name);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    can_run(&file);
 }
 
 /// A folder nobody may write in, until this is dropped. None for root, who may write everywhere.
