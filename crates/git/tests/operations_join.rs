@@ -355,6 +355,9 @@ async fn many_solved_conflicts_push_nothing_out() {
         assert_eq!(boat.git(&["show", &format!("{kept}:{name}")]), format!("{name} typed"));
     }
     let undo = done(repository.go_on(None, true, &Control::default()).await.unwrap());
+    // The solutions are newer than the merge, and they do not stand before it.
+    let undos = repository.undos().await.unwrap();
+    assert_eq!(undos.iter().find(|undo| undo.state == UndoState::Ready).unwrap().number, undo);
     repository.take_back(undo, &Control::default()).await.unwrap();
     assert_eq!(boat.id("HEAD"), before.id);
 }
@@ -374,7 +377,7 @@ async fn a_record_of_an_operation_that_is_over_is_not_taken_for_a_later_one() {
     let found: Vec<_> = repository.undos().await.unwrap().iter().map(|undo| (undo.number, undo.takes, undo.state)).collect();
     let wanted = [
         (undo, Takes::Rebase, UndoState::Ready),
-        (undo - 1, Takes::Solve, UndoState::Ready),
+        (undo - 1, Takes::Solve, UndoState::OnlyKept),
         (undo - 2, Takes::Merge, UndoState::OnlyKept),
     ];
     assert_eq!(found, wanted);
@@ -497,6 +500,7 @@ async fn a_solution_of_a_step_that_is_over_is_only_looked_at() {
     assert_eq!(kind(repository.take_back(number, &control).await), FailureKind::ChangedMeanwhile);
     assert_eq!(read(&boat, "a"), marks);
     let undo = repository.undos().await.unwrap().into_iter().find(|undo| undo.number == number).unwrap();
+    assert_eq!(undo.state, UndoState::OnlyKept);
     assert_eq!(boat.git(&["show", &format!("{}:a", undo.kept[0])]), "first");
     // One of this step comes back, and then there is none of it left.
     boat.write("a", "second\n");
@@ -533,4 +537,63 @@ async fn links_come_back_as_links() {
     assert_eq!(leads(), std::path::Path::new("side"));
     repository.take_back(number, &Control::default()).await.unwrap();
     assert_eq!((leads().as_path(), stages(&boat)), (std::path::Path::new("mine"), before));
+}
+
+#[tokio::test]
+async fn solutions_of_two_merges_are_two_records() {
+    let harbour = Harbour::new();
+    let (boat, _, tip) = parted(&harbour, "sha1");
+    boat.git(&["checkout", "-q", "-b", "third", "main~1"]);
+    boat.write("a", "1\nthird\n3\n");
+    boat.commit("Third");
+    boat.git(&["checkout", "-q", "main"]);
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    stopped_at(&merge(&repository, &tip, MergeKind::Merge).await, &["a"]);
+    let first = repository.solve_with(&path("a"), Side::Theirs, &control).await.unwrap();
+    // The rest happens in a terminal.
+    boat.git(&["commit", "-q", "--no-edit"]);
+    assert!(!boat.try_git(&["merge", "-q", "third"]).status.success());
+    let before = (stages(&boat), read(&boat, "a"));
+    let second = repository.solve_with(&path("a"), Side::Theirs, &control).await.unwrap();
+    let state = |undos: &[asya_for_git_git::Undo], number| undos.iter().find(|undo| undo.number == number).unwrap().state;
+    let undos = repository.undos().await.unwrap();
+    assert_eq!((state(&undos, first), state(&undos, second)), (UndoState::OnlyKept, UndoState::Ready));
+    repository.take_back(second, &control).await.unwrap();
+    assert_eq!((stages(&boat), read(&boat, "a")), before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_can_not_be_written_stays_in_conflict() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("shut/a", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.write("shut/a", "side\n");
+    let tip = boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    boat.write("shut/a", "main\n");
+    boat.commit("Main");
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    stopped_at(&merge(&repository, &tip, MergeKind::Merge).await, &["shut/a"]);
+    let before = (stages(&boat), read(&boat, "shut/a"));
+    {
+        let Some(_shut) = common::shut(&boat.root.join("shut")) else { return };
+        let refused = repository.solve_with(&path("shut/a"), Side::Theirs, &control).await;
+        assert!(matches!(kind(refused), FailureKind::AccessDenied(_)));
+    }
+    assert_eq!((stages(&boat), read(&boat, "shut/a")), before);
+    assert!(repository.undos().await.unwrap().iter().all(|undo| undo.takes != Takes::Solve));
+    // On the way back the conflict is there before the file.
+    let number = repository.solve_with(&path("shut/a"), Side::Theirs, &control).await.unwrap();
+    {
+        let Some(_shut) = common::shut(&boat.root.join("shut")) else { return };
+        assert!(matches!(kind(repository.take_back(number, &control).await), FailureKind::AccessDenied(_)));
+        assert_eq!((stages(&boat), read(&boat, "shut/a").as_str()), (before.0.clone(), "side\n"));
+    }
+    repository.take_back(number, &control).await.unwrap();
+    assert_eq!((stages(&boat), read(&boat, "shut/a")), before);
 }

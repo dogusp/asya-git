@@ -85,8 +85,9 @@ impl Repository {
         let kept = course.keep_solutions(&status, &operation, own.as_ref()).await?;
         course.go_on()?;
         if operation.kind != OperationKind::Rebase {
-            // `reset --merge`, which git does here, stops at a file that was changed after it was staged. It is kept by now.
-            course.take_from_disk(None, &tracked(&status, |change| change.staged || change.conflict.is_some())).await?;
+            // `reset --merge`, which git does here, stops at a file that was changed after it was staged. It is kept by now. Files in conflict it takes back in
+            // any state (git-reset(1)), and if they were staged too and this ended here, they would count as solved with the marks in them.
+            course.take_from_disk(None, &tracked(&status, |change| change.staged && change.conflict.is_none())).await?;
         }
         course.back_out(operation.kind).await?;
         if let Some(own) = own {

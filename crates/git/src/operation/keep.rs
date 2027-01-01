@@ -373,7 +373,20 @@ impl Repository {
     /// # Errors
     /// If git fails.
     pub async fn undos(&self) -> Result<Vec<Undo>, Failure> {
-        Ok(self.records().await?.into_iter().map(shown).collect())
+        let records = self.records().await?;
+        let layout = self.layout();
+        // A solved conflict comes back only where it was solved, also if what waited there was ended in a terminal since.
+        let is_asked = !layout.bare && records.iter().any(|kept| !kept.record.solves.is_empty());
+        let place = if is_asked { Some(place_of(&self.status(0).await?.status)) } else { None };
+        let is_over = |record: &Record| {
+            record.solves.last().is_some_and(|last| record.worktree != layout.git_dir || place.as_ref() != Some(&last.at))
+        };
+        let shown = |kept: Kept| {
+            let is_over = is_over(&kept.record);
+            let undo = shown(kept);
+            if is_over { Undo { state: UndoState::OnlyKept, ..undo } } else { undo }
+        };
+        Ok(records.into_iter().map(shown).collect())
     }
 
     /// The records, the newest first. One that can't be read was made by a later version of this app and is left alone.

@@ -39,6 +39,9 @@ pub enum Side {
 pub struct Solved {
     /// These still have the marks of a conflict in them and were left as they are. The user has to be asked.
     pub marks: Vec<RepoPath>,
+    /// The folders of these submodules are empty, so there is nothing to take as it stands. They are still in conflict: a side has to be chosen for each
+    /// ([`Repository::solve_with`]).
+    pub not_here: Vec<RepoPath>,
     /// Takes the others back: they are in conflict again then. None if there are no others.
     pub undo: Option<u64>,
 }
@@ -52,7 +55,7 @@ impl Repository {
     /// the conflict; what is solved one after the other shares it, each in a commit of its own in the order they were solved, and comes back the last first.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if the file is not in conflict any more.
+    /// `ChangedMeanwhile` if the file is not in conflict any more, `WouldOverwrite` if a folder stands in its place. Whatever fails, the file is still in conflict.
     pub async fn solve_with(&self, file: &RepoPath, side: Side, control: &Control) -> Result<u64, Failure> {
         let course = Course::begin(self, control).await?;
         let status = course.status().await?;
@@ -72,23 +75,34 @@ impl Repository {
         let space = course.space()?;
         course.make_ready(space.path(), &[(file.clone(), entry.clone())].into()).await?;
         let (was, _) = course.on_disk(only).await?;
-        let number = course.keep_conflicts(&status, &stages, &was, vec![(file.clone(), entry.clone())]).await?;
+        let kept = course.keep_conflicts(&status, &stages, &was, vec![(file.clone(), entry.clone())]).await?;
 
-        course.put_entries(&[(file.clone(), entry.clone())].into()).await?;
-        if is_submodule {
-            course.changing("submodule").options(&["update", "--checkout", "--no-fetch"]).path(file).done().await?;
-        } else if entry.is_some() || !is_folder(&place) {
-            course.put_file(space.path(), &root, file, entry.as_ref()).await?;
-            course.refresh().await;
+        // The conflict goes last. Until the file is right, going on would take one with marks in it. Only a submodule needs the index first.
+        let solving = async {
+            if is_submodule {
+                course.put_entries(&[(file.clone(), entry.clone())].into()).await?;
+                return course.bring_submodule(file).await;
+            }
+            if entry.is_some() || !is_folder(&place) {
+                course.put_file(space.path(), &root, file, entry.as_ref()).await?;
+            }
+            course.put_entries(&[(file.clone(), entry.clone())].into()).await
+        };
+        if let Err(failure) = solving.await {
+            let is_back = course.put_stages(&stages).await.is_ok();
+            if is_back && course.on_disk(only).await.is_ok_and(|(now, _)| now == was) {
+                // If this fails, the record says more than was done, and that harms nothing.
+                let _ = course.drop_last(kept).await;
+            }
+            return Err(failure);
         }
-        Ok(number)
+        Ok(kept.number)
     }
 
     /// Takes the files as they stand on the disk; one that is gone is deleted. With `anyway` also those that still have marks in them.
     ///
     /// # Errors
-    /// `ChangedMeanwhile` if one of them is not in conflict any more, `Conflicts` with submodules that are not here: for them a side has to be chosen
-    /// ([`solve_with`](Self::solve_with)). The others are solved then.
+    /// `ChangedMeanwhile` if one of them is not in conflict any more.
     pub async fn mark_solved(&self, files: &[RepoPath], anyway: bool, control: &Control) -> Result<Solved, Failure> {
         let course = Course::begin(self, control).await?;
         let status = course.status().await?;
@@ -98,7 +112,7 @@ impl Repository {
             change.and_then(|change| change.conflict).and_then(|conflict| conflict.marks).is_some_and(|marks| marks > 0)
         };
         let (marks, good): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|file| !anyway && marked(file));
-        let mut solved = Solved { marks, undo: None };
+        let mut solved = Solved { marks, ..Solved::default() };
         if good.is_empty() {
             return Ok(solved);
         }
@@ -108,10 +122,17 @@ impl Repository {
         if !was.is_empty() {
             let stages = course.stages(&good).await?;
             let after = was.iter().map(|(file, entry)| (file.clone(), entry.clone())).collect();
-            solved.undo = Some(course.keep_conflicts(&status, &stages, &was, after).await?);
-            course.put_entries(&was).await?;
+            let kept = course.keep_conflicts(&status, &stages, &was, after).await?;
+            solved.undo = Some(kept.number);
+            if let Err(failure) = course.put_entries(&was).await {
+                if course.put_stages(&stages).await.is_ok() {
+                    let _ = course.drop_last(kept).await;
+                }
+                return Err(failure);
+            }
         }
-        if stays.is_empty() { Ok(solved) } else { Err(Failure::new(FailureKind::Conflicts(stays))) }
+        solved.not_here = stays;
+        Ok(solved)
     }
 }
 
@@ -136,7 +157,7 @@ impl Course<'_> {
         stages: &HashMap<RepoPath, Stages>,
         was: &HashMap<RepoPath, Entry>,
         files: Vec<(RepoPath, Entry)>,
-    ) -> Result<u64, Failure> {
+    ) -> Result<Kept, Failure> {
         let mut named = HashMap::new();
         for (file, _) in &files {
             let found = stages.get(file).ok_or_else(|| Failure::new(FailureKind::ChangedMeanwhile))?;
@@ -148,26 +169,41 @@ impl Course<'_> {
         let stages = self.held(&self.tree_from(&named).await?).await?;
         let held = self.held(&self.tree_from(was).await?).await?;
         let solve = Solve { at: place_of(status), stages, held: held.clone(), files };
-        // Many files are solved one after the other. As one record they don't push out what was done before.
-        if let Some(mut kept) = self.newest(Takes::Solve).await? {
+        // Many files are solved one after the other. As one record they don't push out what was done before. Those of another step or another merge can't come
+        // back any more, and they would hide these.
+        let is_same = |kept: &Kept| kept.record.solves.last().is_some_and(|last| last.at == solve.at);
+        if let Some(mut kept) = self.newest(Takes::Solve).await?.filter(is_same) {
             if !kept.record.kept.contains(&held) {
                 kept.record.kept.push(held);
             }
             kept.record.solves.push(solve);
             self.rewrite_record(&mut kept).await?;
-            return Ok(kept.number);
+            return Ok(kept);
         }
         let mut record = Record::new(self, Takes::Solve);
         record.kept.push(held);
         record.solves.push(solve);
         record.finished = true;
-        Ok(self.keep(record).await?.number)
+        self.keep(record).await
     }
 
-    /// Brings back what was solved last: first the files, then the conflict, then the record goes. Each of these finds what was done already if it was cut off.
-    pub(super) async fn back_to_conflict(&self, mut kept: Kept) -> Result<(), Failure> {
+    /// Takes the last solving out of a record: it is taken back, or it never was.
+    async fn drop_last(&self, mut kept: Kept) -> Result<(), Failure> {
+        let Some(last) = kept.record.solves.pop() else { return Ok(()) };
+        if !kept.record.solves.iter().any(|other| other.held == last.held) {
+            kept.record.kept.retain(|held| *held != last.held);
+        }
+        if kept.record.solves.is_empty() && kept.record.kept.is_empty() {
+            self.forget(&kept).await
+        } else {
+            self.rewrite_record(&mut kept).await
+        }
+    }
+
+    /// Brings back what was solved last: first the conflict, then the files, then the record goes. Each of these finds what was done already if it was cut off.
+    pub(super) async fn back_to_conflict(&self, kept: Kept) -> Result<(), Failure> {
         let changed = || Failure::new(FailureKind::ChangedMeanwhile);
-        let solve = kept.record.solves.pop().ok_or_else(changed)?;
+        let solve = kept.record.solves.last().cloned().ok_or_else(changed)?;
         let status = self.status().await?;
         let layout = self.repository.layout();
         let root = layout.root.as_deref().ok_or_else(changed)?;
@@ -219,20 +255,21 @@ impl Course<'_> {
         self.go_on()?;
         let (submodules, back): (Vec<_>, Vec<_>) = back.into_iter().partition(|(_, was)| matches!(was, Some((SUBMODULE, _))));
         for (file, was) in submodules {
-            self.submodule_back(&file, was, of(&differ, &file)).await?;
+            self.put_entries(&[(file.clone(), was)].into()).await?;
+            if let Err(failure) = self.bring_submodule(&file).await {
+                match now.get(&file) {
+                    Some(stages) => self.put_stages(&[(file, stages.clone())].into()).await?,
+                    None => self.put_entries(&[(file.clone(), of(&differ, &file))].into()).await?,
+                }
+                return Err(failure);
+            }
         }
+        // The conflict comes before the marks do.
+        self.put_stages(&stages).await?;
         for (file, was) in back {
             self.put_file(space.path(), root, &file, was.as_ref()).await?;
         }
-        self.put_stages(&stages).await?;
-        if !kept.record.solves.iter().any(|other| other.held == solve.held) {
-            kept.record.kept.retain(|held| *held != solve.held);
-        }
-        if kept.record.solves.is_empty() && kept.record.kept.is_empty() {
-            self.forget(&kept).await
-        } else {
-            self.rewrite_record(&mut kept).await
-        }
+        self.drop_last(kept).await
     }
 
     async fn kept_stages(&self, commit: &ObjectId, files: &[RepoPath]) -> Result<HashMap<RepoPath, Stages>, Failure> {
@@ -286,13 +323,8 @@ impl Course<'_> {
     }
 
     /// Git brings a submodule only to the commit that stands in the index, and it refuses if something in there would be lost.
-    async fn submodule_back(&self, file: &RepoPath, was: Entry, after: Entry) -> Result<(), Failure> {
-        self.put_entries(&[(file.clone(), was)].into()).await?;
-        let update = self.changing("submodule").options(&["update", "--checkout", "--no-fetch"]).path(file).done().await;
-        if let Err(failure) = update {
-            self.put_entries(&[(file.clone(), after)].into()).await?;
-            return Err(failure);
-        }
+    async fn bring_submodule(&self, file: &RepoPath) -> Result<(), Failure> {
+        self.changing("submodule").options(&["update", "--checkout", "--no-fetch"]).path(file).done().await?;
         Ok(())
     }
 

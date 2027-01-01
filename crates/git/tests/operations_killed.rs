@@ -104,6 +104,11 @@ fn large(name: &str) -> String {
     text
 }
 
+/// What somebody has made of the conflict so far. It still has a mark in it.
+fn half_solved() -> String {
+    format!("{}<<<<<<< HEAD\n", large("half solved"))
+}
+
 fn side() -> RefName {
     RefName::new("refs/heads/side").unwrap()
 }
@@ -134,7 +139,7 @@ async fn prepare(harbour: &Harbour, what: What) -> Boat {
         What::Rebase => return boat,
         What::Solve | What::MarkSolved | What::TakeBackSolved | What::GiveUp => {
             repository.merge(&side(), &boat.id("side"), MergeKind::Merge, true, &control).await.unwrap();
-            boat.write("both", large("half solved"));
+            boat.write("both", half_solved());
             if what == What::TakeBackSolved {
                 repository.solve_with(&path("both"), Side::Theirs, &control).await.unwrap();
             }
@@ -331,13 +336,21 @@ async fn round(ready: &Ready, known: &mut HashMap<String, Vec<u8>>, at: Option<(
     }
     // The next run of the app can work with what it finds.
     let repository = harbour.open(boat).await;
+    if [What::Solve, What::TakeBackSolved, What::GiveUp].contains(&what) {
+        // Whoever goes on now would commit what stands there. Somebody who marks a file with marks in it has said that it is meant so.
+        let now = status(&repository).await;
+        if now.operation.is_some() && !now.conflicts().any(|change| change.path == path("both")) {
+            let has_marks = |text: &str| text.contains("<<<<<<<");
+            assert!(!has_marks(&read(boat, "both")) && !has_marks(&boat.git(&["show", ":both"])), "{place} counts as solved");
+        }
+    }
     if [What::Solve, What::MarkSolved, What::TakeBackSolved].contains(&what) {
         // Wherever it ended, the file and its conflict come back, unless that is done.
         let solved = repository.undos().await.unwrap().into_iter().find(|undo| undo.takes == Takes::Solve);
         if let Some(solved) = solved {
             repository.take_back(solved.number, &Control::default()).await.unwrap_or_else(|failure| panic!("{place}: {failure:?}"));
         }
-        assert_eq!(read(boat, "both"), large("half solved"), "{place}");
+        assert_eq!(read(boat, "both"), half_solved(), "{place}");
         assert!(status(&repository).await.conflicts().any(|change| change.path == path("both")), "{place}");
     }
     if status(&repository).await.operation.is_some() {

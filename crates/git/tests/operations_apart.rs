@@ -6,7 +6,7 @@ mod common;
 
 use std::fs;
 
-use asya_for_git_git::{Control, Joined, MergeKind, Repository, Side};
+use asya_for_git_git::{Control, Joined, MergeKind, Repository, Side, Solved, Takes};
 use asya_for_git_model::{FailureKind, RefName};
 use common::{Boat, Harbour, commit, exists, kind, object, path, read, request, status};
 
@@ -97,6 +97,24 @@ async fn a_submodule_comes_back_into_conflict() {
 }
 
 #[tokio::test]
+async fn a_submodule_that_can_not_change_stays_in_conflict() {
+    let harbour = Harbour::new();
+    let (boat, _, _) = with_a_part(&harbour, true);
+    let ours = harbour.boat("a/part").commit("Another").to_string();
+    boat.git(&["add", "part"]);
+    boat.git(&["commit", "-q", "-m", "Another part"]);
+    let repository = harbour.open(&boat).await;
+    assert!(matches!(merge_side(&repository, &boat).await, Joined::Stopped { .. }));
+    // The other commit has another content for it.
+    boat.write("part/p", "mine\n");
+    let before = boat.git(&["ls-files", "--unmerged"]);
+    assert!(repository.solve_with(&path("part"), Side::Theirs, &Control::default()).await.is_err());
+    assert_eq!(boat.git(&["ls-files", "--unmerged"]), before);
+    assert_eq!((read(&boat, "part/p").as_str(), boat.git(&["-C", "part", "rev-parse", "HEAD"])), ("mine\n", ours));
+    assert!(repository.undos().await.unwrap().iter().all(|undo| undo.takes != Takes::Solve));
+}
+
+#[tokio::test]
 async fn a_submodule_in_conflict_that_is_not_here_needs_a_side() {
     let harbour = Harbour::new();
     let (boat, _, old) = with_a_part(&harbour, true);
@@ -108,8 +126,13 @@ async fn a_submodule_in_conflict_that_is_not_here_needs_a_side() {
     boat.git(&["submodule", "deinit", "-q", "--force", "--all"]);
     let repository = harbour.open(&boat).await;
     assert!(matches!(merge_side(&repository, &boat).await, Joined::Stopped { .. }));
-    let refused = repository.mark_solved(&[path("part")], false, &Control::default()).await;
-    assert_eq!(kind(refused), FailureKind::Conflicts(vec![path("part")]));
+    let solved = repository.mark_solved(&[path("part")], false, &Control::default()).await.unwrap();
+    assert_eq!(solved, Solved { not_here: vec![path("part")], ..Solved::default() });
+    // What was solved beside it can be taken back.
+    let solved = repository.mark_solved(&[path("a"), path("part")], true, &Control::default()).await.unwrap();
+    assert_eq!(solved.not_here, [path("part")]);
+    repository.take_back(solved.undo.unwrap(), &Control::default()).await.unwrap();
+    assert!(status(&repository).await.conflicts().any(|change| change.path == path("a")));
     assert!(status(&repository).await.conflicts().any(|change| change.path == path("part")));
     repository.solve_with(&path("part"), Side::Ours, &Control::default()).await.unwrap();
     solve(&repository, "a").await;

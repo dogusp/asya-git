@@ -112,17 +112,26 @@ fn or_replace<T>(answer: Result<T, Failure>, carry: Carry, again: impl FnOnce(Ca
 }
 
 /// Of so many files.
-fn solved(answer: Result<Solved, Failure>, number: usize) -> Result<Outcome, Failure> {
-    match answer {
-        Ok(Solved { marks, undo: None }) if marks.is_empty() => done(),
-        Ok(Solved { marks, undo: None }) => Ok(Outcome::Ask(Ask::Marks(marks))),
-        Ok(Solved { marks, undo }) => {
-            let words = format!("{} solved.", files_of(number.saturating_sub(marks.len())));
-            let ask = (!marks.is_empty()).then_some(Ask::Marks(marks));
-            Ok(Outcome::Done(Done { words, undo, ask, ..Done::default() }))
+fn solved(answer: Solved, number: usize) -> Outcome {
+    let Solved { marks, not_here, undo } = answer;
+    let words =
+        if undo.is_some() { format!("{} solved.", files_of(number.saturating_sub(marks.len() + not_here.len()))) } else { String::new() };
+    let mut notes = Vec::new();
+    // One question at a time: that about the marks goes first.
+    let ask = if !marks.is_empty() {
+        if !not_here.is_empty() {
+            let names = not_here.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+            notes.push(note(format!("Not checked out here, so one side has to be chosen: {names}."), None));
         }
-        Err(Failure { kind: FailureKind::Conflicts(submodules), .. }) => Ok(Outcome::Ask(Ask::ChooseSide(submodules))),
-        Err(failure) => Err(failure),
+        Some(Ask::Marks(marks))
+    } else if !not_here.is_empty() {
+        Some(Ask::ChooseSide(not_here))
+    } else {
+        None
+    };
+    match ask {
+        Some(ask) if undo.is_none() && notes.is_empty() => Outcome::Ask(ask),
+        ask => Outcome::Done(Done { words, undo, notes, ask, ..Done::default() }),
     }
 }
 
@@ -336,7 +345,7 @@ impl Repo {
                 said(format!("The branch is at {} now.", to.short()), Some(git.reset(to, seen, *kind, control).await?))
             }
             Command::SolveWith(file, side) => said(format!("{file} solved."), Some(git.solve_with(file, *side, control).await?)),
-            Command::MarkSolved { files, anyway } => solved(git.mark_solved(files, *anyway, control).await, files.len()),
+            Command::MarkSolved { files, anyway } => Ok(solved(git.mark_solved(files, *anyway, control).await?, files.len())),
             Command::GoOn { waiting, message, without_hooks } => {
                 still_waits(git, waiting).await?;
                 joined(git.go_on(message.as_deref(), !without_hooks, control).await?, "It is done.")
@@ -652,14 +661,20 @@ mod tests {
 
     #[test]
     fn what_is_not_solved_yet_is_a_question() {
-        let marks = |undo| Ok(Solved { marks: vec![path("a")], undo });
-        assert_eq!(solved(marks(None), 1), Ok(Outcome::Ask(Ask::Marks(vec![path("a")]))));
+        let marks = |undo| Solved { marks: vec![path("a")], undo, ..Solved::default() };
+        assert_eq!(solved(marks(None), 1), Outcome::Ask(Ask::Marks(vec![path("a")])));
         // The others are solved and can be taken back, and these are still asked for.
         let some = Done { words: "1 file solved.".into(), undo: Some(7), ask: Some(Ask::Marks(vec![path("a")])), ..Done::default() };
-        assert_eq!(solved(marks(Some(7)), 2), Ok(Outcome::Done(some)));
-        let submodule = Err(Failure::new(FailureKind::Conflicts(vec![path("keel")])));
-        assert_eq!(solved(submodule, 1), Ok(Outcome::Ask(Ask::ChooseSide(vec![path("keel")]))));
-        assert_eq!(solved(Ok(Solved::default()), 0), done());
+        assert_eq!(solved(marks(Some(7)), 2), Outcome::Done(some));
+        let keel = |undo| Solved { not_here: vec![path("keel")], undo, ..Solved::default() };
+        let side = || Ask::ChooseSide(vec![path("keel")]);
+        assert_eq!(solved(keel(None), 1), Outcome::Ask(side()));
+        let some = Done { words: "1 file solved.".into(), undo: Some(7), ask: Some(side()), ..Done::default() };
+        assert_eq!(solved(keel(Some(7)), 2), Outcome::Done(some));
+        let Outcome::Done(both) = solved(Solved { marks: vec![path("a")], ..keel(None) }, 2) else { panic!("there is something to tell") };
+        assert_eq!((both.ask, both.words.as_str()), (Some(Ask::Marks(vec![path("a")])), ""));
+        assert!(both.notes[0].text.contains("keel"));
+        assert_eq!(Ok(solved(Solved::default(), 0)), done());
     }
 
     #[test]
