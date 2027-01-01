@@ -329,7 +329,7 @@ pub(crate) fn discard_lines(repo: Repo, view: &DiffView, picked: Vec<(usize, Vec
     questions::ask(question_of_lines(count, &name, said, move || doing::run_in(repo.clone(), command.clone())).of(spot));
 }
 
-/// The lines themselves, as the question lists them: the diff can have been read again since the menu was opened.
+/// The lines themselves, as many as the question lists: the diff can have been read again since the menu was opened.
 fn said(view: &DiffView, lines: &[Vec<usize>]) -> Vec<String> {
     let DiffContent::Text { hunks, .. } = &view.file().content else { return Vec::new() };
     let places = lines.iter().enumerate().flat_map(|(hunk, lines)| lines.iter().map(move |line| (hunk, *line)));
@@ -338,6 +338,7 @@ fn said(view: &DiffView, lines: &[Vec<usize>]) -> Vec<String> {
             let kind = hunks.get(hunk)?.lines.get(line)?.kind;
             Some(line_said(kind, &view.copied(hunk, line).unwrap_or_default()))
         })
+        .take(questions::NAMED)
         .collect()
 }
 
@@ -360,7 +361,7 @@ fn question_of_lines(count: usize, name: &str, lines: Vec<String>, discard: impl
         format!("Discard {what} of {name}?"),
         "The file as it is now goes to the trash first. Where there is none, you are asked again before anything is lost.",
     )
-    .about(lines)
+    .about_first(lines, count)
     .deleting("Discard", discard)
     .with_never_again(|settings| settings.prompts.discard_changes = false)
 }
@@ -607,7 +608,7 @@ mod tests {
         };
         let shown = ask();
         assert_eq!((shown.title.as_str(), shown.deletes, shown.can_stop_asking), ("Discard 2 changed lines of bow.rs?", true, true));
-        assert!(shown.text.contains("trash") && shown.lines == ["+ Longer bow"]);
+        assert!(shown.text.contains("trash") && shown.lines == ["+ Longer bow", "and 1 more"]);
         questions::answer(shown.number, None, true);
         assert_eq!(gone.load(Ordering::SeqCst), 0, "nothing goes at Cancel");
         let shown = ask();

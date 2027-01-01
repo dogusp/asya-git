@@ -4,7 +4,7 @@ use core::pin::Pin;
 use std::{sync::Arc, time::SystemTime};
 
 use asya_for_git_core::{Event, LastCommit, Part, Pushed, Repo};
-use asya_for_git_model::{Account, ObjectId, Rules};
+use asya_for_git_model::{Account, ObjectId, RepoPath, Rules};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 
@@ -13,7 +13,7 @@ use crate::{
     asking::Asking,
     committing::{self, Hooks, Known, Next, Pressed, Typed},
     desk::{self, News},
-    doing, open, pictures, questions, shown,
+    doing, notices, open, pictures, questions, shown,
 };
 
 #[cxx_qt::bridge]
@@ -65,10 +65,6 @@ pub mod qobject {
         /// Another repository or worktree is open, or none: what was typed beside the box and not added is not for this one.
         #[qsignal]
         fn another(self: Pin<&mut CommitBox>);
-
-        /// What the commit would be made of is not what it was when the button was pressed: `commit` is to be called again.
-        #[qsignal]
-        fn again(self: Pin<&mut CommitBox>);
 
         /// Has `filled` told again, for fields that are made now.
         #[qinvokable]
@@ -245,8 +241,14 @@ impl qobject::CommitBox {
         let Some(repo) = open::repo() else { return };
         let thread = self.qt_thread();
         self.as_mut().rust_mut().asking_last.ask(thread, async move { repo.last_commit().await }, |mut object, last| {
-            // Without commits there is none, and what can't be read can't be undone.
-            object.as_mut().rust_mut().last = last.ok().flatten();
+            match last {
+                Ok(last) => object.as_mut().rust_mut().last = last,
+                // What was known stays. If it is another one by now, the core neither changes nor undoes it.
+                Err(failure) => {
+                    tracing::warn!(%failure, "the last commit could not be read");
+                    return;
+                }
+            }
             object.as_mut().look_at_amending();
             object.look_again();
         });
@@ -483,69 +485,72 @@ impl qobject::CommitBox {
             });
             return;
         }
-        let pressed = Pressed { held: self.held.clone(), known: self.known.clone() };
         let hidden = usize::try_from(hidden).unwrap_or_default();
-        if hidden == 0 || !desk::settings().prompts.commit_hidden_files {
-            self.look_at_files(repo, pressed, true);
-            return;
-        }
-        let (thread, spot) = (self.qt_thread(), open::Spot::of(&repo));
-        let go_on = move || {
-            let (repo, pressed) = (repo.clone(), pressed.clone());
-            let _ = thread.queue(move |object| object.look_at_files(repo, pressed, true));
-        };
-        questions::ask(committing::question_of_hidden(hidden, go_on).of(spot));
+        self.look_at_files(repo, if desk::settings().prompts.commit_hidden_files { hidden } else { 0 });
     }
 
-    /// Looks beside Qt's thread whether all is as it was when the button was pressed, and for files that the service would refuse. Then the commit is
-    /// made, or the user is asked.
-    fn look_at_files(mut self: Pin<&mut Self>, repo: Repo, pressed: Pressed, asks_size: bool) {
-        if self.looking || self.sending.is_some() || !open::is_here(&repo) {
-            return;
-        }
+    /// Takes what the user sees, and looks beside Qt's thread for files that the service would refuse. `hidden`: so many are to be asked about.
+    fn look_at_files(mut self: Pin<&mut Self>, repo: Repo, hidden: usize) {
         self.as_mut().rust_mut().looking = true;
-        let thread = self.qt_thread();
+        let (thread, held, known) = (self.qt_thread(), self.held.clone(), self.known.clone());
         desk::spawn(async move {
-            let (asked, then) = (repo.clone(), pressed.known.clone());
-            let look = move || {
-                let is_same = committing::known(&asked).seen() == then.seen();
-                let large = if is_same && asks_size { committing::too_large(&asked, &then) } else { Vec::new() };
-                (is_same, large)
-            };
-            // It fails only if the app ends.
-            let Ok((is_same, large)) = tokio::task::spawn_blocking(look).await else { return };
+            // First of all: what comes after it is not what was there at the press.
+            let asked = repo.clone();
+            // In a task of its own, as the look below: one that falls over does not take the button with it.
+            let seen = tokio::spawn(async move { asked.seen().await }).await.ok().flatten();
+            let (asked, shown) = (repo.clone(), known.clone());
+            let look = move || (committing::known(&asked).on_screen() == shown.on_screen(), committing::too_large(&asked, &shown));
+            let looked = tokio::task::spawn_blocking(look).await;
             let _ = thread.queue(move |mut object| {
-                // After another repository has come nothing is looked for any more.
+                // Whatever came of it, the button works again. After another repository has come nothing is looked for any more.
                 if !std::mem::take(&mut object.as_mut().rust_mut().looking) || !open::is_here(&repo) {
                     return;
                 }
-                match pressed.next(&object.held, is_same, !large.is_empty()) {
-                    Next::Commit => object.commit_now(repo, &pressed),
-                    Next::Again => object.again(),
-                    Next::Ask => {
-                        let (thread, spot) = (object.qt_thread(), open::Spot::of(&repo));
-                        let go_on = move || {
-                            let (repo, pressed) = (repo.clone(), pressed.clone());
-                            // The question stood open for as long as the user liked.
-                            let _ = thread.queue(move |object| object.look_at_files(repo, pressed, false));
-                        };
-                        questions::ask(committing::question_of_large(&large, go_on).of(spot));
+                match (seen, looked) {
+                    (Some(seen), Ok((true, large))) => {
+                        object.go_on_to_commit(repo, Pressed { held, only: known.only, seen }, hidden, large);
                     }
+                    (Some(_), Ok((false, _))) => {
+                        notices::trouble(committing::NOT_MADE, committing::CHANGED);
+                        object.ask_known();
+                    }
+                    (None, _) | (_, Err(_)) => notices::trouble(committing::NOT_MADE, committing::NOT_READ),
                 }
             });
         });
     }
 
-    fn commit_now(self: Pin<&mut Self>, repo: Repo, pressed: &Pressed) {
-        if repo.running().is_some() {
+    /// Asks what is still to be asked, and then makes the commit of what was seen at the press. If that is another by then, the core makes none.
+    fn go_on_to_commit(self: Pin<&mut Self>, repo: Repo, pressed: Pressed, hidden: usize, large: Vec<RepoPath>) {
+        if self.sending.is_some() || !open::is_here(&repo) {
             return;
         }
-        let command = committing::command(&pressed.held, pressed.known.only.as_ref());
-        let (thread, sent, spot) = (self.qt_thread(), pressed.held.clone(), self.of.clone());
-        self.begin(sent.clone());
-        doing::run_then(repo, command, move |is_done| {
-            let _ = thread.queue(move |object| object.ended(spot.as_ref(), &sent, is_done));
-        });
+        let (thread, spot) = (self.qt_thread(), open::Spot::of(&repo));
+        match committing::next(&pressed.held, &self.held, hidden, large.len()) {
+            Next::Stop => notices::trouble(committing::NOT_MADE, committing::MESSAGE_CHANGED),
+            Next::AskHidden => {
+                let go_on = move || {
+                    let (repo, pressed, large) = (repo.clone(), pressed.clone(), large.clone());
+                    let _ = thread.queue(move |object| object.go_on_to_commit(repo, pressed, 0, large));
+                };
+                questions::ask(committing::question_of_hidden(hidden, go_on).of(spot));
+            }
+            Next::AskLarge => {
+                let go_on = move || {
+                    let (repo, pressed) = (repo.clone(), pressed.clone());
+                    let _ = thread.queue(move |object| object.go_on_to_commit(repo, pressed, 0, Vec::new()));
+                };
+                questions::ask(committing::question_of_large(&large, go_on).of(spot));
+            }
+            Next::Commit => {
+                let (command, sent, of) = (committing::command(&pressed), pressed.held, self.of.clone());
+                self.begin(sent.clone());
+                // Something in the background may run by now; the core comes to this after it.
+                doing::run_then(repo, command, move |is_done| {
+                    let _ = thread.queue(move |object| object.ended(of.as_ref(), &sent, is_done));
+                });
+            }
+        }
     }
 
     fn begin(mut self: Pin<&mut Self>, sent: Typed) {

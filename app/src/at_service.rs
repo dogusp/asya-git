@@ -52,13 +52,18 @@ pub(crate) fn here(repo: &Repo) -> Option<PullRequest> {
     here.as_ref().filter(|(spot, _)| spot.repository == repo.id() && spot.branch == branch).map(|(_, request)| request.clone())
 }
 
-/// What the command is called: with a pull request it shows that one, and GitLab has its own word.
-pub(crate) const fn title(service: ServiceKind, is_there: bool) -> &'static str {
-    match (service, is_there) {
-        (ServiceKind::GitLab, true) => "Show merge request",
-        (ServiceKind::GitLab, false) => "Create merge request",
-        (_, true) => "Show pull request",
-        (_, false) => "Create pull request",
+/// What the command is called: with a pull request it shows that one, otherwise it says what it sends first, and GitLab has its own word.
+pub(crate) const fn title(service: ServiceKind, is_there: bool, first: Option<&RemoteButton>) -> &'static str {
+    let is_gitlab = matches!(service, ServiceKind::GitLab);
+    match (is_gitlab, is_there, first) {
+        (true, true, _) => "Show merge request",
+        (false, true, _) => "Show pull request",
+        (true, false, Some(RemoteButton::PublishBranch(_))) => "Publish and create merge request",
+        (false, false, Some(RemoteButton::PublishBranch(_))) => "Publish and create pull request",
+        (true, false, Some(RemoteButton::Push { .. })) => "Push and create merge request",
+        (false, false, Some(RemoteButton::Push { .. })) => "Push and create pull request",
+        (true, false, _) => "Create merge request",
+        (false, false, _) => "Create pull request",
     }
 }
 
@@ -273,7 +278,21 @@ mod tests {
 
     #[test]
     fn each_service_has_its_word() {
-        assert_eq!(title(ServiceKind::GitLab, false), "Create merge request");
-        assert_eq!(title(ServiceKind::Bitbucket, true), "Show pull request");
+        assert_eq!(title(ServiceKind::GitLab, false, None), "Create merge request");
+        assert_eq!(title(ServiceKind::Bitbucket, true, None), "Show pull request");
+    }
+
+    #[test]
+    fn the_command_says_what_it_sends_first() {
+        let push = RemoteButton::Push { remote: RemoteName::origin(), ahead: 1 };
+        let publish = RemoteButton::PublishBranch(RemoteName::origin());
+        assert_eq!(title(ServiceKind::GitHub, false, Some(&push)), "Push and create pull request");
+        assert_eq!(title(ServiceKind::GitLab, false, Some(&publish)), "Publish and create merge request");
+        assert_eq!(title(ServiceKind::GitHub, true, Some(&push)), "Show pull request", "nothing is sent for one that is there");
+        for button in [push, publish] {
+            // Its words and what is done go together.
+            let first = sends_first(Some(&button)).unwrap();
+            assert!(title(ServiceKind::GitHub, false, Some(&button)).starts_with(first));
+        }
     }
 }

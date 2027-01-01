@@ -13,7 +13,7 @@ use asya_for_git_model::{Failure, FailureKind, RepoPath, RepositoryId, WayOut};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    desk,
+    committing, desk,
     notices::{self, Act, Banner, Kind},
     open::{self, Spot},
     questions::{self, Question},
@@ -120,6 +120,7 @@ fn tell(repo: &Repo, command: &Command, answer: Result<Outcome, Failure>, stays:
         Ok(Outcome::Ask(ask)) => decide(repo, command, ask),
         Err(failure) => match even_unmerged(command, &failure) {
             Some(then) => questions::ask(unmerged(repo, then)),
+            None if is_another_commit(command, &failure) => notices::trouble(not_done(command), committing::CHANGED),
             None => notices::failed(not_done(command), &failure, &ways(repo, command, &failure, stays)),
         },
     }
@@ -194,7 +195,7 @@ fn again(repo: &Repo, command: Command) -> Act {
 /// What did not happen, and what became of the work.
 const fn not_done(command: &Command) -> &'static str {
     match command {
-        Command::Commit(..) => "The commit was not made. Your message and changes are still here.",
+        Command::Commit(..) => committing::NOT_MADE,
         Command::UndoCommit(_) => "The commit was not undone.",
         Command::Discard(_) | Command::DiscardForGood(_) | Command::DiscardLines { .. } => "The changes were not discarded.",
         Command::Switch { .. } => "The branch was not switched.",
@@ -289,6 +290,11 @@ fn ways(repo: &Repo, command: &Command, failure: &Failure, stays: bool) -> Vec<(
         _ => {}
     }
     ways
+}
+
+/// What the user saw at the press is not what there is now, so the commit would be another one.
+fn is_another_commit(command: &Command, failure: &Failure) -> bool {
+    matches!(command, Command::Commit(..)) && failure.kind == FailureKind::ChangedMeanwhile
 }
 
 /// Whether the error itself offers to try again. What the user saw may be over: then the same would only fail again. And a dialog that stays has its button.
@@ -532,6 +538,14 @@ mod tests {
         assert!(add.is_cancelled() && !push.is_cancelled());
         stop(id);
         assert!(push.is_cancelled(), "the toolbar stops the one that still runs");
+    }
+
+    #[test]
+    fn a_commit_of_what_nobody_saw_says_what_to_look_at() {
+        let commit = Command::Commit(CommitText::default(), CommitOptions::default());
+        assert!(is_another_commit(&commit, &Failure::new(FailureKind::ChangedMeanwhile)));
+        assert!(!is_another_commit(&commit, &Failure::new(FailureKind::Offline)));
+        assert!(!is_another_commit(&Command::Stash { replace: false }, &Failure::new(FailureKind::ChangedMeanwhile)));
     }
 
     #[test]

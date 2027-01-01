@@ -66,9 +66,6 @@ FocusScope {
             form.addingCoAuthor = false
             Mentions.leave()
         }
-        function onAgain() {
-            form.commit()
-        }
     }
     Component.onCompleted: CommitBox.fill()
 

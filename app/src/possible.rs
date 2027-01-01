@@ -40,7 +40,10 @@ const ALWAYS: [CommandId; 3] = [CommandId::Changes, CommandId::FilterChanges, Co
 /// Tells the menus what is possible now. For every event that may change it.
 pub(crate) fn look_again() {
     let possible = open::repo().as_ref().map(Repo::possible);
-    let pull = open::repo().and_then(|repo| Some(at_service::title(repo.account()?.service, at_service::here(&repo).is_some())));
+    let pull = open::repo().and_then(|repo| {
+        let is_there = at_service::here(&repo).is_some();
+        Some(at_service::title(repo.account()?.service, is_there, repo.remote_button().as_ref()))
+    });
     desk::set_commands(states(possible.as_ref(), stashing::is_shown(), pull));
 }
 

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use asya_for_git_core::{ChangeFilter, ChangeRow, Changes, Command, CommitOptions, Repo, Tick};
+use asya_for_git_core::{ChangeFilter, ChangeRow, Changes, Command, CommitOptions, Repo, Seen, Tick};
 use asya_for_git_model::{
     Account, ChangeKind, Commit, CommitText, ObjectId, OperationKind, Person, RepoPath, Rules, ServiceKind, is_hidden,
 };
@@ -11,6 +11,7 @@ use asya_for_git_store::Draft;
 
 use crate::{
     doing::{self, files},
+    listed,
     notices::{self, Act, Banner, Kind},
     open::{self, Spot},
     questions::{self, Question},
@@ -114,7 +115,9 @@ fn joined(first: Option<Draft>, second: Draft) -> Draft {
 
 /// Offers what was typed to change a commit, now that it is not changed with it. The banner stays until the user decides. `then`: the draft is another one.
 pub(crate) fn offer(repo: Repo, of: Spot, left: Draft, then: Act) {
-    offer_with("What you typed to change the last commit was not used.".to_owned(), repo, of, left, then);
+    // The banner stays while the user goes to another repository.
+    let name = Some(listed::name(of.id)).filter(|name| !name.is_empty()).unwrap_or_else(|| of.folder.display().to_string());
+    offer_with(format!("What you typed to change the last commit of {name} was not used."), repo, of, left, then);
 }
 
 fn offer_with(text: String, repo: Repo, of: Spot, left: Draft, then: Act) {
@@ -186,9 +189,10 @@ pub(crate) struct Known {
     pub(crate) runs: bool,
 }
 
-/// What a commit would be made of. If it is another by the time it is made, it is not the one the user wanted.
+/// What the button and the list say a commit would be made of. The core holds the commit to what it had itself at the press ([`Seen`]); this is for the moment
+/// in which the window still shows what was before that.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Seen {
+pub(crate) struct OnScreen {
     branch: Option<String>,
     head: Option<ObjectId>,
     waits: Option<OperationKind>,
@@ -198,9 +202,9 @@ pub(crate) struct Seen {
 
 impl Known {
     /// There can be very many files: not on Qt's thread.
-    pub(crate) fn seen(&self) -> Seen {
+    pub(crate) fn on_screen(&self) -> OnScreen {
         let files = self.changes.iter().flat_map(|changes| chosen(changes)).map(|change| (change.path, change.tick)).collect();
-        Seen { branch: self.branch.clone(), head: self.head.clone(), waits: self.waits.map(|(kind, _)| kind), files }
+        OnScreen { branch: self.branch.clone(), head: self.head.clone(), waits: self.waits.map(|(kind, _)| kind), files }
     }
 }
 
@@ -208,31 +212,42 @@ fn chosen(changes: &Changes) -> impl Iterator<Item = ChangeRow> + use<> {
     changes.window(0, changes.count()).into_iter().filter(|change| change.tick != Tick::Nothing)
 }
 
-/// The button was pressed: what was typed and seen then, which is what the commit is to be made of.
+/// The title for a commit that was not made.
+pub(crate) const NOT_MADE: &str = "The commit was not made. Your message and changes are still here.";
+/// Why, where the user has to look before pressing again. It is never made of what they did not see.
+pub(crate) const CHANGED: &str = "The branch or the files changed meanwhile. Look at them and press again.";
+pub(crate) const MESSAGE_CHANGED: &str = "The message was changed meanwhile. Look at it and press again.";
+pub(crate) const NOT_READ: &str = "The repository can't be read now. Press again in a moment.";
+
+/// The button was pressed: what was typed and seen then, which is what the commit is made of, however long the questions stand open.
 #[derive(Debug, Clone)]
 pub(crate) struct Pressed {
     pub(crate) held: Typed,
-    pub(crate) known: Known,
+    /// The only file, for the summary.
+    pub(crate) only: Option<ChangeRow>,
+    pub(crate) seen: Seen,
 }
 
-/// What comes after the files were looked at.
+/// What comes next after the press and after each answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Next {
+    /// The message is another one: nothing is committed.
+    Stop,
+    AskHidden,
+    AskLarge,
     Commit,
-    /// Files are too large for the service.
-    Ask,
-    /// It is another commit than the one the button was pressed for: everything is looked at anew, with its questions.
-    Again,
 }
 
-impl Pressed {
-    /// `now` is what stands in the box, `is_same` whether the files, the branch and its commit are those of then.
-    pub(crate) fn next(&self, now: &Typed, is_same: bool, has_large: bool) -> Next {
-        match (is_same && self.held == *now, has_large) {
-            (false, _) => Next::Again,
-            (true, true) => Next::Ask,
-            (true, false) => Next::Commit,
-        }
+/// `then` was typed at the press, `now` stands in the box. `hidden` and `large`: how many files are still to be asked about.
+pub(crate) fn next(then: &Typed, now: &Typed, hidden: usize, large: usize) -> Next {
+    if then != now {
+        Next::Stop
+    } else if hidden > 0 {
+        Next::AskHidden
+    } else if large > 0 {
+        Next::AskLarge
+    } else {
+        Next::Commit
     }
 }
 
@@ -374,16 +389,20 @@ pub(crate) fn person(typed: &str) -> Result<Person, &'static str> {
     Ok(Person { name: name.to_owned(), email: email.to_owned() })
 }
 
-/// The commit as the core takes it.
-pub(crate) fn command(typed: &Typed, only: Option<&ChangeRow>) -> Command {
+/// The commit as the core takes it: of exactly what was seen, or none.
+pub(crate) fn command(pressed: &Pressed) -> Command {
+    let Typed { amends, without_hooks, sign_off, empty, .. } = pressed.held.clone();
+    let options = CommitOptions { seen: Some(pressed.seen.clone()), amend: amends, without_hooks, sign_off, empty };
+    Command::Commit(text(&pressed.held, pressed.only.as_ref()), options)
+}
+
+fn text(typed: &Typed, only: Option<&ChangeRow>) -> CommitText {
     let summary = if typed.summary.trim().is_empty() && typed.amends.is_none() { suggested(only) } else { typed.summary.clone() };
-    let text = CommitText {
+    CommitText {
         summary,
         description: typed.description.clone(),
         co_authors: typed.co_authors.iter().filter_map(|person| self::person(person).ok()).collect(),
-    };
-    let Typed { amends, without_hooks, sign_off, empty, .. } = typed.clone();
-    Command::Commit(text, CommitOptions { amend: amends, without_hooks, sign_off, empty })
+    }
 }
 
 /// What is asked before the last commit is changed instead of making a new one. `is_pushed`: others may have it. `writes_over`: its message takes the
@@ -584,28 +603,32 @@ mod tests {
     }
 
     #[test]
-    fn only_what_the_button_was_pressed_for_is_committed() {
+    fn what_the_window_does_not_show_yet_is_not_committed() {
         let file = |name: &str, tick| (RepoPath::new(name).unwrap(), tick);
-        let seen = Seen {
+        let shown = OnScreen {
             branch: Some("main".into()),
             head: ObjectId::parse(&"a".repeat(40)).ok(),
             waits: None,
             files: vec![file("bow.rs", Tick::All)],
         };
         let others = [
-            Seen { branch: Some("longer-bow".into()), ..seen.clone() },
-            Seen { head: ObjectId::parse(&"b".repeat(40)).ok(), ..seen.clone() },
-            Seen { waits: Some(OperationKind::Merge), ..seen.clone() },
-            Seen { files: vec![file("bow.rs", Tick::All), file("plan.log", Tick::All)], ..seen.clone() },
-            Seen { files: vec![file("bow.rs", Tick::Some)], ..seen.clone() },
+            OnScreen { branch: Some("longer-bow".into()), ..shown.clone() },
+            OnScreen { head: ObjectId::parse(&"b".repeat(40)).ok(), ..shown.clone() },
+            OnScreen { waits: Some(OperationKind::Merge), ..shown.clone() },
+            OnScreen { files: vec![file("bow.rs", Tick::All), file("plan.log", Tick::All)], ..shown.clone() },
+            OnScreen { files: vec![file("bow.rs", Tick::Some)], ..shown.clone() },
         ];
-        assert!(others.iter().all(|other| *other != seen));
-        let pressed = Pressed { held: typed("Longer bow"), known: known(1) };
-        let next = |now: &Typed, is_same, has_large| pressed.next(now, is_same, has_large);
-        assert_eq!(next(&pressed.held, true, false), Next::Commit);
-        assert_eq!(next(&pressed.held, true, true), Next::Ask);
-        assert_eq!(next(&pressed.held, false, true), Next::Again);
-        assert_eq!(next(&typed("Longer bows"), true, false), Next::Again);
+        assert!(others.iter().all(|other| *other != shown));
+    }
+
+    #[test]
+    fn each_question_is_asked_once_and_another_message_stops_it() {
+        let then = typed("Longer bow");
+        let steps = [(2, 1), (0, 1), (0, 0)].map(|(hidden, large)| next(&then, &then, hidden, large));
+        assert_eq!(steps, [Next::AskHidden, Next::AskLarge, Next::Commit]);
+        for (hidden, large) in [(2, 1), (0, 0)] {
+            assert_eq!(next(&then, &typed("Longer bows"), hidden, large), Next::Stop);
+        }
     }
 
     #[test]
@@ -694,8 +717,7 @@ mod tests {
         let only = change(ChangeKind::Added);
         let known = Known { only: Some(only.clone()), ..known(1) };
         assert_eq!(button(&known, &typed("")).reason, "");
-        let Command::Commit(text, _) = command(&typed(""), Some(&only)) else { panic!("it is a commit") };
-        assert_eq!(text.summary, "Create bow.rs");
+        assert_eq!(text(&typed(""), Some(&only)).summary, "Create bow.rs");
         assert_eq!(suggested(Some(&change(ChangeKind::Modified))), "Update bow.rs");
         assert_eq!(suggested(None), "");
     }

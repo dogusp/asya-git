@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// So many files are named; the others are counted.
-const NAMED: usize = 10;
+pub(crate) const NAMED: usize = 10;
 
 /// An answer.
 #[derive(Clone)]
@@ -77,6 +77,17 @@ impl Question {
         let mut all = all.into_iter();
         self.lines = all.by_ref().take(NAMED).collect();
         let more = all.count();
+        if more > 0 {
+            self.lines.push(format!("and {more} more"));
+        }
+        self
+    }
+
+    /// The same where a line takes a while to make: `first` has those that are shown, and there are `count` of them.
+    #[must_use]
+    pub(crate) fn about_first(mut self, first: Vec<String>, count: usize) -> Self {
+        self.lines = first;
+        let more = count.saturating_sub(self.lines.len());
         if more > 0 {
             self.lines.push(format!("and {more} more"));
         }

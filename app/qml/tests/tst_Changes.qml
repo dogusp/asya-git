@@ -162,13 +162,6 @@ TestCase {
         findChild(pane, "commitButton").click()
         compare([field.text, CommitBox.coAuthors.length, CommitBox.calls.length], ["", 0, 1])
     }
-    function test_what_changed_since_the_press_is_looked_at_again() {
-        make(paneMaker)
-        CommitBox.typed("Longer bow", "")
-        ChangeList.hidden = 1
-        CommitBox.again()
-        compare(CommitBox.calls, ["commit 1"], "with what the filter hides now")
-    }
     function typed(pane, letters) {
         for (const letter of letters)
             keyClick(letter)

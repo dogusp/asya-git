@@ -28,7 +28,6 @@ QtObject {
     signal shownChanged()
     signal filled(string summary, string description)
     signal another()
-    signal again()
 
     function fill() { filled(draft[0], draft[1]) }
     function typed(summary: string, description: string) {
