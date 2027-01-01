@@ -1,0 +1,132 @@
+//! The app as a whole: the list, trust, folders that are gone, cloning, accounts.
+
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a failing step of a test is a failing test")]
+
+mod common;
+
+use std::{fs, time::Duration};
+
+use asya_for_git_core::{Arrival, CloneRequest, Event, Opening, Revoked};
+use asya_for_git_model::{Account, AccountId, FailureKind, Host, RemoteAddress, ServiceKind};
+use asya_for_git_system::{secrets::SecretStore as _, single::Request};
+use common::{Yard, yard, yard_with};
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path_regex},
+};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_of_a_strange_repository_starts_before_the_user_agrees() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[]);
+    let trace = yard.path("trace");
+    yard.git(&root, &["config", "core.fsmonitor", &format!("touch '{}'; false", trace.display())]);
+    let id = yard.core.add(&root).await.unwrap();
+    let Opening::Trust(question) = yard.core.open(id).await.unwrap() else { panic!("it has a program") };
+    assert_eq!((question.repository, question.programs.len()), (id, 1));
+    assert!(!trace.exists());
+    yard.core.trust(&question);
+    assert!(matches!(yard.core.open(id).await.unwrap(), Opening::Ready(_)));
+    // Another program is another question.
+    yard.git(&root, &["config", "core.fsmonitor", "false # other"]);
+    assert!(matches!(yard.core.open(id).await.unwrap(), Opening::Trust(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_is_gone_is_marked_and_can_be_found_again() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[]);
+    let id = yard.core.add(&root).await.unwrap();
+    assert_eq!(yard.core.add(&root).await.unwrap(), id, "it is in the list once");
+    fs::rename(&root, yard.path("moved")).unwrap();
+    let Err(failure) = yard.core.open(id).await else { panic!("it is gone") };
+    assert!(matches!(failure.kind, FailureKind::RepositoryGone(_)));
+    assert!(yard.core.repositories("")[0].rows[0].is_missing);
+    yard.core.locate(id, &yard.path("moved")).await.unwrap();
+    assert!(matches!(yard.core.open(id).await.unwrap(), Opening::Ready(_)));
+    yard.core.rename(id, Some("Lighthouse"));
+    assert_eq!(yard.core.repositories("light")[0].rows[0].name, "Lighthouse");
+    yard.core.trash_folder(id).await.unwrap();
+    assert!(!yard.path("moved").exists() && yard.core.repositories("").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_comes_into_the_list_and_a_stopped_one_leaves_nothing() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let request = |name: &str| CloneRequest {
+        address: RemoteAddress::parse(root.to_str().unwrap()).unwrap(),
+        folder: yard.path(name),
+        branch: None,
+        submodules: false,
+    };
+    let id = yard.core.clone_repository(1, request("copy"), None, CancellationToken::new()).await.unwrap();
+    assert!(yard.path("copy/a").exists() && yard.heard(&Event::List));
+    assert!(matches!(yard.core.open(id).await.unwrap(), Opening::Ready(_)));
+    let stop = CancellationToken::new();
+    stop.cancel();
+    let stopped = yard.core.clone_repository(2, request("never"), None, stop).await;
+    assert_eq!(stopped.unwrap_err().kind, FailureKind::Cancelled);
+    assert!(!yard.path("never").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_app_was_started_for_is_opened_or_asked_about() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[]);
+    yard.git(&root, &["remote", "add", "origin", "git@github.com:harbour/lamp.git"]);
+    let Arrival::Open(id) = yard.core.arrived(Request::OpenFolder(root)).await.unwrap() else { panic!("it is a repository") };
+    fs::create_dir(yard.path("empty")).unwrap();
+    let empty = yard.core.arrived(Request::OpenFolder(yard.path("empty"))).await;
+    assert_eq!(empty, Ok(Arrival::NoRepository(yard.path("empty"))));
+    yard.core.look_at_all().await;
+    let address = |text: &str| Request::from_address(text).unwrap();
+    assert_eq!(yard.core.arrived(address("https://github.com/harbour/lamp")).await, Ok(Arrival::Open(id)));
+    let other = RemoteAddress::parse("https://github.com/harbour/keel").unwrap();
+    assert_eq!(yard.core.arrived(address("https://github.com/harbour/keel")).await, Ok(Arrival::Clone(other)));
+    assert_eq!(yard.core.repositories("").iter().map(|group| group.rows.len()).sum::<usize>(), 1, "nothing was cloned");
+}
+
+/// Somebody is signed in at GitHub, for which `mock` stands in.
+async fn signed_in(yard: &Yard) -> AccountId {
+    let id = AccountId { service: ServiceKind::GitHub, host: Host::parse("github.com").unwrap(), user: "7".into() };
+    let secret = json!({
+        "version": 1, "login": "mara", "access": "first-access", "refresh": null, "ends": null, "life": null,
+        "client": "made-up-client-id", "client_secret": null, "redirect": null
+    });
+    yard.secrets.write("github:github.com:7", "a test", &secret.to_string().into()).await.unwrap();
+    let account = Account { id: id.clone(), login: "mara".into(), name: "Mara".into(), emails: Vec::new(), avatar: None };
+    yard.store.change_state(|state| state.put_account(account));
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_forgets_the_account_everywhere() {
+    let mock = MockServer::start().await;
+    let yard = yard_with(&mock.uri(), true);
+    let account = signed_in(&yard).await;
+    Mock::given(method("GET"))
+        .and(path_regex("/user/repos$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&mock)
+        .await;
+    assert!(yard.core.repositories_of(&account, None).await.unwrap().items.is_empty());
+    assert_eq!(yard.core.sign_out(&account).await, Ok(Revoked::NotOffered));
+    assert!(yard.core.accounts().is_empty() && yard.secrets.keys().is_empty() && yard.heard(&Event::Accounts));
+    let after = yard.core.repositories_of(&account, None).await.unwrap_err();
+    assert_eq!(after.kind, FailureKind::SignIn("github.com".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_counts_no_longer_is_told() {
+    let mock = MockServer::start().await;
+    let yard = yard_with(&mock.uri(), true);
+    let account = signed_in(&yard).await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(401).set_body_json(json!({}))).mount(&mock).await;
+    let asked = tokio::time::timeout(Duration::from_secs(20), yard.core.repositories_of(&account, None)).await.unwrap();
+    assert!(matches!(asked.unwrap_err().kind, FailureKind::SignIn(_)));
+    assert!(yard.heard(&Event::SignInAgain(account)));
+    assert_eq!(yard.core.accounts().len(), 1, "the account stays, so that it can sign in again");
+}

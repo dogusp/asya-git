@@ -44,6 +44,9 @@ Package names are `asya-for-git-<crate>`; the program is `asya-for-git`.
 `crates/` builds and tests without Qt. Only `core` joins `git` and `services`; those two never know each other. A crate reaches another
 only through its public types, and no crate offers a "raw" way around its rules.
 
+`core` is the only way from the interface to a repository or a service. It has no Qt. Everything that reaches outside comes in through `Parts`, so tests can replace it.
+`crates/core/README.md` says for each screen what it calls and hears.
+
 ## 4. Threads, commands and events
 
 - Qt's main thread draws. Tokio runs everything else on its own threads.
@@ -57,6 +60,11 @@ only through its public types, and no crate offers a "raw" way around its rules.
 - **What writes** goes through `asking::work`, or `running::begin` without an object of the interface. A window over such work does not close but says what runs; stopping is by
   the token and is awaited. Only after the window is gone, at the end of a session, there is a limit of 10 s. The dialog promises that changes and commits stay, so every write
   has to stop in an orderly way.
+
+- What changes a repository is a `Command` with `words()`. Each open repository runs one at a time, to its end even if the asker is gone; only its stop token ends it early.
+- Reads are async methods beside it. One that was on its way when a command ended is asked again. Looks at the status are numbered, and an older one never replaces a newer one.
+- What the user must decide comes back as data, and the command runs again with the answer. What was kept or not replaced comes as a note that is always shown.
+- News is one `Event` through one callback and says what changed, not its value. Background work opens no dialog and stops when the repository is left.
 
 ## 5. The Git engine
 
