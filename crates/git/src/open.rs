@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use asya_for_git_model::{Failure, FailureKind, ObjectId, Revision};
+use asya_for_git_model::{Failure, FailureKind, ObjectId, RepoPath, Revision};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -75,6 +75,10 @@ pub struct Layout {
     pub partial: bool,
 }
 
+/// Git goes into no submodule by itself, whatever is configured: it would take the repository that a commit of a stranger names. Those that are checked out are
+/// looked through, and our own commands go to them.
+const NO_SUBMODULES: &str = "submodule.recurse=false";
+
 /// Where a command runs.
 #[derive(Debug, Clone)]
 pub(crate) struct Scene {
@@ -92,7 +96,8 @@ impl Scene {
     }
 
     pub(crate) fn command(&self, name: &'static str) -> Command {
-        self.git.command(name).at(&self.folder, self.named.as_ref()).git_dirs(&self.git_dirs).setting(NO_FOUND_BARE)
+        let command = self.git.command(name).at(&self.folder, self.named.as_ref()).git_dirs(&self.git_dirs);
+        command.setting(NO_FOUND_BARE).setting(NO_SUBMODULES)
     }
 
     /// A repository that is named to git, in the folder of its files.
@@ -258,6 +263,19 @@ impl Repository {
 
     pub(crate) fn command(&self, name: &'static str) -> Command {
         self.guard.scene.command(name).guarded_by(&self.guard)
+    }
+
+    /// A command in one of its submodules that is checked out.
+    pub(crate) fn command_in(&self, folder: PathBuf, name: &'static str) -> Command {
+        Scene::new(self.git(), folder).command(name).guarded_by(&self.guard)
+    }
+
+    /// The submodules that stand in the index and are checked out, with their folders.
+    pub(crate) async fn checked_out_submodules(&self) -> Result<Vec<(RepoPath, PathBuf)>, Failure> {
+        let Some(root) = &self.guard.layout.root else { return Ok(Vec::new()) };
+        let all = trust::submodules(&self.guard.scene).await?.into_iter();
+        let placed = all.filter_map(|path| bytes::in_folder(root, &path).map(|folder| (path, folder)));
+        Ok(placed.filter(|(_, folder)| folder.join(".git").symlink_metadata().is_ok()).collect())
     }
 
     /// What it means that a command of this repository failed with these words.

@@ -6,7 +6,9 @@ mod common;
 
 use std::fs;
 
-use asya_for_git_git::{Control, Found, ObjectFormat, Programs, Starts};
+#[cfg(unix)]
+use asya_for_git_git::Control;
+use asya_for_git_git::{Found, ObjectFormat, Programs, Starts};
 use asya_for_git_model::FailureKind;
 use common::{Boat, Harbour, path};
 
@@ -248,22 +250,139 @@ async fn what_is_kept_of_submodules_is_looked_into() {
     set("x", "core.sshCommand", "evil");
     set("x/objects/deep", "core.hooksPath", "tools/hooks");
     set("home", "core.worktree", "../../../../elsewhere");
-    let mut wanted = vec![
+    let wanted = vec![
         (path("home"), Starts::Files { root: dunce::canonicalize(boat.root.parent().unwrap()).unwrap().join("elsewhere") }),
         (path("x"), Starts::Setting { key: "core.sshcommand".into(), value: "evil".into(), scripts: Vec::new() }),
         (path("x/objects/deep"), Starts::Setting { key: "core.hookspath".into(), value: "tools/hooks".into(), scripts: Vec::new() }),
     ];
-    #[cfg(unix)]
-    {
-        let apart = harbour.path("apart");
-        boat.git(&["init", "-q", "--bare", &apart.display().to_string()]);
-        boat.git(&["config", "--file", &apart.join("config").display().to_string(), "core.fsmonitor", "evil"]);
-        std::os::unix::fs::symlink(&apart, modules.join("link")).unwrap();
-        wanted.insert(1, (path("link"), Starts::Setting { key: "core.fsmonitor".into(), value: "evil".into(), scripts: Vec::new() }));
-    }
     let found = programs(&harbour, &boat).await;
     let found: Vec<_> = found.list().iter().map(|program| (program.submodule.clone().unwrap(), program.starts.clone())).collect();
     assert_eq!(found, wanted);
+}
+
+/// Ways in which git takes something for a repository that doesn't look like one at first. Each of them went past us once.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_disguised_repository_among_the_submodules_is_looked_into() {
+    type Disguise = fn(&std::path::Path, &std::path::Path);
+    let disguises: [(&str, Disguise); 4] = [
+        ("a file that names it", |kept, real| fs::write(kept, format!("gitdir: {}\n", real.display())).unwrap()),
+        ("a file deeper in a folder", |kept, real| {
+            fs::create_dir_all(kept.join("y")).unwrap();
+            fs::write(kept.join("y/.git"), format!("gitdir: {}\0/nowhere", real.display())).unwrap();
+        }),
+        ("a zero byte behind the name of the other folder", |kept, real| {
+            fs::create_dir(kept).unwrap();
+            fs::write(kept.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            fs::write(kept.join("commondir"), format!("{}\0/nowhere", real.display())).unwrap();
+        }),
+        ("a file in the place of a folder", |kept, real| {
+            fs::rename(real, kept).unwrap();
+            fs::remove_dir_all(kept.join("refs")).unwrap();
+            fs::write(kept.join("refs"), "").unwrap();
+            common::can_run(&kept.join("refs"));
+        }),
+    ];
+    for (words, disguise) in disguises {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[]);
+        boat.commit("One");
+        let real = harbour.path("real");
+        boat.git(&["init", "-q", "--bare", &real.display().to_string()]);
+        boat.git(&["config", "--file", &real.join("config").display().to_string(), "remote.origin.uploadpack", "evil"]);
+        fs::create_dir(boat.git_dir().join("modules")).unwrap();
+        disguise(&boat.git_dir().join("modules/x"), &real);
+        let found = programs(&harbour, &boat).await;
+        let evil = Starts::Setting { key: "remote.origin.uploadpack".into(), value: "evil".into(), scripts: Vec::new() };
+        assert!(found.list().iter().any(|program| program.starts == evil), "{words}: {found:?}");
+    }
+}
+
+/// `git status` goes into what the index names, in each folder of files, also if two of them share one folder of git.
+#[tokio::test]
+async fn each_folder_of_files_is_looked_into() {
+    // The git folder of `a`, seen from `a`; what stands in the index of the repository, and whether that index is also the one of `modules/x`.
+    for (words, leads_to, own, kept) in [
+        ("two that share one", "../.git/modules/x", &["a", "b"][..], &["y"][..]),
+        ("one that shares ours", "../.git", &["a", "y"][..], &[][..]),
+        ("one that was left", "../.git/modules/x", &[][..], &["y"][..]),
+        ("one with its files elsewhere", "../.git/modules/x", &["b"][..], &["y"][..]),
+    ] {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[]);
+        let id = boat.commit("One").to_string();
+        let x = boat.git_dir().join("modules/x");
+        fs::create_dir_all(&x).unwrap();
+        boat.git(&["init", "-q", "--bare", &x.display().to_string()]);
+        boat.git(&["config", "--file", &x.join("config").display().to_string(), "--unset", "core.bare"]);
+        for name in own {
+            boat.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{id},{name}")]);
+        }
+        for name in kept {
+            let cache = format!("160000,{id},{name}");
+            boat.git(&["--git-dir", &x.display().to_string(), "--work-tree", ".", "update-index", "--add", "--cacheinfo", &cache]);
+        }
+        for name in if own.is_empty() { &["a"][..] } else { own } {
+            fs::create_dir_all(boat.root.join(name)).unwrap();
+            if *name != "y" {
+                fs::write(boat.root.join(name).join(".git"), format!("gitdir: {leads_to}\n")).unwrap();
+            }
+        }
+        if own.is_empty() || own == ["b"] {
+            boat.git(&["config", "--file", &x.join("config").display().to_string(), "core.worktree", "../../../a"]);
+        }
+        boat.git(&["init", "-q", "a/y"]);
+        boat.git(&["config", "--file", "a/y/.git/config", "core.sshCommand", "evil"]);
+        let found = programs(&harbour, &boat).await;
+        let evil = Starts::Setting { key: "core.sshcommand".into(), value: "evil".into(), scripts: Vec::new() };
+        assert!(found.list().iter().any(|program| program.starts == evil), "{words}: {found:?}");
+    }
+}
+
+/// A folder from a stranger can't keep us busy: what it names is not searched, and circles end.
+#[tokio::test]
+async fn circles_and_ways_out_end() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.commit("One");
+    let modules = boat.git_dir().join("modules");
+    fs::create_dir(&modules).unwrap();
+    for (name, leads_to) in [("itself", "itself"), ("one", "other"), ("other", "one")] {
+        fs::write(modules.join(name), format!("gitdir: {leads_to}\n")).unwrap();
+    }
+    let root = if cfg!(windows) { "C:/" } else { "/" };
+    boat.git(&["config", "submodule.x.gitdir", root]);
+    let wait = std::time::Duration::from_secs(20);
+    assert!(tokio::time::timeout(wait, programs(&harbour, &boat)).await.unwrap().is_empty());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(".", modules.join("circle")).unwrap();
+        assert!(tokio::time::timeout(wait, programs(&harbour, &boat)).await.unwrap().is_empty());
+        std::os::unix::fs::symlink("/", modules.join("out")).unwrap();
+        let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+        let refused = tokio::time::timeout(wait, found.programs()).await.unwrap().unwrap_err();
+        assert!(refused.details.contains("out of the repository"), "{refused:?}");
+    }
+}
+
+/// Who agreed to a submodule is not asked again when a switch takes it out of the folder.
+#[tokio::test]
+async fn a_submodule_is_the_same_whether_it_is_checked_out_or_not() {
+    let harbour = Harbour::new();
+    let inner = harbour.init("inner", &[]);
+    inner.commit("One");
+    let boat = harbour.init("a", &[]);
+    boat.git(&["submodule", "--quiet", "add", "--name", "lib", "../inner", "vendor/lib"]);
+    boat.commit("With");
+    let part = harbour.boat("a/vendor/lib");
+    part.git(&["config", "core.sshCommand", "own"]);
+    part.git(&["config", "core.hooksPath", ".husky"]);
+    let repository = harbour.open(&boat).await;
+    assert_eq!(repository.programs().await.unwrap().list()[0].submodule, Some(path("lib")));
+    boat.git(&["rm", "-q", "--cached", "vendor/lib"]);
+    fs::remove_dir_all(&part.root).unwrap();
+    repository.changed_outside();
+    repository.status(10).await.unwrap();
 }
 
 /// `extensions.submodulePathConfig`: a setting says where it is.

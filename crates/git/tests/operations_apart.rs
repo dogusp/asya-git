@@ -6,9 +6,9 @@ mod common;
 
 use std::fs;
 
-use asya_for_git_git::{Control, Joined, MergeKind, Repository, Side, Solved, Takes};
+use asya_for_git_git::{Carry, Control, Joined, MergeKind, Repository, Side, Solved, Switch, Takes};
 use asya_for_git_model::{FailureKind, RefName};
-use common::{Boat, Harbour, commit, exists, kind, object, path, read, request, status};
+use common::{Boat, Harbour, branch, commit, exists, kind, object, path, read, request, status};
 
 async fn merge_side(repository: &Repository, boat: &Boat) -> Joined {
     let name = RefName::new("refs/heads/side").unwrap();
@@ -42,6 +42,50 @@ fn with_a_part(harbour: &Harbour, here: bool) -> (Boat, String, String) {
         boat.git(&["submodule", "deinit", "-q", "--all"]);
     }
     (boat, new, old)
+}
+
+/// Git would go into it at the end of the switch, and nobody has looked through it.
+#[tokio::test]
+async fn a_repository_that_lies_where_a_submodule_is_to_come_is_in_the_way() {
+    let harbour = Harbour::new();
+    let part = harbour.init("part", &[]);
+    part.commit("One");
+    let boat = harbour.init("a", &[]);
+    boat.write("sub/file", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.git(&["rm", "-q", "-r", "sub"]);
+    boat.git(&["submodule", "add", "-q", "--name", "x", part.root.to_str().unwrap(), "sub"]);
+    boat.commit("Side");
+    boat.git(&["rm", "-q", "-f", "sub"]);
+    boat.git(&["checkout", "-q", "-f", "main"]);
+    std::fs::remove_dir_all(boat.git_dir().join("modules")).unwrap();
+    boat.git(&["init", "-q", "sub"]);
+    let repository = harbour.open(&boat).await;
+    let to = Switch::Branch(branch("side"));
+    let refused = repository.switch(&to, Carry::Bring, &Control::default()).await.unwrap_err();
+    assert_eq!(refused.kind, FailureKind::WouldOverwrite(vec![path("sub")]));
+    assert_eq!(read(&boat, "sub/file"), "1\n");
+}
+
+/// The folder of a submodule stays when a commit without it is checked out, and it is no stranger when its commit comes back.
+#[tokio::test]
+async fn a_switch_goes_from_a_submodule_and_back() {
+    let harbour = Harbour::new();
+    let part = harbour.init("part", &[]);
+    part.write("p", "1\n");
+    part.commit("One");
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.git(&["submodule", "add", "-q", part.root.to_str().unwrap(), "part"]);
+    boat.commit("Side");
+    let repository = harbour.open(&boat).await;
+    for name in ["main", "side"] {
+        repository.switch(&Switch::Branch(branch(name)), Carry::Bring, &Control::default()).await.unwrap();
+        assert_eq!(read(&boat, "part/p"), "1\n", "{name}");
+    }
 }
 
 #[tokio::test]

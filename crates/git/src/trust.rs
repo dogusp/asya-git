@@ -7,8 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsStr,
-    fs::{self, File},
+    fs::File,
     io::{self, Read as _},
     path::{Component, Path, PathBuf},
 };
@@ -26,8 +25,10 @@ use crate::{
 
 /// More submodules than this are not looked into; such a repository can't be opened.
 const SUBMODULES_MAX: usize = 5_000;
-/// More folders than this below `.git/modules` are not looked through; such a repository can't be opened.
-const MODULE_FOLDERS_MAX: usize = 1_000_000;
+/// More files and folders than this where submodules are kept are not looked through; such a repository can't be opened.
+const KEPT_MAX: usize = 1_000_000;
+/// Git reads no longer file in the place of a repository (1 MB, `setup.c`).
+const GITFILE_MAX: u64 = 1 << 20;
 /// Settings and `ls-files` of very large repositories stay below this.
 const ANSWER_MAX: usize = 1 << 30;
 /// A rebase of a hundred thousand commits stays below this. A longer list is not read half: the repository can't be opened.
@@ -200,8 +201,9 @@ struct Looked {
 pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, Failure> {
     let mut pieces = Vec::new();
     let mut waiting = vec![Looked { scene: scene.clone(), submodule: None, is_kept: false }];
-    // The own folders of git, with every link on them followed: those that were looked through, and those where git keeps submodules of them.
-    let (mut known, mut modules) = (BTreeSet::new(), Vec::new());
+    // What was looked through: the own folder of git and that of the files, with every link on them followed. Two folders of files can share one of git, and each
+    // can have other repositories in it. And where git keeps submodules.
+    let (mut known, mut modules, mut search) = (BTreeSet::new(), Vec::new(), Search::default());
     // Where the files of a submodule may lie. Of a further worktree, those of the main one too.
     let homes: Vec<_> =
         layout.root.iter().map(PathBuf::as_path).chain(layout.common_dir.parent().filter(|_| layout.linked)).map(bytes::real).collect();
@@ -210,9 +212,10 @@ pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, F
     loop {
         let Some(Looked { scene, submodule, is_kept }) = waiting.pop() else {
             // Those that a folder of files leads to come first, as they have a name that the user knows.
-            let within = scene.git().host().map(|_| own_folders.clone());
-            let found = kept_modules(std::mem::take(&mut modules), within).await?;
-            waiting.extend(found.into_iter().filter(|(git_dir, _)| !known.contains(git_dir)).map(|(git_dir, name)| {
+            let (roots, own, is_apart) = (std::mem::take(&mut modules), own_folders.clone(), scene.git().host().is_some());
+            let found;
+            (search, found) = search.go_on(roots, own, is_apart).await?;
+            waiting.extend(found.into_iter().filter(|(git_dir, _)| !known.iter().any(|(own, _)| own == git_dir)).map(|(git_dir, name)| {
                 let named = Named { git_dir: git_dir.clone(), root: Some(git_dir.clone()) };
                 Looked { scene: Scene::named(scene.git(), named), submodule: Some(name), is_kept: true }
             }));
@@ -227,11 +230,17 @@ pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, F
         };
         let dirs = if submodule.is_none() { Some((layout.git_dir.clone(), layout.common_dir.clone())) } else { dirs_of(&scene).await? };
         let Some((git_dir, common_dir)) = dirs else { continue };
-        if !known.insert(bytes::real(&git_dir)) {
+        let real = bytes::real(&git_dir);
+        // One that is checked out has the name it has when it is not, so that a switch to a commit without it is no new question.
+        let submodule = submodule.map(|path| name_where_kept(&real, &own_folders).unwrap_or(path));
+        if !known.insert((real, bytes::real(scene.folder()))) {
             continue;
         }
-        modules.extend([git_dir.join("modules"), common_dir.join("modules")]);
+        modules.extend([git_dir.join("modules"), common_dir.join("modules")].map(Root::Below));
         let is_bare = is_kept || (submodule.is_none() && layout.bare);
+        let mut with_files = (!is_bare).then(|| scene.clone());
+        // Where the files of its own submodules lie: below the folder that leads to it, and below the one its configuration names.
+        let mut homes_of_parts = vec![scene.folder().to_path_buf()];
         let mut found = Vec::new();
         if submodule.is_none() && layout.elsewhere {
             found.extend(layout.root.clone().map(files));
@@ -240,11 +249,14 @@ pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, F
         if !is_bare && settings.iter().any(|entry| is_own(entry.scope) && entry.key == "core.worktree") {
             let root = ask_path(&scene, "--show-toplevel").await?;
             if bytes::real(&root) != bytes::real(scene.folder()) {
+                homes_of_parts.push(root.clone());
                 found.push(files(root));
             }
         }
         // Where a submodule is kept, if not below `modules` (`extensions.submodulePathConfig`).
-        modules.extend(places_of_submodules(&settings).flat_map(|place| [scene.folder().join(&place), git_dir.join(&place)]));
+        modules.extend(
+            places_of_submodules(&settings).flat_map(|place| [scene.folder().join(&place), git_dir.join(&place)]).map(Root::Itself),
+        );
         found.extend(sends(&settings));
         // Where the files a command names can lie, and what waits: only the repository itself is ever told to go on.
         let mut folders = vec![scene.folder().to_path_buf()];
@@ -253,11 +265,17 @@ pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, F
             folders.extend([layout.git_dir.clone(), layout.common_dir.clone()]);
             commands = waiting_commands(layout.git_dir.clone()).await?;
         }
-        if is_kept {
-            let (root, hooks) = of_kept(&settings, &git_dir);
-            found.extend(root.clone().filter(|root| !homes.iter().any(|home| root.starts_with(home))).map(files));
-            folders.extend(root);
+        if submodule.is_some() {
+            let (root, hooks) = of_submodule(&settings, &git_dir);
             commands.extend(hooks);
+            if is_kept {
+                found.extend(root.clone().filter(|root| !homes.iter().any(|home| root.starts_with(home))).map(files));
+                // Its files can still be there, with others in them: git leaves the folder when it takes the submodule out of the index.
+                let left = root.clone().filter(|root| root.is_dir());
+                homes_of_parts = left.iter().cloned().collect();
+                with_files = left.map(|root| Scene::named(scene.git(), Named { git_dir: git_dir.clone(), root: Some(root) }));
+                folders.extend(root);
+            }
         }
         for entry in settings.iter().filter(|entry| is_own(entry.scope)) {
             match meaning(&entry.key, &entry.value) {
@@ -276,25 +294,13 @@ pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, F
             piece.program.submodule.clone_from(&submodule);
             piece
         }));
-        if is_bare {
-            continue;
+        let Some(scene) = with_files else { continue };
+        let parts = parts_of(&scene, &homes_of_parts, submodule.as_ref()).await?;
+        seen += parts.len();
+        if seen > SUBMODULES_MAX {
+            return Err(too_many());
         }
-        for path in submodules(&scene).await? {
-            let Some(folder) = bytes::in_folder(scene.folder(), &path) else { continue };
-            // One that was never fetched has nothing, and a look there would find the repository around it.
-            if folder.join(".git").symlink_metadata().is_err() {
-                continue;
-            }
-            seen += 1;
-            if seen > SUBMODULES_MAX {
-                return Err(too_many());
-            }
-            let whole = match &submodule {
-                Some(outer) => RepoPath::new([outer.as_bytes(), b"/", path.as_bytes()].concat()).unwrap_or(path),
-                None => path,
-            };
-            waiting.push(Looked { scene: Scene::new(scene.git(), folder), submodule: Some(whole), is_kept: false });
-        }
+        waiting.extend(parts);
     }
     Ok(Programs::new(pieces, layout))
 }
@@ -311,6 +317,21 @@ async fn own_folders(scene: &Scene, layout: &Layout) -> Result<Vec<PathBuf>, Fai
     Ok(folders.map(bytes::real).to_vec())
 }
 
+/// The submodules that the index names and that are there, in each of the folders where they can lie.
+async fn parts_of(scene: &Scene, homes: &[PathBuf], outer: Option<&RepoPath>) -> Result<Vec<Looked>, Failure> {
+    let mut parts = Vec::new();
+    for path in submodules(scene).await? {
+        // One that was never fetched has nothing, and a look there would find the repository around it.
+        let folders = homes.iter().filter_map(|home| bytes::in_folder(home, &path));
+        for folder in folders.filter(|folder| folder.join(".git").symlink_metadata().is_ok()) {
+            let whole = outer.and_then(|outer| RepoPath::new([outer.as_bytes(), b"/", path.as_bytes()].concat()).ok());
+            let submodule = Some(whole.unwrap_or_else(|| path.clone()));
+            parts.push(Looked { scene: Scene::new(scene.git(), folder), submodule, is_kept: false });
+        }
+    }
+    Ok(parts)
+}
+
 /// Where git keeps its own files of a submodule. None if it only looks like a repository, as what an interrupted clone left, and git won't use it either.
 async fn dirs_of(scene: &Scene) -> Result<Option<(PathBuf, PathBuf)>, Failure> {
     let Some(named) = scene.git_dir() else {
@@ -323,9 +344,16 @@ async fn dirs_of(scene: &Scene) -> Result<Option<(PathBuf, PathBuf)>, Failure> {
     }
 }
 
-/// What only counts for a submodule that is not checked out: where git would write its files as soon as it is, and the folder of its hooks. That one can begin
-/// at files that are not there yet, so the setting counts, not what is in the folder now.
-fn of_kept(settings: &[Entry], git_dir: &Path) -> (Option<PathBuf>, Vec<Started>) {
+/// The name of a folder below `modules`, if it lies there.
+fn name_where_kept(git_dir: &Path, own_folders: &[PathBuf]) -> Option<RepoPath> {
+    let below = own_folders.iter().find_map(|own| git_dir.strip_prefix(own.join("modules")).ok())?;
+    let parts: Vec<_> = below.components().map(|part| bytes::of(part.as_os_str())).collect();
+    RepoPath::new(parts.join(&b'/')).ok()
+}
+
+/// What counts for a submodule beside the rest: where git would write its files if it is not checked out, and the folder of its hooks. That one can begin at
+/// files that are not there yet, so the setting counts, not only what is in the folder now.
+fn of_submodule(settings: &[Entry], git_dir: &Path) -> (Option<PathBuf>, Vec<Started>) {
     let own = |key: &'static str| settings.iter().filter(move |entry| is_own(entry.scope) && entry.key == key);
     let root = own("core.worktree").filter_map(|entry| bytes::path(&entry.value)).next_back();
     let hooks = own("core.hookspath").filter(|entry| !entry.value.is_empty()).map(|entry| (Some(entry.key.clone()), entry.value.clone()));
@@ -358,10 +386,8 @@ fn sends(settings: &[Entry]) -> Vec<Piece> {
             _ => continue,
         };
         let addresses = &mut remotes.entry(remote).or_default()[list];
-        // An empty one takes back those before it.
-        if entry.value.is_empty() {
-            addresses.clear();
-        } else {
+        // An empty one takes back those before it only since Git 2.46, so each counts.
+        if !entry.value.is_empty() {
             addresses.push(&entry.value);
         }
     }
@@ -385,7 +411,7 @@ fn sends(settings: &[Entry]) -> Vec<Piece> {
 }
 
 /// Where a path of the configuration leads, also if it is not there: what is there is followed, and the rest hangs below it.
-fn where_it_leads(from: &Path, place: &Path) -> PathBuf {
+pub(crate) fn where_it_leads(from: &Path, place: &Path) -> PathBuf {
     let mut whole = PathBuf::new();
     for part in bytes::real(from).join(place).components() {
         match part {
@@ -403,77 +429,150 @@ fn where_it_leads(from: &Path, place: &Path) -> PathBuf {
     whole
 }
 
-/// The repositories at and below these folders, each with its name there. Every folder is looked into, also those of a repository: a name of a submodule
-/// can have slashes, so one can lie inside of another. What can't be read whole is no answer. Where git runs outside of our sandbox, only what is `within` these
-/// folders is known to be the same there, so nothing may lead out of them.
-async fn kept_modules(roots: Vec<PathBuf>, within: Option<Vec<PathBuf>>) -> Result<BTreeMap<PathBuf, RepoPath>, Failure> {
-    let named = roots.first().cloned().unwrap_or_default();
-    let read = off_thread(move || {
-        let (mut found, mut been) = (BTreeMap::new(), BTreeSet::new());
-        let leads_out = |place: &Path| within.as_ref().is_some_and(|homes| !homes.iter().any(|home| place.starts_with(home)));
-        for root in roots {
-            let name = if root.ends_with("modules") {
-                Vec::new()
-            } else {
-                bytes::of(root.file_name().unwrap_or(OsStr::new("submodule"))).to_vec()
-            };
-            let mut waiting = vec![(root, name)];
-            while let Some((folder, name)) = waiting.pop() {
-                // Links are followed, as git follows them.
-                let real = dunce::canonicalize(&folder).unwrap_or_else(|_| where_it_leads(&folder, Path::new("")));
-                if leads_out(&real) || (within.is_some() && real.is_symlink() && !folder.ends_with("HEAD")) {
-                    return Err(io::Error::other("a submodule lies outside of the repository"));
-                }
-                if !real.is_dir() || !been.insert(real.clone()) {
-                    continue;
-                }
-                if been.len() > MODULE_FOLDERS_MAX {
-                    return Err(io::Error::other("too many folders where submodules are kept"));
-                }
-                if is_git_dir(&real) {
-                    // A name that is no path is still one that has to be looked through.
-                    let name = RepoPath::new(name.clone()).or_else(|_| RepoPath::new(b"modules".to_vec()));
-                    found.insert(real.clone(), name.map_err(io::Error::other)?);
-                }
-                let entries = match real.read_dir() {
-                    Ok(entries) => entries,
-                    Err(error) if is_absent(&error) => continue,
-                    Err(error) => return Err(error),
-                };
-                for entry in entries {
-                    let entry = entry?;
-                    let kind = entry.file_type()?;
-                    if kind.is_dir() || kind.is_symlink() {
-                        let own = entry.file_name();
-                        let below = if name.is_empty() { bytes::of(&own).to_vec() } else { [&name[..], b"/", bytes::of(&own)].concat() };
-                        waiting.push((entry.path(), below));
+/// Where a submodule can be kept.
+enum Root {
+    /// At any depth below this folder, as its name can have slashes: one can lie inside of another.
+    Below(PathBuf),
+    /// Only there: the configuration names it.
+    Itself(PathBuf),
+}
+
+/// The search for what may be a repository where submodules are kept. What was seen and how much that was counts for all of it, as one can name others.
+#[derive(Default)]
+struct Search {
+    been: BTreeSet<PathBuf>,
+    count: usize,
+}
+
+impl Search {
+    /// What may be a repository there, with its name; git itself says whether it is one. Every folder is looked into, also those of a repository. Links and files
+    /// that lead to one are followed, as git follows them, but nothing is searched outside of the repository's `own` folders or the folder where the search began:
+    /// a link that leads there is a reason not to open it. If git runs `apart`, outside of our sandbox, only the own folders are known to be the same there. What
+    /// can't be read whole is no answer.
+    async fn go_on(mut self, roots: Vec<Root>, own: Vec<PathBuf>, is_apart: bool) -> Result<(Self, BTreeMap<PathBuf, RepoPath>), Failure> {
+        let named = own.first().cloned().unwrap_or_default();
+        let read = off_thread(move || {
+            let mut found = BTreeMap::new();
+            for root in roots {
+                match root {
+                    Root::Itself(place) => {
+                        let real = where_it_leads(&place, Path::new(""));
+                        if is_apart && !is_within(&real, &own) {
+                            return Err(leads_out());
+                        }
+                        let name = real.file_name().map_or_else(|| b"submodule".to_vec(), |name| bytes::of(name).to_vec());
+                        for real in [Some(real.clone()), named_in_file(&place)?.map(|target| bytes::real(&target))].into_iter().flatten() {
+                            note(&mut found, real, &name)?;
+                        }
+                    }
+                    Root::Below(place) => {
+                        let mut homes = own.clone();
+                        // Of a submodule that is kept elsewhere. A link in the place of the folder is not where the search may begin.
+                        if !is_apart && !place.is_symlink() {
+                            homes.push(bytes::real(&place));
+                        }
+                        self.below(place, &homes, is_apart, &mut found)?;
                     }
                 }
             }
+            Ok((self, found))
+        });
+        read.await.map_err(|error| of_system(&named, &error))
+    }
+
+    fn below(&mut self, root: PathBuf, homes: &[PathBuf], is_apart: bool, found: &mut BTreeMap<PathBuf, RepoPath>) -> io::Result<()> {
+        let mut waiting = vec![(Vec::new(), root)];
+        while let Some((name, place)) = waiting.pop() {
+            self.count += 1;
+            if self.count > KEPT_MAX {
+                return Err(io::Error::other("too many files where submodules are kept"));
+            }
+            let real = dunce::canonicalize(&place).unwrap_or_else(|_| where_it_leads(&place, Path::new("")));
+            if real.is_file() {
+                // Git follows no second one, so what it names is a folder or nothing.
+                if let Some(target) = named_in_file(&place)?.map(|target| where_it_leads(&target, Path::new(""))) {
+                    if is_apart && !is_within(&target, homes) {
+                        return Err(leads_out());
+                    }
+                    note(found, target, &name)?;
+                }
+                continue;
+            }
+            // A link that leads nowhere here can lead somewhere outside of the sandbox. `HEAD` was one in old times.
+            let is_lost = is_apart && real.is_symlink() && !place.ends_with("HEAD");
+            if is_lost || (real.is_dir() && !is_within(&real, homes)) {
+                return Err(leads_out());
+            }
+            if !real.is_dir() || !self.been.insert(real.clone()) {
+                continue;
+            }
+            note(found, real.clone(), &name)?;
+            let entries = match real.read_dir() {
+                Ok(entries) => entries,
+                Err(error) if is_absent(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let own = entry?.file_name();
+                let below = if name.is_empty() { bytes::of(&own).to_vec() } else { [&name[..], b"/", bytes::of(&own)].concat() };
+                waiting.push((below, real.join(own)));
+            }
         }
-        Ok(found)
-    });
-    read.await.map_err(|error| of_system(&named, &error))
+        Ok(())
+    }
 }
 
-/// As git reads it: only the ends of lines are cut off.
-fn line_of(mut text: &[u8]) -> &[u8] {
+fn is_within(place: &Path, homes: &[PathBuf]) -> bool {
+    homes.iter().any(|home| place.starts_with(home))
+}
+
+fn leads_out() -> io::Error {
+    io::Error::other("the way to a submodule leads out of the repository")
+}
+
+/// Keeps a folder that may be a repository.
+fn note(found: &mut BTreeMap<PathBuf, RepoPath>, folder: PathBuf, name: &[u8]) -> io::Result<()> {
+    if may_be_git_dir(&folder) {
+        // A name that is no path is still one that has to be looked through.
+        let name = RepoPath::new(name.to_vec()).or_else(|_| RepoPath::new(b"modules".to_vec()));
+        found.insert(folder, name.map_err(io::Error::other)?);
+    }
+    Ok(())
+}
+
+/// Where a file leads that stands in the place of a repository (gitrepository-layout(5), "gitdir: <path>"). Git reads it up to a zero byte, and begins at the
+/// folder of the name it was given, also if that is a link to the file.
+pub(crate) fn named_in_file(file: &Path) -> io::Result<Option<PathBuf>> {
+    const SIGN: &[u8] = b"gitdir: ";
+    // A pipe would keep us waiting for ever.
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let mut opened = match File::open(file) {
+        Ok(opened) => opened,
+        Err(error) if is_absent(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut text = Vec::new();
+    opened.by_ref().take(SIGN.len() as u64).read_to_end(&mut text)?;
+    if text != SIGN {
+        return Ok(None);
+    }
+    text.clear();
+    opened.take(GITFILE_MAX).read_to_end(&mut text)?;
+    let mut text = text.split(|&byte| byte == 0).next().unwrap_or_default();
     while let [rest @ .., b'\n' | b'\r'] = text {
         text = rest;
     }
-    text
+    let target = bytes::path(text).ok_or_else(|| io::Error::other("a submodule in a folder that is not Unicode"))?;
+    Ok(Some(file.parent().unwrap_or(file).join(target)))
 }
 
-/// What git asks before it takes a folder for its own: `HEAD`, and objects and refs, which can lie in the folder that `commondir` names.
-fn is_git_dir(folder: &Path) -> bool {
-    let common = match fs::read(folder.join("commondir")) {
-        Ok(named) => match bytes::path(line_of(&named)) {
-            Some(named) => folder.join(named),
-            None => return false,
-        },
-        Err(_) => folder.to_path_buf(),
-    };
-    folder.join("HEAD").symlink_metadata().is_ok() && common.join("objects").is_dir() && common.join("refs").is_dir()
+/// Whether git could take a folder for its own: it asks for `HEAD`, and for objects and refs, which can lie in the folder that `commondir` names. Of which kind
+/// they are and where that leads is for git to judge, not for us.
+fn may_be_git_dir(folder: &Path) -> bool {
+    let has = |name: &str| folder.join(name).symlink_metadata().is_ok();
+    has("HEAD") && (has("commondir") || (has("objects") && has("refs")))
 }
 
 fn files(root: PathBuf) -> Piece {
@@ -577,7 +676,7 @@ fn files_in(command: &[u8], folders: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The submodules that stand in the index.
-async fn submodules(scene: &Scene) -> Result<Vec<RepoPath>, Failure> {
+pub(crate) async fn submodules(scene: &Scene) -> Result<Vec<RepoPath>, Failure> {
     let answer = scene.command("ls-files").setting("core.fsmonitor=false").options(&["--stage", "-z"]).limit(ANSWER_MAX).done().await?;
     let mut paths: Vec<_> = answer
         .stdout
@@ -668,6 +767,8 @@ fn starts_program(section: &str, middle: Option<&str>, name: &str, value: &str) 
         ("alias", None, name) | ("alias", Some(name), "command") => name.starts_with("merge-") || name == "lfs",
         ("filter", Some(_), "clean" | "smudge" | "process") => !is_git_lfs(value),
         ("submodule", Some(_), "update") => value.starts_with('!'),
+        // We don't look into the home of the user for a submodule.
+        ("submodule", Some(_), "gitdir") => value.starts_with('~'),
         ("lfs", Some(middle), "path") => middle.starts_with("customtransfer."),
         ("lfs", Some(middle), "clean" | "smudge") => middle.starts_with("extension."),
         _ => false,

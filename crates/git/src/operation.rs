@@ -97,8 +97,7 @@ pub struct Control {
     pub asking: Option<Asking>,
     /// The user chose a folder of this computer as the remote. Without it none is opened, since the configuration of a stranger's repository can name one.
     pub folders: bool,
-    /// Fetches what its submodules need too, and pushes them, as the user's Git is set up. Only where the user waits for it: what goes on by itself keeps to
-    /// the repository alone.
+    /// Fetches also for submodules that are checked out, if the branch at the remote names a commit that is not here. Only where the user waits for it.
     pub submodules: bool,
 }
 
@@ -266,7 +265,43 @@ impl<'a> Course<'a> {
         let revisions = [from.map_or(empty, |id| Revision::Object(id.clone())), Revision::Object(to.clone())];
         let command = self.repository.command("diff").options(&["--name-only", "--diff-filter=A", "--no-renames", "-z", "--no-ext-diff"]);
         let command = revisions.iter().fold(command.option("--ignore-submodules=none").end_of_options(), Command::value);
-        self.unknown(crate::read::parse_paths(&command.no_paths().done().await?.stdout)?).await
+        let mut files = self.unknown(crate::read::parse_paths(&command.no_paths().done().await?.stdout)?).await?;
+        for path in std::mem::take(&mut files) {
+            if !self.is_left_submodule(&path).await? {
+                files.push(path);
+                continue;
+            }
+            // Git leaves the folder of a submodule when a commit without it is checked out, and takes it again as it is.
+            let command =
+                self.repository.command("ls-tree").options(&["-z", "--full-tree"]).end_of_options().value(&Revision::Object(to.clone()));
+            if !command.path(&path).done().await?.stdout.starts_with(b"160000 ") {
+                files.push(path);
+            }
+        }
+        files.sort();
+        Ok(files)
+    }
+
+    /// Whether a submodule of this repository was checked out there: a file leads to where git keeps it, and its configuration leads back. Only then both were looked
+    /// through, with the repositories in that folder.
+    async fn is_left_submodule(&self, path: &RepoPath) -> Result<bool, Failure> {
+        let layout = self.repository.layout();
+        let Some(folder) = layout.root.as_deref().and_then(|root| bytes::in_folder(root, path)) else { return Ok(false) };
+        let file = folder.join(".git");
+        // No link: where that leads can be another place a moment later.
+        let named = if file.symlink_metadata().is_ok_and(|found| found.is_file()) {
+            crate::trust::named_in_file(&file).ok().flatten()
+        } else {
+            None
+        };
+        let kept = named
+            .map(|target| bytes::real(&target))
+            .filter(|target| [&layout.git_dir, &layout.common_dir].iter().any(|own| target.starts_with(bytes::real(own).join("modules"))));
+        let Some(kept) = kept else { return Ok(false) };
+        let command = self.repository.command_in(folder.clone(), "config").options(&["-z", "--get", "core.worktree"]);
+        let answer = command.done_with(&[0, 1]).await?;
+        let back = bytes::path(answer.stdout.strip_suffix(b"\0").unwrap_or(&answer.stdout));
+        Ok(answer.code == Some(0) && back.is_some_and(|back| crate::trust::where_it_leads(&kept, &back) == bytes::real(&folder)))
     }
 
     /// The same for commits that are made again, or taken back with `back`, one by one. Every file they touch can come to the disk: one that a commit adds and a
@@ -332,7 +367,8 @@ impl<'a> Course<'a> {
         let Some(root) = self.repository.layout().root.clone() else { return Ok(Vec::new()) };
         files.sort();
         files.dedup();
-        let found = tokio::task::spawn_blocking(move || files.iter().filter_map(|path| met(&root, path)).collect::<Vec<_>>());
+        let within = root.clone();
+        let found = tokio::task::spawn_blocking(move || files.iter().filter_map(|path| met(&within, path)).collect::<Vec<_>>());
         let found = found.await.map_err(|error| Failure::with_details(FailureKind::Unknown, error.to_string()))?;
         let mut unknown = Vec::new();
         for names in portions(&found) {
@@ -340,6 +376,15 @@ impl<'a> Course<'a> {
             let command = self.repository.command("ls-files").options(&["--others", "-z"]);
             let answer = names.iter().fold(command, Command::path).done().await?;
             unknown.extend(crate::read::parse_paths(&answer.stdout)?);
+        }
+        // A repository that lies where a submodule is to come. Git doesn't name it while it knows other files in that folder, and would go into it.
+        let strange: Vec<_> = found
+            .into_iter()
+            .filter(|path| bytes::in_folder(&root, path).is_some_and(|at| at.join(".git").symlink_metadata().is_ok()))
+            .collect();
+        if !strange.is_empty() {
+            let known = self.repository.checked_out_submodules().await?;
+            unknown.extend(strange.into_iter().filter(|path| !known.iter().any(|(own, _)| own == path)));
         }
         unknown.sort();
         unknown.dedup();

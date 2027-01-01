@@ -78,6 +78,9 @@ pub struct Push {
     pub hooks: bool,
 }
 
+/// Git would also fetch and push for submodules that only a commit at the remote names.
+const NO_SUBMODULES: &str = "--recurse-submodules=no";
+
 impl Repository {
     /// Fetches one remote, or all one after the other.
     ///
@@ -260,20 +263,52 @@ impl Course<'_> {
         let address = address.ok_or_else(|| Failure::new(FailureKind::NotFound))?;
         let command = self.control.asks(self.command(name)).option("--progress");
         if address.transport() != Transport::Local {
-            let command = command.reaches(false);
-            return Ok(if self.control.submodules { command } else { command.option("--recurse-submodules=no") });
+            return Ok(command.reaches(false).option(NO_SUBMODULES));
         }
         if !self.control.folders {
             return Err(Failure::new(FailureKind::FolderNotChosen(PathBuf::from(address.to_git()))));
         }
         // The user chose this folder, but not those that its submodules name.
-        Ok(command.reaches(true).option("--recurse-submodules=no"))
+        Ok(command.reaches(true).option(NO_SUBMODULES))
     }
 
     pub(super) async fn fetch(&self, remote: &Remote, prune: bool) -> Result<(), Failure> {
         let command = self.reaching("fetch", remote.fetch.as_ref())?;
         let command = if prune { command.option("--prune") } else { command };
-        self.fetched(command.value(&remote.name)).await
+        self.fetched(command.value(&remote.name)).await?;
+        let is_folder = remote.fetch.as_ref().is_some_and(|address| address.transport() == Transport::Local);
+        if self.control.submodules && !is_folder { self.fetch_for_submodules(remote).await } else { Ok(()) }
+    }
+
+    /// Fetches in each submodule that is checked out and whose next commit, as the branch at this remote has it, is not here. Git would do the same by itself, but
+    /// also for submodules that only a commit at the remote names, with whatever lies in `.git/modules` under their name.
+    async fn fetch_for_submodules(&self, remote: &Remote) -> Result<(), Failure> {
+        let parts = self.repository.checked_out_submodules().await?;
+        let Some(upstream) = self.status().await?.upstream.filter(|upstream| upstream.exists && upstream.remote == remote.name) else {
+            return Ok(());
+        };
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let there = Revision::Ref(upstream.branch.to_ref_at(&upstream.remote));
+        let tree = self.repository.command("ls-tree").options(&["-r", "-z", "--full-tree"]).end_of_options().value(&there).done().await?;
+        let named = tree.stdout.split(|&byte| byte == 0).filter_map(|line| {
+            let (id, path) = crate::bytes::split_once(line.strip_prefix(b"160000 commit ")?, b'\t')?;
+            Some((crate::bytes::id(id)?, parts.iter().find(|(own, _)| own.as_bytes() == path)?))
+        });
+        for (id, (path, folder)) in named {
+            self.go_on()?;
+            let look = self.repository.command_in(folder.clone(), "cat-file").option("-e").value(&Revision::Object(id));
+            if look.done_with(&[0, 1, 128]).await?.code == Some(0) {
+                continue;
+            }
+            let command = self.control.asks(self.control.over(self.repository.command_in(folder.clone(), "fetch"))).option("--progress");
+            self.fetched(command.reaches(false).option(NO_SUBMODULES)).await.map_err(|mut failure| {
+                failure.details = format!("In the submodule {path}: {}", failure.details);
+                failure
+            })?;
+        }
+        Ok(())
     }
 
     /// Runs a command that fetches. It has the way to the sign-in in its environment, and a hook of the repository would see it there (`reference-transaction` runs
