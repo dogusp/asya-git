@@ -48,6 +48,7 @@ Window {
 
     objectName: "mainWindow"
     title: "Asya for Git"
+    // Its corner comes with its making (`first_properties` in app/src/bridge/frame.rs).
     width: WindowFrame.openWidth
     height: WindowFrame.openHeight
     minimumWidth: Math.min(Theme.windowMinWidth, WindowFrame.openWidth)
@@ -59,10 +60,6 @@ Window {
     color: WindowFrame.blends ? Theme.none : Theme.window
 
     Component.onCompleted: {
-        if (WindowFrame.placed) {
-            x = WindowFrame.openLeft
-            y = WindowFrame.openTop
-        }
         body.wasMaximised = WindowFrame.opensMaximised
         if (WindowFrame.opensFullScreen)
             showFullScreen()

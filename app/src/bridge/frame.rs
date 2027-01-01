@@ -3,7 +3,7 @@
 use core::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QString, QStringList};
+use cxx_qt_lib::{QMap, QMapPair_QString_QVariant, QString, QStringList, QVariant};
 
 use super::values::texts;
 use crate::{
@@ -76,11 +76,8 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qml_singleton]
-        #[qproperty(i32, open_left, READ, CONSTANT)]
-        #[qproperty(i32, open_top, READ, CONSTANT)]
         #[qproperty(i32, open_width, READ, CONSTANT)]
         #[qproperty(i32, open_height, READ, CONSTANT)]
-        #[qproperty(bool, placed, READ, CONSTANT)]
         #[qproperty(bool, opens_maximised, READ, CONSTANT)]
         #[qproperty(bool, opens_full_screen, READ, CONSTANT)]
         #[qproperty(bool, blends, READ, CONSTANT)]
@@ -142,12 +139,8 @@ pub mod qobject {
 /// Behind [`qobject::WindowFrame`].
 #[allow(clippy::struct_excessive_bools, reason = "each is a property of the object")]
 pub struct WindowFrameRust {
-    open_left: i32,
-    open_top: i32,
     open_width: i32,
     open_height: i32,
-    /// Whether left and top count; the desktop chooses otherwise.
-    placed: bool,
     opens_maximised: bool,
     opens_full_screen: bool,
     blends: bool,
@@ -190,21 +183,32 @@ fn screens() -> Vec<Area> {
         .collect()
 }
 
+/// How the window opens, as Qt has to be told.
+fn opening() -> place::Opening {
+    let rooms = screens();
+    let opening = place::opening(&desk::state().window, &rooms);
+    let above = qobject::frame_adds_above();
+    if above > 0 { opening.without_title(above, &rooms) } else { opening }
+}
+
+/// What the window gets before anything in it is complete: its corner, unless the desktop chooses it. On macOS the menu bar makes the native window while
+/// the QML is still being completed, and Qt reckons its title bar into the corner only then.
+pub(super) fn first_properties() -> QMap<QMapPair_QString_QVariant> {
+    let mut properties = QMap::<QMapPair_QString_QVariant>::default();
+    if let Some((left, top)) = opening().corner.filter(|_| tells_corners()) {
+        properties.insert(QString::from("x"), QVariant::from(&left));
+        properties.insert(QString::from("y"), QVariant::from(&top));
+    }
+    properties
+}
+
 impl Default for WindowFrameRust {
     fn default() -> Self {
         let state = desk::state();
-        let rooms = screens();
-        let opening = place::opening(&state.window, &rooms);
-        let above = qobject::frame_adds_above();
-        let opening = if above > 0 { opening.without_title(above, &rooms) } else { opening };
-        let corner = opening.corner.filter(|_| tells_corners());
-        let (left, top) = corner.unwrap_or_default();
+        let opening = opening();
         let mut frame = Self {
-            open_left: left,
-            open_top: top,
             open_width: opening.width,
             open_height: opening.height,
-            placed: corner.is_some(),
             opens_maximised: state.window.maximised,
             opens_full_screen: state.window.full_screen,
             blends: qobject::frame_blends(),

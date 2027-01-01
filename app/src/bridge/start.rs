@@ -140,6 +140,9 @@ pub(crate) fn show(program: &OsStr, window: &str) -> Result<(), QtError> {
     let has_failed = Arc::new(AtomicBool::new(false));
     let failed = Arc::clone(&has_failed);
     let _heard = engine_ref.as_mut().on_object_creation_failed(move |_, _| failed.store(true, Ordering::Release));
+    if window == MAIN {
+        engine_ref.as_mut().set_initial_properties(&super::frame::first_properties());
+    }
     engine_ref.load(&QUrl::from(window));
     if has_failed.load(Ordering::Acquire) {
         return Err(QtError::Window);

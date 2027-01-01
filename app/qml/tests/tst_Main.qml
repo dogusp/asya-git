@@ -15,7 +15,6 @@ TestCase {
     function cleanup() {
         Session.reset()
         WindowFrame.reset()
-        WindowFrame.placed = false
         WindowFrame.opensMaximised = false
         WindowFrame.opensFullScreen = false
         WindowFrame.blends = true
@@ -26,18 +25,15 @@ TestCase {
 
     Component { id: mainMaker; Main {} }
 
-    function make() {
-        const window = createTemporaryObject(mainMaker, null)
+    function make(first = {}) {
+        const window = createTemporaryObject(mainMaker, null, first)
         verify(window)
         tryVerify(() => window.visible)
         return window
     }
 
     function test_it_opens_where_it_was() {
-        WindowFrame.placed = true
-        WindowFrame.openLeft = 30
-        WindowFrame.openTop = 40
-        const window = make()
+        const window = make({ x: 30, y: 40 })
         compare([window.x, window.y, window.width, window.height], [30, 40, 1280, 800])
         verify(WindowFrame.calls.includes("dress"))
         tryVerify(() => WindowFrame.calls.includes("remember 1280 800 false false"))

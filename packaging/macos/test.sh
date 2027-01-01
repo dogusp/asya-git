@@ -83,9 +83,10 @@ say "starts and closes"
 "$here/../tests/start-installed.sh" "$contents/MacOS/asya-for-git" "$kept"
 window() {
   local what
-  for what in width height corner.0 corner.1; do plutil -extract "window.$what" raw -o - "$data/state.json"; done | tr '\n' ' '
+  # What plutil has to say comes on the standard output too.
+  for what in width height corner.0 corner.1; do plutil -extract "window.$what" raw -o - "$data/state/state.json" || return 1; done | tr '\n' ' '
 }
-place=$(window)
+place=$(window) || fail "where the window was is not in state.json: $place"
 echo "the window: $place"
 
 say "is started for one of our addresses"

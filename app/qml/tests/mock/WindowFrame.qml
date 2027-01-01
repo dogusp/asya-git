@@ -6,11 +6,8 @@ import QtQuick
 QtObject {
     id: frame
 
-    property int openLeft: 0
-    property int openTop: 0
     property int openWidth: 1280
     property int openHeight: 800
-    property bool placed: false
     property bool opensMaximised: false
     property bool opensFullScreen: false
     property bool blends: true
