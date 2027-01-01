@@ -58,7 +58,7 @@ use crate::{
     Repository,
     bytes::{self, Malformed},
     failure::of_system,
-    run::{Asking, Command, Output},
+    run::{Asking, Command, Output, SPACE},
 };
 
 pub use branch::{Carry, Delete, PullBranch, Switch, Switched};
@@ -75,8 +75,6 @@ pub use rewrite::Step;
 pub use upkeep::{Ignored, LockFile};
 pub use worktree::{Checkout, Leaving, Removed};
 
-/// Folders of ours below the folder of git start with this.
-const SPACE: &str = "asya-for-git-";
 /// One that is older was left by an app that was killed.
 const LEFT_BEHIND: Duration = Duration::from_hours(24);
 /// So many bytes of names go into one command. Windows takes 32 KB.

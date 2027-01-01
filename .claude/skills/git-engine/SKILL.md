@@ -16,7 +16,8 @@ oldest version we support before using it.
 - Force push only as `--force-with-lease`, with the expected commit named, and only after a question.
 - A merge, rebase, cherry-pick or revert that stops on a conflict is a state that is shown, continued or aborted, also when it was
   started in a terminal or before the app was closed.
-- Git's own files under `.git` are changed by `git` alone, never by us. An `index.lock` is never removed without the user's word.
+- Git's own files under `.git` are changed by `git` alone, never by us. A lock is never removed without the user's word, with one
+  exception: git of ours was ended hard and the lock bears its number (`crates/git/src/run/left.rs`).
 
 ## Running it
 - An argument list, never a shell. `--` before paths, `--end-of-options` before revisions from outside where the command has it.

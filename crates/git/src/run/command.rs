@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Asking, Git,
     environment::{self, Access, Named},
+    left,
     live::Live,
     not_run,
     process::{self, End, Launch, Output},
@@ -376,7 +377,7 @@ impl Command {
         Err(failure::explain(&Said { stdout: &output.stdout, stderr: &output.stderr, folder: &folder, git_dirs: &git_dirs }))
     }
 
-    async fn start(self, more: Vec<(OsString, Option<OsString>)>, key: Option<SecretString>) -> Result<Output, Failure> {
+    async fn start(mut self, more: Vec<(OsString, Option<OsString>)>, key: Option<SecretString>) -> Result<Output, Failure> {
         if let Some(wrong) = self.wrong {
             return Err(Failure::with_details(FailureKind::Unknown, wrong.to_string()));
         }
@@ -387,6 +388,17 @@ impl Command {
         let program = self.git.program().to_path_buf();
         let mut environment = environment::fixed(self.git.install(), self.named.as_ref(), self.access, self.git.variable("LC_ALL"));
         environment.extend(more);
+        // At the host the numbers of programs are others than here, and git is asked politely there.
+        let run = if self.access.writes && !self.git_dirs.is_empty() && self.git.found.host.is_none() {
+            let events = self.variables.iter().find(|(name, _)| *name == left::EVENTS).map(|(_, file)| file.into());
+            left::Run::new(&self.git_dirs, events)
+        } else {
+            None
+        };
+        if let Some(run) = &run {
+            self.settings.push(left::TELL_OWNER);
+            environment.push((left::EVENTS.into(), Some(run.events().into())));
+        }
         environment.extend(self.variables.into_iter().map(|(name, value)| (name.into(), Some(value))));
         let mut arguments = arguments(self.name, &self.settings, self.options, self.values, self.paths, self.access.writes);
         if let Some(nothing) = self.no_hooks {
@@ -409,6 +421,10 @@ impl Command {
         })
         .await
         .map_err(|error| not_run(&program, &error))?;
+        if let Some(run) = run.filter(|_| output.end != End::Own || output.code.is_none()) {
+            // It ends by itself or not at all, so there is nothing to tell.
+            let _ = tokio::task::spawn_blocking(move || run.tidy_up()).await;
+        }
         if let Some(key) = key {
             output.stderr = without(&output.stderr, key.expose_secret().as_bytes());
         }

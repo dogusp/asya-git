@@ -7,6 +7,7 @@ mod host;
 #[cfg(not(target_os = "linux"))]
 #[path = "run/no_host.rs"]
 mod host;
+mod left;
 mod live;
 mod process;
 mod progress;
@@ -26,6 +27,7 @@ pub(crate) use command::{Argument, Command, Folder, NO_FOUND_BARE, Raw, Words};
 pub use environment::Asking;
 pub(crate) use environment::Named;
 use host::Host;
+pub(crate) use left::SPACE;
 pub(crate) use process::{End, Output};
 use process::{LaunchError, system};
 

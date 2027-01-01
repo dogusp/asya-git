@@ -79,6 +79,32 @@ async fn stopped_at_any_moment_it_is_done_or_not() {
     }
 }
 
+/// The system can end git at any moment, and on Windows we do when somebody stops it. What it had locked is free again, and a lock of somebody else is not.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_git_that_was_ended_hard_leaves_no_lock() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.write("a", "2\n");
+    // All refs that are about to change are locked now.
+    let script = "[ \"$1\" = prepared ] && [ -e .git/refs/heads/main.lock ] || exit 0; (cd .git; find . -name '*.lock' >seen; : >config.lock); kill -KILL $PPID";
+    common::hook(&boat, "reference-transaction", script);
+    let repository = harbour.open(&boat).await;
+    assert!(commit(&repository, "Two", &["a"]).await.is_err());
+    let locks = || {
+        let found = std::process::Command::new("find").arg(boat.git_dir()).args(["-name", "*.lock", "-printf", "%P\n"]).output().unwrap();
+        String::from_utf8(found.stdout).unwrap()
+    };
+    assert!(read(&boat, ".git/seen").contains("./refs/heads/main.lock\n"), "{}", read(&boat, ".git/seen"));
+    assert_eq!(locks(), "config.lock\n");
+    std::fs::remove_file(boat.git_dir().join("config.lock")).unwrap();
+    std::fs::remove_file(boat.git_dir().join("hooks/reference-transaction")).unwrap();
+    assert_eq!((boat.id("HEAD"), read(&boat, "a").as_str()), (first, "2\n"));
+    commit(&repository, "Two", &["a"]).await.unwrap();
+}
+
 #[tokio::test]
 async fn two_at_once_come_one_after_the_other() {
     let harbour = Harbour::new();
