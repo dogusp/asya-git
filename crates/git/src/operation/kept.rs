@@ -9,7 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions, Permissions},
     io::{self, Read as _, Seek as _},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use asya_for_git_model::{Commit, Failure, FailureKind, ObjectId, RepoPath, Revision};
@@ -162,16 +162,37 @@ impl Repository {
         if let Some(rights) = rights(file.kind == KeptKind::Executable) {
             made.permissions(rights);
         }
-        let made = made.tempfile_in(folder).map_err(|error| of_system(folder, &error))?;
-        let into = made.as_file().try_clone().map_err(|error| of_system(to, &error))?;
-        let command = self.command("cat-file").option("--filters").glued("--path=", &Raw(file.path.as_bytes())).value(&file.object);
-        // Git LFS would fetch a content that is not here, without the sign-in and for as long as it takes. So it gives what it keeps in its place.
-        let said = command.variable("GIT_LFS_SKIP_SMUDGE", "1").answers_into(into).done().await?;
-        if filter_failed(&said.stderr) {
-            return Err(self.refused(&said.stderr));
+        let mut made = made.tempfile_in(folder).map_err(|error| of_system(folder, &error))?;
+        // Git LFS would fetch a content that is not here, without the sign-in and for as long as it takes. So it gives what it keeps in its place first, and is asked
+        // for the content only if that is here.
+        self.filtered(file, made.as_file_mut(), to, "1").await?;
+        let pointer = pointer(made.as_file_mut()).map_err(|error| of_system(to, &error))?;
+        if let Some(pointer) = pointer
+            && self.has_large(&pointer).await
+        {
+            self.filtered(file, made.as_file_mut(), to, "0").await?;
         }
         let (name, to) = (file.path.clone(), to.to_path_buf());
         beside(move |stop| place(made, name, &to, stop)).await
+    }
+
+    /// Writes the content into this file as a checkout would, over what is in it. `skip`: whether Git LFS leaves what it keeps in the place of a file.
+    async fn filtered(&self, file: &KeptFile, made: &mut File, to: &Path, skip: &'static str) -> Result<(), Failure> {
+        let into = made.rewind().and_then(|()| made.set_len(0)).and_then(|()| made.try_clone()).map_err(|error| of_system(to, &error))?;
+        let command = self.command("cat-file").option("--filters").glued("--path=", &Raw(file.path.as_bytes())).value(&file.object);
+        // What the user does not want to be fetched is given all the same if it is here.
+        let command = command.setting("lfs.fetchinclude=").setting("lfs.fetchexclude=");
+        let said = command.variable("GIT_LFS_SKIP_SMUDGE", skip).answers_into(into).done().await?;
+        if filter_failed(&said.stderr) { Err(self.refused(&said.stderr)) } else { Ok(()) }
+    }
+
+    /// Whether Git LFS has this content here, whole: it reaches for the server only if not (`gitfilter_smudge.go`). If it can't be asked, it can't give it either.
+    async fn has_large(&self, pointer: &Pointer) -> bool {
+        let Ok(said) = self.command("lfs").option("env").done().await else { return false };
+        let place = Path::new(&pointer.hash[..2]).join(&pointer.hash[2..4]).join(&pointer.hash);
+        stores(&said.stdout)
+            .iter()
+            .any(|store| store.join(&place).metadata().is_ok_and(|found| found.is_file() && found.len() == pointer.size))
     }
 
     async fn record(&self, number: u64) -> Result<Record, Failure> {
@@ -256,8 +277,7 @@ fn filter_failed(said: &[u8]) -> bool {
 
 /// The whole file gets its name, where nothing is.
 fn place(mut made: NamedTempFile, name: RepoPath, to: &Path, stop: &CancellationToken) -> Result<(), Failure> {
-    let looked = is_pointer(made.as_file_mut()).map_err(|error| of_system(to, &error))?;
-    if looked {
+    if pointer(made.as_file_mut()).map_err(|error| of_system(to, &error))?.is_some() {
         return Err(Failure::new(FailureKind::LargeFileMissing(name)));
     }
     made.as_file().sync_all().map_err(|error| of_system(to, &error))?;
@@ -300,19 +320,46 @@ fn copied(from: &mut File, to: &Path, stop: &CancellationToken) -> io::Result<()
     copied
 }
 
-/// Whether this is what Git LFS keeps in the repository in the place of a file.
-fn is_pointer(file: &mut File) -> io::Result<bool> {
+/// What Git LFS keeps in the repository in the place of a file.
+#[derive(Debug, PartialEq, Eq)]
+struct Pointer {
+    /// 64 digits.
+    hash: String,
+    size: u64,
+}
+
+fn pointer(file: &mut File) -> io::Result<Option<Pointer>> {
     file.rewind()?;
     let mut start = Vec::new();
     file.take(POINTER as u64).read_to_end(&mut start)?;
-    Ok(start.len() < POINTER && is_pointer_text(&start))
+    Ok(if start.len() < POINTER { parse_pointer(&start) } else { None })
 }
 
-/// The address of the specification comes first, and the hash of the content has a line of its own. The second address is that of its first versions.
-fn is_pointer_text(text: &[u8]) -> bool {
-    let addresses = [&b"version https://git-lfs.github.com/spec/v1"[..], b"version https://hawser.github.com/spec/v1"];
-    let mut lines = text.split(|&byte| byte == b'\n').map(<[u8]>::trim_ascii_end);
-    lines.next().is_some_and(|first| addresses.contains(&first)) && lines.any(|line| line.starts_with(b"oid sha256:"))
+/// The address of the specification comes first, and the hash and the size of the content have a line each. The second address is that of its first versions.
+fn parse_pointer(text: &[u8]) -> Option<Pointer> {
+    let mut lines = str::from_utf8(text).ok()?.lines();
+    if !["version https://git-lfs.github.com/spec/v1", "version https://hawser.github.com/spec/v1"].contains(&lines.next()?.trim_end()) {
+        return None;
+    }
+    let (mut hash, mut size) = (None, None);
+    for line in lines {
+        if let Some(found) = line.strip_prefix("oid sha256:") {
+            hash = Some(found.trim_end()).filter(|hash| hash.len() == 64 && hash.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        } else if let Some(found) = line.strip_prefix("size ") {
+            size = found.trim_end().parse().ok();
+        }
+    }
+    Some(Pointer { hash: hash?.to_owned(), size: size? })
+}
+
+/// Where Git LFS keeps contents, from `git lfs env`: its own store, and those of the repositories this one borrows from.
+fn stores(said: &[u8]) -> Vec<PathBuf> {
+    let lines = said.split(|&byte| byte == b'\n').map(<[u8]>::trim_ascii_end);
+    let named = lines.filter_map(|line| {
+        let own = line.strip_prefix(b"LocalMediaDir=").map(|own| vec![own]);
+        own.or_else(|| Some(line.strip_prefix(b"LocalReferenceDirs=")?.split(|&byte| byte == b',').map(<[u8]>::trim_ascii_start).collect()))
+    });
+    named.flatten().filter(|store| !store.is_empty()).filter_map(bytes::path).collect()
 }
 
 fn exists(to: &Path) -> Failure {
@@ -397,23 +444,39 @@ mod tests {
     #[test]
     fn what_stands_for_a_large_file_is_known() {
         for address in ["https://git-lfs.github.com/spec/v1", "https://hawser.github.com/spec/v1"] {
-            assert!(is_pointer_text(format!("version {address}\n{HASH}").as_bytes()));
-            assert!(is_pointer_text(format!("version {address}\next-0-a sha256:12\n{HASH}").replace('\n', "\r\n").as_bytes()));
+            let known = parse_pointer(format!("version {address}\n{HASH}").as_bytes()).unwrap();
+            assert_eq!((known.hash.as_str(), known.size), (&HASH[11..75], 12345));
+            assert_eq!(
+                parse_pointer(format!("version {address}\next-0-a sha256:12\n{HASH}").replace('\n', "\r\n").as_bytes()),
+                Some(known)
+            );
         }
         for text in [
             "",
             "version https://git-lfs.github.com/spec/v1\n",
             HASH,
             "version 1\n",
+            "version https://git-lfs.github.com/spec/v1\noid sha256:../../../../etc/passwd\nsize 12\n",
             &format!("# version https://git-lfs.github.com/spec/v1\n{HASH}"),
         ] {
-            assert!(!is_pointer_text(text.as_bytes()), "{text:?}");
+            assert_eq!(parse_pointer(text.as_bytes()), None, "{text:?}");
         }
         let mut file = tempfile::tempfile().unwrap();
         io::Write::write_all(&mut file, format!("version https://git-lfs.github.com/spec/v1\n{HASH}").as_bytes()).unwrap();
-        assert!(is_pointer(&mut file).unwrap());
+        assert!(pointer(&mut file).unwrap().is_some());
         io::Write::write_all(&mut file, &[b'\n'; POINTER]).unwrap();
-        assert!(!is_pointer(&mut file).unwrap(), "a text about it is none");
+        assert_eq!(pointer(&mut file).unwrap(), None, "a text about it is none");
+    }
+
+    #[test]
+    fn the_stores_of_git_lfs_are_read() {
+        let said =
+            b"git-lfs/3.7.1\nLocalGitDir=/a/.git\nLocalMediaDir=/a b/.git/lfs/objects\nLocalReferenceDirs=/c/lfs/objects, /d/lfs/objects\n";
+        assert_eq!(
+            stores(said),
+            ["/a b/.git/lfs/objects", "/c/lfs/objects", "/d/lfs/objects"].map(|store| bytes::path(store.as_bytes()).unwrap())
+        );
+        assert!(stores(b"LocalMediaDir=\nLocalReferenceDirs=\n").is_empty());
     }
 
     /// A disk that can't rename without writing over.
@@ -485,7 +548,7 @@ mod tests {
     proptest! {
         #[test]
         fn nothing_breaks_it(bytes in proptest::collection::vec(any::<u8>(), 0..80)) {
-            let _ = (is_pointer_text(&bytes), filter_failed(&bytes));
+            let _ = (parse_pointer(&bytes), stores(&bytes), filter_failed(&bytes));
         }
     }
 }
