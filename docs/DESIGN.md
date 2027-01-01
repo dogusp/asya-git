@@ -156,6 +156,14 @@ files and diff. Several chosen: their joint diff with "3 commits chosen". Compar
 - The branch list in History opens in place of the commits by click, typing or Down, not by Tab alone. Search finds message, people, tags, and an id from four characters on.
 - The head of a commit takes at most 40 % of the height and scrolls.
 
+**Decided while Changes and the remote button were written** (2027-01-01):
+- The arrow beside the remote button is always there and also holds "Stop". What takes less than 300 ms is not shown in the button.
+- With a single included file, an empty summary becomes "Update bow.rs". After a commit or discard, the file that moved into that place is selected.
+- While a merge or the like waits, the commit button says "Go on with the merge" and "Give it up…" stands under it.
+- Ignoring is only offered for files Git doesn't know yet.
+- Leaving out hooks and the empty commit count for one commit; sign-off stays on until the repository or worktree changes.
+- While amending, what is typed isn't kept over a restart; the draft of the next commit comes back afterwards.
+
 ## 4. Foldouts
 
 - **Repositories** (5): filter, "Add" (clone, create, add), recent, then by service and owner. A missing one is marked and offers find, clone again, remove.
