@@ -19,6 +19,16 @@ Dialog {
         onFinished: dialog.close()
     }
 
+    // Somebody signed in from here.
+    readonly property Connections news: Connections {
+        target: Accounts
+
+        function onShownChanged() {
+            if (!dialog.form.ready && !dialog.form.busy)
+                dialog.form.begin("fork", dialog.start)
+        }
+    }
+
     Label {
         width: parent.width
         text: "A fork is a copy at the service that belongs to you. Your commits stay here and can be pushed there; \"origin\" leads to the fork then, and \"upstream\" to where it came from."
@@ -46,6 +56,12 @@ Dialog {
 
     buttons: [
         Button { objectName: "forkCancel"; text: dialog.form.busy && dialog.form.ready ? "Close" : "Cancel"; onClicked: dialog.close() },
+        Button {
+            objectName: "forkSignIn"
+            visible: !dialog.form.ready && !dialog.form.busy
+            text: "Sign in…"
+            onClicked: Repository.want("sign-in", "")
+        },
         Button {
             id: done
 

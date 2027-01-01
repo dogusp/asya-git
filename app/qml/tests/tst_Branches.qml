@@ -38,6 +38,8 @@ TestCase {
     Component { id: solveMaker; SolveDialog {} }
     Component { id: tagMaker; TagDialog {} }
     Component { id: forkMaker; ForkDialog {} }
+    Component { id: lockMaker; LockDialog {} }
+    Component { id: checksMaker; ChecksDialog {} }
 
     function open(maker, properties) {
         const made = createTemporaryObject(maker, testCase, properties ?? {})
@@ -154,12 +156,43 @@ TestCase {
         part(dialog, "solveGoOn").click()
         compare(CheckedOut.calls, ["load conflicts", "theirs hull.txt", "ours keel.png", "give up", "go on"])
     }
+    function test_a_staged_file_has_no_side_to_choose() {
+        CheckedOut.rebase()
+        const dialog = open(solveMaker)
+        part(dialog, "solveList").goTo(2, ListPane.Only)
+        verify(!part(dialog, "solveOurs").enabled && !part(dialog, "solveTheirs").enabled && part(dialog, "solveEditor").enabled)
+    }
     function test_the_dialog_goes_when_nothing_waits() {
         CheckedOut.rebase()
         const dialog = open(solveMaker)
         CheckedOut.waits = false
         CheckedOut.shownChanged()
         tryVerify(() => !dialog.visible)
+    }
+    function test_a_lock_can_have_a_reason() {
+        const dialog = open(lockMaker, { start: "/boats/bow" })
+        keyClick("x")
+        keyClick(Qt.Key_Return)
+        compare(CheckedOut.calls, ["begin lock /boats/bow", "submit x||false"])
+    }
+    function test_checks_are_looked_at_and_run_again() {
+        const dialog = open(checksMaker, { start: "refs/heads/bow" })
+        keyClick(Qt.Key_Return)
+        part(dialog, "checkAgain").click()
+        part(dialog, "checkFailedAgain").click()
+        keyClick(Qt.Key_Down)
+        verify(!part(dialog, "checkAgain").enabled)
+        verify(!part(dialog, "checkPartial").visible)
+        dialog.items.partial = true
+        verify(part(dialog, "checkPartial").visible)
+        compare(CheckedOut.calls, ["load checks refs/heads/bow", "page 1", "again 1", "run failed again"])
+    }
+    function test_the_checks_of_this_branch_are_in_the_tab_of_pull_requests() {
+        const foldout = open(branchesMaker)
+        verify(!part(foldout, "branchHereChecks").visible)
+        part(foldout, "branchTabs").asked(1)
+        part(foldout, "branchHereChecks").click()
+        compare(wanted, ["checks "])
     }
     function test_a_tag_and_a_fork() {
         const tag = open(tagMaker, { start: "abc" })

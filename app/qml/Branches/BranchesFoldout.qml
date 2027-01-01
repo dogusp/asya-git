@@ -14,7 +14,7 @@ Foldout {
         pulls = isPulls
         search.text = ""
         items.filter("")
-        items.load(isPulls ? "pulls" : "branches")
+        items.load(isPulls ? "pulls" : "branches", "")
         pane.currentIndex = items.first
     }
     // The second tap of a double one comes after the first has closed it.
@@ -128,6 +128,7 @@ Foldout {
             MenuItem { text: "Merge"; subject: ofBranch.called; enabled: !ofBranch.here && Commands.entries["merge"].usable; reason: ofBranch.here ? "It is checked out" : Commands.entries["merge"].reason; onTriggered: foldout.want("merge", ofBranch.key) }
             MenuItem { text: "Rebase onto"; subject: ofBranch.called; enabled: !ofBranch.here && Commands.entries["rebase"].usable; reason: ofBranch.here ? "It is checked out" : Commands.entries["rebase"].reason; onTriggered: foldout.want("rebase", ofBranch.key) }
             MenuSeparator {}
+            MenuItem { objectName: "branchChecks"; text: "Checks…"; onTriggered: foldout.act(ofBranch.key, "checks") }
             MenuItem { text: "Copy the name"; onTriggered: Shell.copy(ofBranch.called) }
             MenuItem { objectName: "branchRename"; text: "Rename…"; enabled: ofBranch.local; reason: "It is only at the remote"; onTriggered: foldout.want("rename-branch", ofBranch.key) }
             MenuItem {
@@ -152,6 +153,7 @@ Foldout {
             onAboutToShow: key = (pane.view.currentItem as ItemRow)?.key ?? ""
 
             MenuItem { text: "Check it out"; onTriggered: foldout.act(ofPull.key, "open") }
+            MenuItem { objectName: "pullChecks"; text: "Checks…"; onTriggered: foldout.act(ofPull.key, "checks") }
             MenuItem { objectName: "pullBrowser"; text: "Show in the browser"; onTriggered: foldout.act(ofPull.key, "browser") }
         }
     }
@@ -178,7 +180,7 @@ Foldout {
                         foldout.close()
                         items.signIn()
                     } else {
-                        items.load(foldout.pulls ? "pulls" : "branches")
+                        items.load(foldout.pulls ? "pulls" : "branches", "")
                     }
                 }
             }
@@ -205,6 +207,15 @@ Foldout {
                 text: "Look at it…"
                 onClicked: foldout.want("solve-conflicts", "")
             }
+        }
+        Button {
+            objectName: "branchHereChecks"
+            width: parent.width
+            visible: foldout.pulls
+            glyph: "check"
+            text: "Checks of"
+            subject: CheckedOut.branch
+            onClicked: foldout.want("checks", "")
         }
         Button {
             objectName: "branchMerge"

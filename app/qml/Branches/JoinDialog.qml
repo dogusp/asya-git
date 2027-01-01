@@ -25,7 +25,7 @@ Dialog {
     defaultButton: done
     initialFocusItem: search.input
     Component.onCompleted: {
-        items.load("branches")
+        items.load("branches", "")
         const place = start.length > 0 ? items.placeOf(start) : -1
         pane.currentIndex = place >= 0 ? place : items.first
         pane.view.positionViewAtIndex(Math.max(0, pane.currentIndex), ListView.Contain)

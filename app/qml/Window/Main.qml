@@ -153,11 +153,13 @@ Window {
             "about": aboutDialog,
             "add-repository": addDialog,
             "cherry-pick": cherryPickDialog,
+            "checks": checksDialog,
             "clone-repository": cloneDialog,
             "create-tag": tagDialog,
             "fork-repository": forkDialog,
             "commit-message": commitMessageDialog,
             "locate-repository": locateDialog,
+            "lock-worktree": lockDialog,
             "merge": mergeDialog,
             "move-worktree": moveDialog,
             "new-branch": newBranchDialog,
@@ -197,6 +199,8 @@ Window {
     Component { id: squashDialog; JoinDialog { how: "squash" } }
     Component { id: rebaseDialog; JoinDialog { how: "rebase" } }
     Component { id: solveDialog; SolveDialog {} }
+    Component { id: checksDialog; ChecksDialog {} }
+    Component { id: lockDialog; LockDialog {} }
     Component { id: tagDialog; TagDialog {} }
     Component { id: forkDialog; ForkDialog {} }
     Component { id: aboutDialog; AboutDialog {} }

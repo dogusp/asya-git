@@ -11,6 +11,9 @@ Dialog {
     property string start
     readonly property ItemRow row: files.view.currentItem as ItemRow
 
+    // One that is staged already has nothing to solve.
+    readonly property bool solvable: row !== null && !row.has("staged")
+
     function act(verb: string) {
         if (row)
             items.act(row.key, verb)
@@ -20,7 +23,7 @@ Dialog {
     defaultButton: goOn
     initialFocusItem: files
     Component.onCompleted: {
-        items.load("conflicts")
+        items.load("conflicts", "")
         files.currentIndex = items.first
     }
 
@@ -56,6 +59,7 @@ Dialog {
         width: parent.width
         height: Theme.listLongest
         name: "Files with conflicts"
+        groupRole: "group"
         model: dialog.items
         emptyText: "No conflict is left. It can go on."
         delegate: ItemRow {}
@@ -64,10 +68,10 @@ Dialog {
             title: "File with a conflict"
 
             MenuItem { text: "Open in the editor"; onTriggered: dialog.act("open") }
-            MenuItem { objectName: "solveMarked"; text: "It is solved"; enabled: dialog.row?.has("lines") ?? false; reason: "One side has to be chosen"; onTriggered: dialog.act("solved") }
+            MenuItem { objectName: "solveMarked"; text: "It is solved"; enabled: dialog.row?.has("lines") ?? false; reason: dialog.solvable ? "One side has to be chosen" : "It has no conflict"; onTriggered: dialog.act("solved") }
             MenuSeparator {}
-            MenuItem { text: CheckedOut.ours; enabled: CheckedOut.canGoOn; onTriggered: dialog.act("ours") }
-            MenuItem { text: CheckedOut.theirs; enabled: CheckedOut.canGoOn; onTriggered: dialog.act("theirs") }
+            MenuItem { text: CheckedOut.ours; enabled: CheckedOut.canGoOn && dialog.solvable; reason: "It has no conflict"; onTriggered: dialog.act("ours") }
+            MenuItem { text: CheckedOut.theirs; enabled: CheckedOut.canGoOn && dialog.solvable; reason: "It has no conflict"; onTriggered: dialog.act("theirs") }
         }
     }
     Flow {
@@ -76,8 +80,8 @@ Dialog {
         visible: files.count > 0
 
         Button { objectName: "solveEditor"; small: true; text: "Open in the editor"; enabled: dialog.row !== null; onClicked: dialog.act("open") }
-        Button { objectName: "solveOurs"; small: true; visible: CheckedOut.canGoOn; text: CheckedOut.ours; enabled: dialog.row !== null; onClicked: dialog.act("ours") }
-        Button { objectName: "solveTheirs"; small: true; visible: CheckedOut.canGoOn; text: CheckedOut.theirs; enabled: dialog.row !== null; onClicked: dialog.act("theirs") }
+        Button { objectName: "solveOurs"; small: true; visible: CheckedOut.canGoOn; text: CheckedOut.ours; enabled: dialog.solvable; reason: "It has no conflict"; onClicked: dialog.act("ours") }
+        Button { objectName: "solveTheirs"; small: true; visible: CheckedOut.canGoOn; text: CheckedOut.theirs; enabled: dialog.solvable; reason: "It has no conflict"; onClicked: dialog.act("theirs") }
     }
 
     buttons: [

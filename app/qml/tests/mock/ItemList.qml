@@ -11,10 +11,12 @@ ListModel {
     property bool partial: false
     property string problem: ""
     property bool needsSignIn: false
+    property bool hasFailed: false
 
     signal shownChanged()
 
-    function load(what: string) { of = what; fill(""); CheckedOut.note("load " + what) }
+    function load(what: string, subject: string) { of = what; hasFailed = what === "checks"; fill(""); CheckedOut.note(("load " + what + " " + subject).trim()) }
+    function runFailedAgain() { CheckedOut.note("run failed again") }
     function filter(text: string) { filtered = text.length > 0; fill(text) }
     function act(key: string, verb: string) { CheckedOut.note(verb + " " + key) }
     function placeOf(key: string): int { return places.indexOf(key) }
@@ -27,7 +29,8 @@ ListModel {
         "branches": [["refs/heads/trunk", "Default branch", "trunk", "local default", true], ["refs/heads/bow", "Recent branches", "bow", "local", false], ["refs/remotes/origin/sail", "Other branches", "origin/sail", "remote", false]],
         "pulls": [["7", "", "A longer bow", "", false]],
         "worktrees": [["/boats/lamp", "Main worktree", "lamp", "main here", true], ["/boats/bow", "Linked worktrees", "bow", "", false], ["/boats/gone", "Linked worktrees", "gone", "missing", false]],
-        "conflicts": [["hull.txt", "", "hull.txt", "lines", false], ["keel.png", "", "keel.png", "", false]]
+        "conflicts": [["hull.txt", "", "hull.txt", "lines", false], ["keel.png", "", "keel.png", "", false], ["mast.txt", "", "mast.txt", "staged", false]],
+        "checks": [["1", "", "Build · test", "page again failed", false], ["2", "", "Build · lint", "page", false]]
     })
     function fill(text: string) {
         clear()

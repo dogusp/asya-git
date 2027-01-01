@@ -5,7 +5,7 @@ use core::pin::Pin;
 use std::path::PathBuf;
 
 use asya_for_git_core::{Checkout, Command, Repo, Switch};
-use asya_for_git_model::{BranchName, Failure, FailureKind, Owner, RemoteRepository, Revision, TagName};
+use asya_for_git_model::{BranchName, Failure, FailureKind, Owner, RemoteName, RemoteRepository, Revision, TagName};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 use tokio_util::sync::CancellationToken;
@@ -156,10 +156,13 @@ fn free_folder(typed: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// What is said after a fork, and what sends the branch there.
-fn forked(fork: &RemoteRepository, branch: Option<BranchName>) -> (String, Option<Command>) {
-    let words = format!("Forked to {}/{}. Pushing goes there from now on.", fork.owner, fork.name);
-    (words, branch.map(|branch| Command::Push { branch, without_hooks: false }))
+fn no_account() -> Failure {
+    Failure::with_details(FailureKind::Unknown, "Sign in to the service of this repository first: a fork is made there.")
+}
+
+/// What sends the branch to the fork: one that follows none is published there. `origin` leads to the fork then.
+fn sends(branch: BranchName, follows: bool) -> Command {
+    if follows { Command::Push { branch, without_hooks: false } } else { Command::Publish(RemoteName::origin(), branch) }
 }
 
 fn begins_at(repo: &Repo, start: &str) -> String {
@@ -235,7 +238,7 @@ impl qobject::GitForm {
     fn read_owners(self: Pin<&mut Self>, repo: Repo) {
         let thread = self.qt_thread();
         let question = async move {
-            let (Some(core), Some(account)) = (open::core(), repo.account()) else { return Err(Failure::new(FailureKind::SignIn(String::new()))) };
+            let (Some(core), Some(account)) = (open::core(), repo.account()) else { return Err(no_account()) };
             core.owners(&account).await
         };
         self.rust_mut().asking.ask(thread, question, |object, answer: Result<Vec<Owner>, Failure>| {
@@ -367,7 +370,9 @@ impl qobject::GitForm {
         let work = move |stop: CancellationToken| async move {
             let answer = repo.fork(Some(&owner), stop).await;
             if let Ok(fork) = &answer {
-                let (words, push) = forked(fork, repo.branch());
+                let words = format!("Forked to {}/{}. Pushing goes there from now on.", fork.owner, fork.name);
+                let follows = repo.status().is_some_and(|status| status.upstream.is_some());
+                let push = repo.branch().map(|branch| sends(branch, follows));
                 let banner = Banner::new(Notice::Done, words);
                 notices::show(match push {
                     Some(push) => banner.with_action("Push", std::sync::Arc::new(move || doing::run_in(repo.clone(), push.clone()))),
@@ -400,6 +405,14 @@ mod tests {
         let taken = ["v1".to_owned()];
         assert_eq!(tag("v 2", &taken).map(|name| name.to_string()), Ok("v-2".to_owned()));
         assert_eq!([tag("v1", &taken), tag("  ", &taken)], [Err("There is a tag of this name already."), Err("")]);
+    }
+
+    #[test]
+    fn a_branch_goes_to_the_fork_whether_it_follows_one_or_not() {
+        let bow = BranchName::new("bow").unwrap();
+        assert_eq!(sends(bow.clone(), true), Command::Push { branch: bow.clone(), without_hooks: false });
+        assert_eq!(sends(bow.clone(), false), Command::Publish(RemoteName::origin(), bow));
+        assert!(told(&no_account()).starts_with("Sign in to"));
     }
 
     #[test]

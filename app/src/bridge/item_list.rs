@@ -237,18 +237,22 @@ impl qobject::ItemList {
         self.rust_mut().asking.ask(thread, items::read(of, repo, subject), |mut object, answer| {
             let mut this = object.as_mut().rust_mut();
             this.loading = false;
+            // After a failure the user says when.
+            let mut again = None;
             match answer {
-                Ok((rows, is_partial)) => (this.all, this.partial) = (rows, is_partial),
+                Ok((rows, is_partial)) => {
+                    again = items::asks_again_after(&rows);
+                    (this.all, this.partial) = (rows, is_partial);
+                }
                 Err(failure) => {
                     this.needs_sign_in = items::needs_sign_in(&failure);
                     this.problem = QString::from(&told(&failure));
                 }
             }
-            let again = items::asks_again_after(&this.all);
             object.as_mut().show();
             if let Some(pause) = again {
                 let thread = object.qt_thread();
-                object.rust_mut().asking.ask(thread, tokio::time::sleep(pause), |object, ()| object.read());
+                object.rust_mut().asking.ask(thread, async move { tokio::time::sleep(pause).await }, |object, ()| object.read());
             }
         });
     }

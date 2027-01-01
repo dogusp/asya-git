@@ -8,8 +8,8 @@ use std::{
 
 use asya_for_git_core::{BranchList, BranchRow, Carry, Command, Delete, HistoryOf, Leaving, PullBranch, Repo, Side, Switch};
 use asya_for_git_model::{
-    BranchName, Change, Check, CheckState, ConflictSide, Failure, FailureKind, ObjectId, PullRequest, PullRequestState, RemoteName, Revision,
-    Upstream, Worktree, WorktreeState,
+    BranchName, Change, Check, CheckState, ConflictSide, Failure, FailureKind, ObjectId, PullRequest, PullRequestState, RemoteName,
+    Revision, Upstream, Worktree, WorktreeState,
 };
 
 use crate::{
@@ -221,7 +221,11 @@ fn of_check(check: Check) -> Item {
         CheckState::Failed => ("warning", "failed"),
     };
     let summary = Some(check.summary.trim().to_owned()).filter(|summary| !summary.is_empty());
-    let parts = [Some(state.to_owned()), check.seconds.map(|seconds| format!("took {}", lasting(seconds))), summary];
+    // Where it stands, or where it fell.
+    let goes_by_step = matches!(check.state, CheckState::Failed | CheckState::Running);
+    let step = check.steps.iter().find(|step| goes_by_step && step.state == check.state);
+    let state = step.map_or_else(|| state.to_owned(), |step| format!("{state} in the step \"{}\"", step.name));
+    let parts = [Some(state), check.seconds.map(|seconds| format!("took {}", lasting(seconds))), summary];
     let traits = [(check.page.is_some(), "page"), (check.can_run_again, "again"), (check.state == CheckState::Failed, "failed")];
     Item {
         group: "",
@@ -604,10 +608,11 @@ async fn check_out(repo: Repo, request: PullRequest) {
         return;
     }
     let text = "You have changes that are not committed. They can come along, or be put aside on this branch until you are back.";
-    let question = check_out_ways(&branch).into_iter().fold(Question::new("Take your changes with you?", text), |question, (words, command)| {
-        let repo = repo.clone();
-        question.way(words, move || doing::run_in(repo.clone(), command.clone()))
-    });
+    let question =
+        check_out_ways(&branch).into_iter().fold(Question::new("Take your changes with you?", text), |question, (words, command)| {
+            let repo = repo.clone();
+            question.way(words, move || doing::run_in(repo.clone(), command.clone()))
+        });
     questions::ask(question.of(repo.id()));
 }
 
@@ -706,7 +711,7 @@ pub(crate) fn sign_in() {
 
 #[cfg(test)]
 mod tests {
-    use asya_for_git_model::{ChangeKind, Conflict, Head, RefName, RepoPath, Tracking};
+    use asya_for_git_model::{ChangeKind, CheckStep, Conflict, Head, RefName, RepoPath, Tracking};
 
     use super::*;
 
@@ -807,11 +812,16 @@ mod tests {
 
     #[test]
     fn the_worst_check_comes_first_and_says_how_it_stands() {
-        let all = vec![check("lint", CheckState::Passed, true), check("test", CheckState::Failed, true), check("lint", CheckState::Passed, true)];
+        let all =
+            vec![check("lint", CheckState::Passed, true), check("test", CheckState::Failed, true), check("lint", CheckState::Passed, true)];
         let rows = of_checks(all);
         assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["Build · test", "Build · lint"]);
         assert_eq!((rows[0].note.as_str(), rows[0].traits.as_slice()), ("failed · took 2 minutes", ["again", "failed"].as_slice()));
         assert_eq!(asks_again_after(&rows), None);
+        let step = |name: &str, state| CheckStep { name: name.into(), state, seconds: None };
+        let steps = vec![step("Compile", CheckState::Passed), step("Link", CheckState::Failed)];
+        let fell = of_check(Check { steps, ..check("test", CheckState::Failed, false) });
+        assert_eq!(fell.note, "failed in the step \"Link\" · took 2 minutes");
         assert!(asks_again_after(&of_checks(vec![check("test", CheckState::Running, false)])).is_some());
     }
 

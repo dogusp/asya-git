@@ -184,6 +184,9 @@ While a foldout is open the toolbar still works: one click goes to the next one.
 - A new worktree goes beside the main one, as `lamp-longer-bow`.
 - In a rebase the sides are called "Keep the other branch" and "Take your commit". "Go on" takes files without conflict marks as solved; the core asks about the others.
 - A bisect or patches from mails are only shown, and go on in the terminal. At most ten pages of pull requests are read.
+- Checks open as a dialog, not beside: the worst first, each with the step that runs or failed; its page has the rest. They are asked about again every 15 seconds while one runs.
+- A branch at the remote is offered for deletion only if it has the same name as the local one: `bow` that follows `origin/main` must never offer to delete `main`.
+- A lock's reason is optional.
 
 ## 5. Dialogs
 

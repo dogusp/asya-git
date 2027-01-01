@@ -18,7 +18,7 @@ Foldout {
     name: "Worktrees"
     initialFocusItem: search.input
     Component.onCompleted: {
-        items.load("worktrees")
+        items.load("worktrees", "")
         pane.currentIndex = items.first
     }
 
@@ -109,10 +109,18 @@ Foldout {
             }
             MenuItem {
                 objectName: "worktreeLock"
-                text: rowMenu.isLocked ? "Unlock" : "Lock, so that it stays"
+                text: rowMenu.isLocked ? "Unlock" : "Lock…"
                 enabled: !rowMenu.isMain
                 reason: "The main worktree always stays"
-                onTriggered: foldout.act(rowMenu.key, rowMenu.isLocked ? "unlock" : "lock")
+                onTriggered: {
+                    if (rowMenu.isLocked) {
+                        foldout.act(rowMenu.key, "unlock")
+                        return
+                    }
+                    const key = rowMenu.key
+                    foldout.close()
+                    Repository.want("lock-worktree", key)
+                }
             }
             MenuItem {
                 objectName: "worktreeClean"
@@ -145,6 +153,6 @@ Foldout {
         kind: Note.Problem
         text: items.problem
 
-        Button { small: true; text: "Try again"; onClicked: items.load("worktrees") }
+        Button { small: true; text: "Try again"; onClicked: items.load("worktrees", "") }
     }
 }
