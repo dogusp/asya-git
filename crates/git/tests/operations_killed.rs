@@ -1,0 +1,310 @@
+//! The app is killed at every step of an operation, and the disk is full at every step.
+//!
+//! A step is a run of git that changes something. The app runs in a process of its own (this program once more, with only [`the_app`] in it), and the git it
+//! is given is a script that counts the steps and starts the real one. At the chosen step the script
+//! - kills the app before git begins, or right after git is done. What the app does itself between two steps is done then, or not begun;
+//! - or lets git write files only up to a size that is smaller than the files here (`ulimit -f`). A write then ends in the middle with an error, as on a full
+//!   disk. The app goes on and has to put things in order.
+//!
+//! In one more round the limit is on the app itself, and so on everything it writes and starts.
+//!
+//! This proves that no content gets lost when the app ends at such a place or a large file can't be written. It does not prove what a crash of the whole system
+//! does to files that did not reach the disk yet, nor what happens when git itself is killed in the middle. And the limit is not in all a full disk: small
+//! files, such as refs and the index, can still be written.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a failing step of a test is a failing test")]
+#![allow(clippy::print_stdout, reason = "so the app that is killed tells the test how it ended")]
+
+mod common;
+
+use std::{collections::HashMap, env, fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
+
+use asya_for_git_git::{Carry, CommitRequest, Control, Git, Gone, Install, MergeKind, Repository, ResetKind, Side, Switch};
+use asya_for_git_model::{Failure, RefName};
+use common::{Boat, Harbour, branch, changes, chosen, look, object, open, path, read, request, status, trash};
+
+const FOLDER: &str = "KILLED_FOLDER";
+const WHAT: &str = "KILLED_WHAT";
+/// What the app says if it was not killed.
+const DONE: &str = "the operation is done";
+const REFUSED: &str = "the operation is refused";
+/// More steps than any operation has.
+const STEPS: usize = 80;
+
+/// Counts the runs that change something: only those that read begin with `--no-pager`. The unit of `ulimit -f` is 512 bytes in some shells and 1024 in others.
+const GIT: &str = r#"#!/bin/sh
+case "$1" in --no-pager) exec "$KILLED_GIT" "$@";; esac
+read -r count <"$KILLED_FOLDER/count"
+count=$((count + 1))
+echo "$count" >"$KILLED_FOLDER/count"
+if [ "$count" != "$KILLED_AT" ]; then exec "$KILLED_GIT" "$@"; fi
+case "$KILLED_HOW" in
+before) kill -9 "$PPID" ;;
+after) "$KILLED_GIT" "$@"; kill -9 "$PPID" ;;
+full) trap '' XFSZ; ulimit -f 32; exec "$KILLED_GIT" "$@" ;;
+esac
+"#;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Amend,
+    ReplaceStash,
+    SwitchWithStash,
+    Unstash,
+    HardReset,
+    TakeBackReset,
+    Merge,
+    Solve,
+    GiveUp,
+    CherryPickElsewhere,
+    Rebase,
+    Discard,
+    DiscardLines,
+}
+
+const ALL: [What; 13] = [
+    What::Amend,
+    What::ReplaceStash,
+    What::SwitchWithStash,
+    What::Unstash,
+    What::HardReset,
+    What::TakeBackReset,
+    What::Merge,
+    What::Solve,
+    What::GiveUp,
+    What::CherryPickElsewhere,
+    What::Rebase,
+    What::Discard,
+    What::DiscardLines,
+];
+
+/// 64 KB of letters in no order, so that an object of git is larger than the limit too.
+fn large(name: &str) -> String {
+    let mut state = name.bytes().fold(0x9E37_79B9_7F4A_7C15_u64, |state, byte| (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3));
+    let mut text = format!("{name}\n");
+    for count in 0..64 * 1024 {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let letter = char::from(33 + u8::try_from((state >> 33) % 94).unwrap());
+        text.push(if count % 100 == 99 { '\n' } else { letter });
+    }
+    text.push('\n');
+    text
+}
+
+fn side() -> RefName {
+    RefName::new("refs/heads/side").unwrap()
+}
+
+/// `main` and `side` each have commits of their own, and there is work of every kind.
+async fn prepare(harbour: &Harbour, what: What) -> Boat {
+    let boat = harbour.init("boat", &[]);
+    for name in ["both", "work", "staged", "other"] {
+        boat.write(name, large(name));
+    }
+    boat.commit("One");
+    boat.git(&["branch", "side"]);
+    boat.write("both", large("both of main"));
+    boat.write("main", large("main"));
+    boat.commit("Main");
+    boat.git(&["checkout", "-q", "side"]);
+    let fits = [What::Merge, What::CherryPickElsewhere, What::Rebase].contains(&what);
+    let changed = if fits { "other" } else { "both" };
+    boat.write(changed, large("changed in side"));
+    boat.write("side", large("side"));
+    boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    boat.write(".git/info/exclude", ".env\n");
+    boat.write(".env", "secret\n");
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    match what {
+        What::Rebase => return boat,
+        What::Solve | What::GiveUp => {
+            repository.merge(&side(), &boat.id("side"), MergeKind::Merge, true, &control).await.unwrap();
+            boat.write("both", large("half solved"));
+            return boat;
+        }
+        What::ReplaceStash => {
+            boat.write("work", large("older work"));
+            repository.stash(false, &control).await.unwrap();
+        }
+        _ => {}
+    }
+    boat.write("work", format!("{}more\nand more\n", large("work")));
+    if what != What::Merge {
+        // Git begins no merge with something in the index.
+        boat.write("staged", large("only in the index"));
+        boat.git(&["add", "staged"]);
+    }
+    boat.write("staged", large("on the disk"));
+    boat.write("new", large("new"));
+    if what == What::Unstash {
+        repository.stash(false, &control).await.unwrap();
+    } else if what == What::TakeBackReset {
+        repository.reset(&boat.id("main^"), &boat.id("main"), ResetKind::Hard, &control).await.unwrap();
+    }
+    boat
+}
+
+async fn act(repository: &Repository, boat: &Boat, folder: &Path, what: What) -> Result<(), Failure> {
+    let control = Control::default();
+    let (head, tip) = (boat.id("HEAD"), boat.id("side"));
+    let to_trash = trash(folder.join("trash"));
+    let gone = Gone::Trash(&to_trash);
+    let carry = Carry::Stash { replace: false };
+    match what {
+        What::Amend => {
+            let wanted = request(repository, "Other", &["staged", "new"]).await;
+            repository.commit(&CommitRequest { amend: true, ..wanted }, &control).await.map(|_| ())
+        }
+        What::ReplaceStash => repository.stash(true, &control).await.map(|_| ()),
+        What::SwitchWithStash => repository.switch(&Switch::Branch(branch("side")), carry, &control).await.map(|_| ()),
+        What::Unstash => {
+            let stash = repository.stashes().await?.remove(0).commit;
+            repository.unstash(&stash, &control).await.map(|_| ())
+        }
+        What::HardReset => repository.reset(&boat.id("HEAD^"), &head, ResetKind::Hard, &control).await.map(|_| ()),
+        What::TakeBackReset => {
+            let number = repository.undos().await?.remove(0).number;
+            repository.take_back(number, &control).await.map(|_| ())
+        }
+        What::Merge => repository.merge(&side(), &tip, MergeKind::Merge, true, &control).await.map(|_| ()),
+        What::Solve => repository.solve_with(&path("both"), Side::Theirs, &control).await.map(|_| ()),
+        What::GiveUp => repository.give_up(&control).await.map(|_| ()),
+        What::CherryPickElsewhere => repository.cherry_pick(&[head], Some((&branch("side"), carry)), &control).await.map(|_| ()),
+        What::Rebase => repository.rebase(&object(&tip), &control).await.map(|_| ()),
+        What::Discard => {
+            let files = changes(repository, &["work", "staged", "new"]).await;
+            let done = repository.discard(&files, gone, &control).await?;
+            done.failure.map_or(Ok(()), Err)
+        }
+        What::DiscardLines => {
+            let change = changes(repository, &["work"]).await.remove(0);
+            let (diff, lines) = chosen(repository, &change, &["more"]).await;
+            let done = repository.discard_lines(&diff, &lines, gone, &control).await?;
+            done.failure.map_or(Ok(()), Err)
+        }
+    }
+}
+
+/// No test of its own: the app that the tests below start and kill. Without their word it does nothing.
+#[tokio::test]
+async fn the_app() {
+    let (Some(folder), Ok(what)) = (env::var_os(FOLDER), env::var(WHAT)) else { return };
+    let folder = Path::new(&folder);
+    let what = *ALL.iter().find(|known| format!("{known:?}") == what).unwrap();
+    let harbour = Harbour::at(folder);
+    let boat = harbour.boat("boat");
+    let git = Git::find(Install { program: Some(folder.join("git")), ..harbour.install() }).await.unwrap();
+    let repository = open(&git, &boat.root).await;
+    let ended = act(&repository, &boat, folder, what).await;
+    println!("{}: {ended:?}", if ended.is_ok() { DONE } else { REFUSED });
+}
+
+/// Runs the app, and gives what it said and how many steps there were. Without `at` the limit is on the app itself.
+fn run(harbour: &Harbour, git: &Path, what: What, at: Option<(usize, &str)>) -> (String, usize) {
+    let folder = harbour.path("");
+    fs::write(folder.join("count"), "0\n").unwrap();
+    fs::write(folder.join("git"), GIT).unwrap();
+    fs::set_permissions(folder.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let this = env::current_exe().unwrap();
+    let mut command = if at.is_some() {
+        Command::new(this)
+    } else {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "trap '' XFSZ; ulimit -f 32; exec \"$0\" \"$@\""]).arg(this);
+        shell
+    };
+    let (step, how) = at.unwrap_or((0, "never"));
+    command.args(["--exact", "the_app", "--nocapture", "--test-threads=1"]);
+    command.env(FOLDER, &folder).env(WHAT, format!("{what:?}")).env("KILLED_GIT", git);
+    let output = command.env("KILLED_AT", step.to_string()).env("KILLED_HOW", how).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    let is_killed = output.status.code().is_none();
+    let has_ended = said.contains(DONE) || said.contains(REFUSED);
+    assert!(is_killed || has_ended, "{what:?} {at:?}: {said}{}", String::from_utf8_lossy(&output.stderr));
+    (said, fs::read_to_string(folder.join("count")).unwrap().trim().parse().unwrap())
+}
+
+/// The files that are there, by their names.
+fn files(boat: &Boat) -> HashMap<String, Vec<u8>> {
+    let entries = fs::read_dir(&boat.root).unwrap().map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_file());
+    entries.map(|entry| (entry.file_name().into_string().unwrap(), fs::read(entry.path()).unwrap())).collect()
+}
+
+/// One round on a repository of its own. False if the operation has no such step.
+async fn round(git: &Path, what: What, at: Option<(usize, &str)>) -> bool {
+    let harbour = Harbour::new();
+    let boat = prepare(&harbour, what).await;
+    let trash = harbour.path("trash");
+    let mut known = HashMap::new();
+    let before = look(&boat, &trash, &mut known);
+    let (head, were) = (boat.id("HEAD"), files(&boat));
+    let (said, steps) = run(&harbour, git, what, at);
+    let place = format!("{what:?} {at:?}: {said}");
+    if at.is_some_and(|(step, _)| steps < step) {
+        assert!(said.contains(DONE), "{place}");
+        return false;
+    }
+    let now = look(&boat, &trash, &mut known);
+    let lost: Vec<_> = before.contents.difference(&now.contents).map(|lost| String::from_utf8_lossy(&lost[..lost.len().min(40)])).collect();
+    assert!(lost.is_empty(), "{place} lost {lost:?}");
+    assert!(before.commits.iter().all(|id| now.objects.contains(id)), "{place} lost a commit");
+    assert_eq!(read(&boat, ".env"), "secret\n", "{place}");
+    let is_whole = [What::ReplaceStash, What::SwitchWithStash, What::DiscardLines].contains(&what);
+    if at.is_none() && what == What::DiscardLines {
+        // The rest of the file is too large to be written, so it must not have been begun in the place of the file.
+        assert!(said.contains(REFUSED), "{place}");
+    }
+    if (at.is_some() || what == What::DiscardLines) && is_whole && said.contains(REFUSED) {
+        // With the limit on one step the way back is free, and chosen lines need no way back. "Refused" has to mean that nothing has changed.
+        assert!(boat.id("HEAD") == head && files(&boat) == were, "{place} left something else");
+    }
+    // The next run of the app can work with what it finds.
+    let repository = harbour.open(&boat).await;
+    if status(&repository).await.operation.is_some() {
+        repository.give_up(&Control::default()).await.unwrap_or_else(|failure| panic!("{place}: {failure:?}"));
+    }
+    true
+}
+
+async fn at_every_step(what: What) {
+    let git = Harbour::new().git().await.program().to_path_buf();
+    for how in ["before", "after", "full"] {
+        let mut step = 1;
+        while round(&git, what, Some((step, how))).await {
+            step += 1;
+            assert!(step < STEPS, "{what:?} has more steps than any operation should");
+        }
+        assert!(step > 1, "{what:?} has no step, so the script was not asked");
+    }
+    round(&git, what, None).await;
+}
+
+macro_rules! every {
+    ($($name:ident: $what:ident,)*) => {
+        $(
+            #[tokio::test]
+            async fn $name() {
+                at_every_step(What::$what).await;
+            }
+        )*
+    };
+}
+
+every! {
+    an_amend: Amend,
+    a_stash_that_replaces_one: ReplaceStash,
+    a_switch_with_a_stash: SwitchWithStash,
+    a_stash_that_comes_back: Unstash,
+    a_hard_reset: HardReset,
+    a_reset_that_is_taken_back: TakeBackReset,
+    a_merge: Merge,
+    a_solved_conflict: Solve,
+    a_merge_that_is_given_up: GiveUp,
+    commits_copied_to_another_branch: CherryPickElsewhere,
+    a_rebase: Rebase,
+    discarded_files: Discard,
+    discarded_lines: DiscardLines,
+}

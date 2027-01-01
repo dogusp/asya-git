@@ -6,6 +6,8 @@ mod common;
 
 use std::time::Duration;
 
+#[cfg(unix)]
+use asya_for_git_git::{Asking, Git, Install};
 use asya_for_git_git::{Carry, Control, Gone, MergeKind, ResetKind, Switch};
 use asya_for_git_model::{Failure, FailureKind, RefName};
 use common::{Harbour, branch, commit, kind, object, read, request, status, trash};
@@ -136,4 +138,38 @@ async fn a_folder_that_may_not_be_written() {
     boat.write("folder/a", "3\n");
     commit(&repository, "Three", &["folder/a"]).await.unwrap();
     assert!(repository.merge_preview(&object(&first), &object(&boat.id("HEAD"))).await.is_ok());
+}
+
+/// A hook of the repository runs with every commit and merge here. It learns nothing of a sign-in, and it sees what the user has in the environment.
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_of_local_work_get_no_way_to_a_sign_in() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    boat.git(&["checkout", "-q", "-b", "side"]);
+    boat.write("b", "side\n");
+    let side = boat.commit("Side");
+    boat.git(&["checkout", "-q", "main"]);
+    for name in ["pre-commit", "pre-merge-commit"] {
+        common::hook(&boat, name, &format!("env >.git/seen-{name}"));
+    }
+    boat.write("a", "2\n");
+    let install = Install { of_the_user: vec![("BOAT_OF_THE_USER".into(), Some("lamp".into()))], ..harbour.install() };
+    let repository = common::open(&Git::find(install).await.unwrap(), &boat.root).await;
+    let asking =
+        Asking { helper: "/nowhere/helper".into(), address: "address-of-the-app".into(), key: "one-time".into(), settings: Vec::new() };
+    let control = Control { asking: Some(asking), ..Control::default() };
+    let wanted = request(&repository, "Two", &["a"]).await;
+    repository.commit(&wanted, &control).await.unwrap();
+    let name = RefName::new("refs/heads/side").unwrap();
+    repository.merge(&name, &side, MergeKind::Merge, true, &control).await.unwrap();
+    for name in ["pre-commit", "pre-merge-commit"] {
+        let seen = read(&boat, &format!(".git/seen-{name}"));
+        assert!(seen.contains("BOAT_OF_THE_USER=lamp"), "{name}");
+        for ours in ["address-of-the-app", "one-time", "/nowhere/helper"] {
+            assert!(!seen.contains(ours), "{name} {ours}");
+        }
+    }
 }

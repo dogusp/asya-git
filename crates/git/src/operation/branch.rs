@@ -232,7 +232,11 @@ impl Course<'_> {
             },
             _ => (None, None),
         };
-        let staged = self.staged_tree().await?;
+        // After a stash the index is that of the commit.
+        let staged = match (&stash, &from) {
+            (Some(_), Some(from)) => from.clone(),
+            _ => self.staged_tree().await?,
+        };
         let command = self.command("switch").options(&["--no-guess", "--progress"]);
         let command = match name {
             Some(name) => command.value(name),
@@ -240,7 +244,7 @@ impl Course<'_> {
         };
         let ended = self.hooked(command).await;
         let head = self.status().await?.head;
-        let busy = if stash.is_some() { &[][..] } else { &busy };
+        let busy: &[RepoPath] = if stash.is_some() { &[] } else { &busy };
         // `post-checkout` can fail, and git with it, but by then the branch is checked out.
         let failure = if head.branch() == name && head.commit() == Some(&target) {
             let Some(failure) = self.half_written(ended.as_ref().ok(), from.as_ref(), &target, busy).await? else {

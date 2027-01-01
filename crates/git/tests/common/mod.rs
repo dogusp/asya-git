@@ -23,7 +23,8 @@ use tempfile::TempDir;
 
 /// A folder with a configuration of its own, and repositories in it.
 pub(crate) struct Harbour {
-    folder: TempDir,
+    folder: PathBuf,
+    _goes_with_it: Option<TempDir>,
 }
 
 /// One repository, driven like in a terminal.
@@ -43,12 +44,17 @@ impl Harbour {
         )
         .unwrap();
         fs::write(folder.path().join("system"), "").unwrap();
-        Self { folder }
+        Self { folder: folder.path().to_path_buf(), _goes_with_it: Some(folder) }
+    }
+
+    /// One that another process has made.
+    pub(crate) fn at(folder: &Path) -> Self {
+        Self { folder: folder.to_path_buf(), _goes_with_it: None }
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
         // Git gives the real path; the temporary folder of macOS is behind a link. On Windows the real path would have another form than that of Git.
-        let folder = self.folder.path();
+        let folder = &self.folder;
         if cfg!(windows) { folder.join(name) } else { folder.canonicalize().unwrap().join(name) }
     }
 

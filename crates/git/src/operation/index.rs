@@ -15,7 +15,7 @@ use super::{Course, listed, portions};
 use crate::{
     bytes::{self, Malformed},
     failure::of_system,
-    run::Command,
+    run::{Command, Raw},
 };
 
 /// What stands in a tree or an index under a name: a mode and an object. None for nothing.
@@ -186,7 +186,7 @@ impl Course<'_> {
     }
 
     /// After a change of the working tree was cut off or failed in the middle, git has let go of its lock but may have written some files already. Each that stands on the disk
-    /// exactly as the new commit has it, and only such a one, goes back to what the old commit has. `busy` had changes of the user before.
+    /// exactly as the new commit has it or is cut off in it, and only such a one, goes back to what the old commit has. `busy` had changes of the user before.
     pub(super) async fn put_back(&self, from: Option<&ObjectId>, to: &ObjectId, busy: &[RepoPath]) -> Result<(), Failure> {
         let Some(root) = self.repository.layout().root.clone() else { return Ok(()) };
         let old = from.map_or_else(|| self.repository.layout().objects.empty_tree(), |id| Revision::Object(id.clone()));
@@ -199,6 +199,11 @@ impl Course<'_> {
         let left_out = self.left_out().await?;
         names.retain(|name| left_out.binary_search(name).is_err());
         let differ = self.differ_from(to).await?;
+        // Most are as they were when git stops early. They need no look at what is in them.
+        let touched = match from {
+            Some(from) if !differ.is_empty() => self.differ_from(from).await?,
+            _ => differ.clone(),
+        };
         let (before, after) = (self.entries(from, &names).await?, self.entries(Some(to), &names).await?);
         let mut back = HashMap::new();
         for name in names {
@@ -206,7 +211,9 @@ impl Course<'_> {
             let (Some(was), Some(is)) = (before.get(&name), after.get(&name)) else { continue };
             let Some(place) = bytes::in_folder(&root, &name) else { continue };
             let there = place.symlink_metadata().is_ok_and(|found| !found.is_dir());
-            if is_file(is) && there && differ.binary_search(&name).is_err() {
+            let is_whole = differ.binary_search(&name).is_err();
+            let is_gits = is_whole || (touched.binary_search(&name).is_ok() && self.is_begun(to, &name, &place).await);
+            if is_file(is) && there && is_gits {
                 std::fs::remove_file(&place).map_err(|error| of_system(&place, &error))?;
                 back.insert(name, was.clone());
             } else if is_file(was) && place.symlink_metadata().is_err() {
@@ -217,6 +224,14 @@ impl Course<'_> {
         self.put_entries(&back).await?;
         let files: Vec<_> = back.into_iter().filter(|(_, entry)| entry.as_ref().is_some_and(|(mode, _)| *mode != SUBMODULE)).collect();
         self.write_files(&files.into_iter().map(|(name, _)| name).collect::<Vec<_>>()).await
+    }
+
+    /// Whether a file is only the beginning of what a commit has there, with its line ends and filters: git could not write more, as the disk was full.
+    async fn is_begun(&self, commit: &ObjectId, name: &RepoPath, place: &Path) -> bool {
+        let object = [commit.as_str().as_bytes(), b":", name.as_bytes()].concat();
+        let whole = self.repository.command("cat-file").option("--filters").value(&Raw(&object)).done().await;
+        let begun = if place.symlink_metadata().is_ok_and(|found| found.is_file()) { std::fs::read(place).ok() } else { None };
+        whole.ok().zip(begun).is_some_and(|(whole, begun)| whole.stdout.starts_with(&begun))
     }
 
     /// The files that do not stand on the disk as a commit has them, in order. New ones are not among them.
