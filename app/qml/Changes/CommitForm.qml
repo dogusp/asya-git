@@ -38,7 +38,7 @@ FocusScope {
             person.text = ""
     }
 
-    implicitHeight: top.height + fields.height + foot.height
+    implicitHeight: edge.height + fields.height + foot.height
     height: Math.min(implicitHeight, Math.max(foot.height, mostHeight))
 
     Connections {
@@ -59,7 +59,7 @@ FocusScope {
         color: Theme.window
     }
     Rectangle {
-        id: top
+        id: edge
 
         width: parent.width
         height: Theme.borderWidth
@@ -68,7 +68,7 @@ FocusScope {
     Flickable {
         id: flick
 
-        anchors { left: parent.left; right: parent.right; top: top.bottom; bottom: foot.top }
+        anchors { left: parent.left; right: parent.right; top: edge.bottom; bottom: foot.top }
         contentHeight: fields.height
         boundsBehavior: Flickable.StopAtBounds
         acceptedButtons: Qt.NoButton

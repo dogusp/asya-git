@@ -293,8 +293,6 @@ mod tests {
             of_the_frame().without_handler(),
             [
                 C::Settings,
-                C::Find,
-                C::History,
                 C::Worktrees,
                 C::Branches,
                 C::ViewAtService,
@@ -306,7 +304,6 @@ mod tests {
                 C::RenameBranch,
                 C::DeleteBranch,
                 C::UpdateFromDefault,
-                C::CompareToBranch,
                 C::Merge,
                 C::SquashAndMerge,
                 C::Rebase,

@@ -3,11 +3,11 @@
 
 use std::{collections::HashSet, path::PathBuf};
 
-use asya_for_git_core::{ChangeRow, Command, Ignored, Repo, Tick};
-use asya_for_git_model::{ChangeKind, RepoPath, Status};
+use asya_for_git_core::{ChangeRow, Command, DiffView, Ignored, Repo, Tick};
+use asya_for_git_model::{ChangeKind, RepoPath};
 
 use crate::{
-    commands::{CommandId, Handler, State, Table},
+    commands::{CommandId, Handler, Table},
     desk,
     doing::{self, files},
     notices, open,
@@ -193,6 +193,46 @@ pub(crate) fn discard(repo: Repo, paths: Vec<RepoPath>) {
     );
 }
 
+/// Discards changed lines of the diff that is shown, after the question if the settings want it.
+pub(crate) fn discard_lines(repo: Repo, view: &DiffView, picked: Vec<(usize, Vec<usize>)>) {
+    let lines = by_hunk(repo.chosen_lines(view).len(), picked);
+    let count: usize = lines.iter().map(Vec::len).sum();
+    if count == 0 {
+        return;
+    }
+    let (command, name) = (view.discard(lines), view.file().path.file_name());
+    if !desk::settings().prompts.discard_changes {
+        doing::run_in(repo, command);
+        return;
+    }
+    notices::action_begins();
+    let id = repo.id();
+    let what = if count == 1 { "1 changed line".to_owned() } else { format!("{count} changed lines") };
+    questions::ask(
+        Question::new(
+            format!("Discard {what} of {name}?"),
+            "The file as it is now goes to the trash first. Where there is none, you are asked again before anything is lost.",
+        )
+        .deleting("Discard", move || doing::run_in(repo.clone(), command.clone()))
+        .with_never_again(|settings| settings.prompts.discard_changes = false)
+        .of(id),
+    );
+}
+
+/// The places of the lines for each hunk of a diff with so many, in order.
+fn by_hunk(hunks: usize, picked: Vec<(usize, Vec<usize>)>) -> Vec<Vec<usize>> {
+    let most = picked.iter().map(|(hunk, _)| hunk + 1).max().unwrap_or_default();
+    let mut all = vec![Vec::new(); hunks.max(most)];
+    for (hunk, lines) in picked {
+        all[hunk].extend(lines);
+    }
+    for lines in &mut all {
+        lines.sort_unstable();
+        lines.dedup();
+    }
+    all
+}
+
 fn discard_words(paths: &[RepoPath]) -> (String, String) {
     let title = match paths {
         [one] => format!("Discard the changes of {}?", one.file_name()),
@@ -244,19 +284,6 @@ fn discard_all() {
     let Some((repo, status)) = open::repo().and_then(|repo| repo.status().map(|status| (repo, status))) else { return };
     let paths = status.changes.iter().map(|change| change.path.clone()).collect();
     discard(repo, paths);
-}
-
-/// Whether they make sense now.
-pub(crate) fn states(status: Option<&Status>) -> [(CommandId, State); 5] {
-    use CommandId as C;
-    let here = || if status.is_some() { State::on() } else { State::off("Open a repository first") };
-    let (discard, stash) = match status {
-        None => (here(), here()),
-        Some(status) if status.is_clean() => (State::off("Nothing has changed"), State::off("Nothing has changed")),
-        Some(status) if status.operation.is_some() => (State::on(), State::off("Something else waits to be finished first")),
-        Some(_) => (State::on(), State::on()),
-    };
-    [(C::DiscardAll, discard), (C::StashAll, stash), (C::FilterChanges, here()), (C::GoToSummary, here()), (C::Changes, here())]
 }
 
 #[cfg(test)]
@@ -346,10 +373,8 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_discarded_where_nothing_changed() {
-        assert!(states(None).iter().all(|(_, state)| !state.is_on()));
-        let head = asya_for_git_model::Head::Unborn(asya_for_git_model::BranchName::new("main").unwrap());
-        let status = Status { head, upstream: None, changes: Vec::new(), cut_off: None, operation: None };
-        assert_eq!(states(Some(&status)).map(|(_, state)| state.is_on()), [false, false, true, true, true]);
+    fn lines_are_given_for_each_hunk_in_order() {
+        assert_eq!(by_hunk(3, vec![(1, vec![4, 2]), (1, vec![2])]), [vec![], vec![2, 4], vec![]]);
+        assert_eq!(by_hunk(0, vec![(1, vec![0])]), [vec![], vec![0]]);
     }
 }

@@ -1,0 +1,193 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtTest
+import AsyaForGit
+
+// The tab "Changes": its list, the box for the next commit, what is put aside, and the page for when nothing changed.
+TestCase {
+    id: testCase
+
+    name: "Changes"
+    width: 1000
+    height: 760
+    visible: true
+    when: windowShown
+
+    function cleanup() {
+        ChangeList.reset()
+        CommitBox.reset()
+        Stashed.reset()
+        RemoteButton.reset()
+        Commands.reset()
+    }
+
+    Component { id: paneMaker; ChangesPane { width: 280; height: 740 } }
+    Component { id: pageMaker; ChangesPage { width: 700; height: 740 } }
+    Component { id: pastMaker; Item {} }
+    Component { id: sidebarMaker; RepositorySidebar { width: 280; height: 740; onAsked: (name) => tab = name } }
+
+    function make(maker, properties) {
+        const item = createTemporaryObject(maker, testCase, properties ?? {})
+        verify(item)
+        waitForRendering(item)
+        return item
+    }
+
+    // --- The list ---
+
+    function test_names_are_plain_text_and_are_read_out() {
+        const list = findChild(make(paneMaker), "changeList")
+        compare(list.count, 3)
+        const row = list.view.itemAtIndex(1)
+        compare(findChild(row, "changeName").text, "<b>keel</b>.rs")
+        compare(findChild(row, "changeName").textFormat, Text.PlainText)
+        compare(row.spoken, "src/<b>keel</b>.rs, renamed, before: src/old.rs, partly included")
+        compare(findChild(row, "changeBox").checkState, CheckBox.Half)
+    }
+    function test_a_long_name_stays_in_its_row() {
+        const list = findChild(make(paneMaker), "changeList")
+        const name = findChild(list.view.itemAtIndex(2), "changeName")
+        verify(name.truncated)
+        verify(name.mapToItem(list, name.width, 0).x < list.width)
+    }
+    function test_rows_are_chosen_and_included_by_key() {
+        const list = findChild(make(paneMaker), "changeList")
+        list.currentIndex = 0
+        list.view.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down, Qt.ShiftModifier)
+        keyClick(Qt.Key_Space)
+        keyClick(Qt.Key_A, Qt.ControlModifier)
+        compare(ChangeList.calls, ["choose 1 " + ListPane.Only, "choose 2 " + ListPane.Range, "toggle 2", "choose all"])
+    }
+    function test_a_click_on_the_box_does_not_choose_the_row() {
+        const list = findChild(make(paneMaker), "changeList")
+        mouseClick(findChild(list.view.itemAtIndex(2), "changeBox"))
+        compare(ChangeList.calls, ["include 2 true"])
+    }
+    function test_the_box_over_the_list_is_for_all() {
+        findChild(make(paneMaker), "includeAll").click()
+        compare(ChangeList.calls, ["include all true"])
+    }
+    function test_it_is_filtered_by_what_is_typed() {
+        const pane = make(paneMaker)
+        Commands.asked("filter-changes")
+        tryVerify(() => findChild(pane, "changeFilter").input.activeFocus)
+        keyClick(Qt.Key_B)
+        compare(ChangeList.calls, ["filter b false false false false"])
+    }
+
+    // --- The next commit ---
+
+    function test_a_commit_is_made_by_button_and_by_key() {
+        ChangeList.hidden = 2
+        const pane = make(paneMaker)
+        const button = findChild(pane, "commitButton")
+        verify(!button.enabled)
+        compare(button.reason, "Write a summary first")
+        Commands.asked("go-to-summary")
+        tryVerify(() => findChild(pane, "commitSummary").input.activeFocus)
+        keyClick(Qt.Key_Return, Qt.ControlModifier)
+        compare(CommitBox.calls, [])
+        keyClick(Qt.Key_B)
+        compare(CommitBox.draft, ["b", ""])
+        verify(button.enabled)
+        keyClick(Qt.Key_Return, Qt.ControlModifier)
+        mouseClick(button)
+        compare(CommitBox.calls, ["commit 2", "commit 2"])
+    }
+    function test_the_draft_is_there_again() {
+        CommitBox.draft = ["Longer bow", "It was short."]
+        const pane = make(paneMaker)
+        compare([findChild(pane, "commitSummary").text, findChild(pane, "commitDescription").text], ["Longer bow", "It was short."])
+        CommitBox.filled("", "")
+        compare(findChild(pane, "commitSummary").text, "")
+    }
+    function test_co_authors_come_and_go() {
+        const pane = make(paneMaker)
+        findChild(pane, "coAuthorAdd").click()
+        const field = findChild(pane, "coAuthorField")
+        verify(field.visible)
+        field.text = "Mara"
+        field.accepted()
+        compare(field.problem, "Write it as Name <address>")
+        field.text = "Mara Lind <mara@example.org>"
+        field.accepted()
+        compare([field.text, field.problem, CommitBox.coAuthors.length], ["", "", 1])
+        findChild(pane, "coAuthorRemove0").click()
+        compare(CommitBox.coAuthors.length, 0)
+    }
+    function test_warnings_and_the_last_commit_are_shown() {
+        CommitBox.warnings = ["main is protected, so these commits can't be pushed to it. Make a branch for them."]
+        CommitBox.lastSummary = "Longer bow"
+        CommitBox.lastWhen = "2 minutes ago"
+        const pane = make(paneMaker)
+        verify(findChild(pane, "commitWarning0").visible)
+        mouseClick(findChild(pane, "commitUndo"))
+        compare(CommitBox.calls, ["undo"])
+    }
+    function test_what_waits_can_be_given_up() {
+        CommitBox.waiting = true
+        mouseClick(findChild(make(paneMaker), "commitGiveUp"))
+        compare(CommitBox.calls, ["give up"])
+    }
+    function test_in_a_low_window_the_button_stays_in_sight() {
+        CommitBox.warnings = ["One.", "Two.", "Three.", "Four."]
+        const pane = make(paneMaker, { height: 360 })
+        const button = findChild(pane, "commitButton")
+        verify(button.mapToItem(pane, 0, button.height).y <= pane.height)
+        verify(findChild(pane, "changeList").height >= 2 * Theme.rowFile)
+    }
+
+    // --- The tabs ---
+
+    function test_the_other_tab_is_made_when_it_is_wanted() {
+        const sidebar = make(sidebarMaker, { history: pastMaker })
+        const past = findChild(sidebar, "historyPlace")
+        verify(!past.active)
+        findChild(sidebar, "commitSummary").text = "Longer bow"
+        findChild(sidebar, "sidebarTabs").asked(1)
+        verify(past.active && past.visible && !findChild(sidebar, "changesPane").visible)
+        findChild(sidebar, "sidebarTabs").asked(0)
+        compare(findChild(sidebar, "commitSummary").text, "Longer bow")
+    }
+
+    // --- Beside the list ---
+
+    function test_the_page_shows_what_there_is() {
+        const page = make(pageMaker)
+        compare(page.shows, "diff")
+        ChangeList.selected = 3
+        compare(findChild(page, "changesWords").text, "3 files selected")
+        ChangeList.clean = true
+        compare(page.shows, "nothing")
+        Stashed.show(true)
+        compare(page.shows, "stash")
+    }
+    function test_the_most_useful_step_is_the_first() {
+        ChangeList.clean = true
+        const page = make(pageMaker)
+        verify(!findChild(page, "stepRemote").visible)
+        verify(findChild(page, "stepEditor").wanted)
+        RemoteButton.kind = "push"
+        RemoteButton.action = "Push origin"
+        RemoteButton.usable = true
+        const step = findChild(page, "stepRemote")
+        verify(step.visible && step.wanted && !findChild(page, "stepEditor").wanted)
+        findChild(step, "stepButton").click()
+        compare(RemoteButton.calls, ["press"])
+    }
+    function test_what_is_put_aside_comes_back_or_goes() {
+        Stashed.there = true
+        Stashed.show(true)
+        const page = make(pageMaker)
+        mouseClick(findChild(page, "stashRestore"))
+        mouseClick(findChild(page, "stashDiscard"))
+        compare(Stashed.calls, ["restore", "discard"])
+        Stashed.inTheWay = "bow.rs has changes here too."
+        verify(!findChild(page, "stashRestore").enabled && findChild(page, "stashInTheWay").visible)
+        findChild(page, "stashClose").click()
+        verify(!Stashed.shown)
+    }
+}

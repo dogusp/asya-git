@@ -10,7 +10,7 @@ use cxx_qt_lib::QString;
 
 use crate::{
     desk::{self, News},
-    doing, open,
+    doing, open, possible,
     syncing::{self, Shown},
 };
 
@@ -145,8 +145,7 @@ impl qobject::RemoteButton {
         }
         let is_told = self.since.is_some_and(|since| since.elapsed() >= syncing::QUIET);
         let known = repo.as_ref().map(|repo| syncing::known(repo, is_told, self.is_offline));
-        let status = repo.as_ref().and_then(asya_for_git_core::Repo::status);
-        desk::set_commands(syncing::states(known.as_ref().and_then(|known| known.button.as_ref()), status.as_deref(), runs));
+        possible::look_again();
         let shown = known.as_ref().map_or_else(syncing::nothing, syncing::shown);
         if shown == self.shown {
             return;

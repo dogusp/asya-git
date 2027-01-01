@@ -462,6 +462,25 @@ FocusScope {
                     keys: "Shift+Space"
                     onTriggered: diff.toggle(rows.currentIndex, true)
                 }
+                MenuSeparator { visible: diff.choosable }
+                MenuItem {
+                    objectName: "discardLine"
+                    visible: diff.choosable
+                    danger: true
+                    enabled: (context.row?.picked ?? 0) > 0 || (context.row?.otherPicked ?? 0) > 0
+                    reason: "This line did not change"
+                    text: "Discard this line…"
+                    onTriggered: diff.discard(rows.currentIndex, false)
+                }
+                MenuItem {
+                    objectName: "discardHunk"
+                    visible: diff.choosable
+                    danger: true
+                    enabled: (context.row?.bar ?? 0) > 0
+                    reason: "Choose a line of it first"
+                    text: "Discard this part…"
+                    onTriggered: diff.discard(rows.currentIndex, true)
+                }
                 MenuSeparator { visible: context.row?.head ?? false }
                 MenuItem {
                     visible: context.row?.opens === "both" || context.row?.opens === "up"

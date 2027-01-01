@@ -11,14 +11,14 @@ FocusScope {
     readonly property bool clean: ChangeList.ready && ChangeList.clean
 
     function focusFilter() {
-        filter.input.forceActiveFocus(Qt.ShortcutFocusReason)
-        filter.selectAll()
+        search.input.forceActiveFocus(Qt.ShortcutFocusReason)
+        search.selectAll()
     }
     function focusSummary() {
         box.focusSummary()
     }
     function applyFilter() {
-        ChangeList.filter(filter.text, kinds.isNew, kinds.changed, kinds.removed, kinds.chosen)
+        ChangeList.filter(search.text, kinds.isNew, kinds.changed, kinds.removed, kinds.chosen)
     }
 
     QtObject {
@@ -41,20 +41,20 @@ FocusScope {
     }
     Connections {
         target: Commands
-        enabled: pane.visible
 
+        // After the window went to this tab, if it showed the other one.
         function onAsked(name) {
             if (name === "filter-changes")
-                pane.focusFilter()
+                Qt.callLater(pane.focusFilter)
             else if (name === "go-to-summary")
-                pane.focusSummary()
+                Qt.callLater(pane.focusSummary)
             else if (name === "stashed-changes")
                 Stashed.show(!Stashed.shown)
         }
     }
 
     SearchField {
-        id: filter
+        id: search
 
         objectName: "changeFilter"
         anchors { left: parent.left; leftMargin: Theme.space12; right: options.left; rightMargin: Theme.space4; top: parent.top; topMargin: Theme.space10 }
@@ -67,7 +67,7 @@ FocusScope {
         id: options
 
         objectName: "changeKinds"
-        anchors { right: parent.right; rightMargin: Theme.space8; verticalCenter: filter.verticalCenter }
+        anchors { right: parent.right; rightMargin: Theme.space8; verticalCenter: search.verticalCenter }
         glyph: "options"
         text: kinds.any ? "Which files are shown: some" : "Which files are shown: all"
         active: kinds.any
@@ -104,7 +104,7 @@ FocusScope {
         id: all
 
         objectName: "includeAll"
-        anchors { left: parent.left; leftMargin: Theme.space14; top: filter.bottom; topMargin: Theme.space4 }
+        anchors { left: parent.left; leftMargin: Theme.space14; top: search.bottom; topMargin: Theme.space4 }
         enabled: ChangeList.ready && !ChangeList.clean
         checkState: ChangeList.tick
         text: "Include all"
@@ -135,7 +135,7 @@ FocusScope {
         focus: true
         name: "Changed files"
         model: ChangeList
-        filter: filter
+        filter: search
         extended: true
         emptyText: !ChangeList.ready ? "Looking for changes…" : ChangeList.clean ? "Nothing has changed" : "No changed file is like this"
         delegate: ChangeRow {

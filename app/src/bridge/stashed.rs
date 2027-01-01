@@ -13,7 +13,7 @@ use crate::{
     asking::Asking,
     desk::{self, News},
     diff::{self, Spot, Target},
-    doing, open, stashing,
+    doing, open, possible, stashing,
 };
 
 #[cxx_qt::bridge]
@@ -124,7 +124,8 @@ impl qobject::Stashed {
     }
 
     fn tell(self: Pin<&mut Self>) {
-        desk::set_commands(stashing::state(open::repo().is_some(), self.there, self.shown));
+        stashing::set_shown(self.shown);
+        possible::look_again();
         self.shown_changed();
     }
 

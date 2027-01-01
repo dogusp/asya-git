@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Window
 import AsyaForGit
@@ -38,6 +40,11 @@ Window {
         }
         return null
     }
+
+    // The tab of the sidebar, which the content goes with: "changes" or "history".
+    property string tab: "changes"
+    // The branch to compare with is to be chosen, as soon as the history is there.
+    property bool compareWanted: false
 
     objectName: "mainWindow"
     title: "Asya for Git"
@@ -122,10 +129,19 @@ Window {
         // Windows 11 draws a line of its own along the corners it rounds.
         framed: window.framed && !WindowFrame.roundedBySystem
         onCloseRequested: window.close()
+        onCommandAsked: (command) => {
+            // What these are about stands in the tab "Changes".
+            if (["changes", "filter-changes", "go-to-summary", "stashed-changes"].includes(command))
+                window.tab = "changes"
+            else if (["history", "compare-to-branch"].includes(command))
+                window.tab = "history"
+            if (command === "compare-to-branch")
+                window.compareWanted = true
+        }
 
-        // Screens of an open repository come beside these.
         toolbarShown: Repository.page !== "welcome"
-        content: Repository.page === "welcome" ? welcomePage : Repository.page === "repository" ? null : startPage
+        sidebar: Repository.page === "repository" ? repositorySidebar : null
+        content: Repository.page === "welcome" ? welcomePage : Repository.page === "repository" ? repositoryPage : startPage
         foldouts: ({
             "repositories": repositoriesFoldout
         })
@@ -136,6 +152,7 @@ Window {
             "new-repository": createDialog,
             "publish-repository": publishDialog,
             "remove-repository": removeDialog,
+            "set-identity": identityDialog,
             "rename-repository": renameDialog,
             "sign-in": signInDialog,
             "sign-in-again": signInDialog,
@@ -145,6 +162,11 @@ Window {
 
     Component { id: welcomePage; Welcome {} }
     Component { id: startPage; GettingStarted {} }
+    Component { id: repositorySidebar; RepositorySidebar { tab: window.tab; history: historyPane; onAsked: (tab) => window.tab = tab } }
+    Component { id: repositoryPage; RepositoryPage { tab: window.tab; history: commitView; corner: window.corner } }
+    Component { id: historyPane; HistoryPane { compareWanted: window.compareWanted; onCompareTaken: window.compareWanted = false } }
+    Component { id: commitView; CommitView { corner: window.corner } }
+    Component { id: identityDialog; IdentityDialog {} }
     Component { id: repositoriesFoldout; RepositoriesFoldout {} }
     Component { id: addDialog; AddDialog {} }
     Component { id: cloneDialog; CloneDialog {} }

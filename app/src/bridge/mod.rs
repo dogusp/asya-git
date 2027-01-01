@@ -10,11 +10,14 @@
 #![allow(clippy::unused_self)]
 
 mod accounts;
+mod branch_choices;
 mod change_list;
 mod cloner;
 mod code_line;
 mod commands;
 mod commit_box;
+mod commit_details;
+mod commit_list;
 mod diff_list;
 mod folder_picker;
 pub(crate) mod frame;

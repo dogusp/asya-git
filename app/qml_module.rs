@@ -74,6 +74,10 @@ const QML_FILES: &[(&str, bool)] = &[
     ("qml/Diff/DiffRow.qml", false),
     ("qml/Diff/DiffSearch.qml", false),
     ("qml/Diff/DiffView.qml", false),
+    ("qml/History/CommitMenu.qml", false),
+    ("qml/History/CommitRow.qml", false),
+    ("qml/History/CommitView.qml", false),
+    ("qml/History/HistoryPane.qml", false),
     ("qml/Repositories/AddDialog.qml", false),
     ("qml/Repositories/CloneDialog.qml", false),
     ("qml/Repositories/CloneProgress.qml", false),
@@ -102,6 +106,8 @@ const QML_FILES: &[(&str, bool)] = &[
     ("qml/Window/Main.qml", false),
     ("qml/Window/MainMenu.qml", false),
     ("qml/Window/QuestionDialog.qml", false),
+    ("qml/Window/RepositoryPage.qml", false),
+    ("qml/Window/RepositorySidebar.qml", false),
     ("qml/Window/ResizeBand.qml", false),
     ("qml/Window/StartProblem.qml", false),
     ("qml/Window/Toolbar.qml", false),
@@ -111,7 +117,10 @@ const QML_FILES: &[(&str, bool)] = &[
 /// The Rust files with a bridge to Qt.
 #[allow(dead_code)]
 const BRIDGE_FILES: &[&str] = &[
+    "src/bridge/branch_choices.rs",
     "src/bridge/code_line.rs",
+    "src/bridge/commit_details.rs",
+    "src/bridge/commit_list.rs",
     "src/bridge/diff_list.rs",
     "src/bridge/accounts.rs",
     "src/bridge/cloner.rs",

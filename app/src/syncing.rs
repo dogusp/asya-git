@@ -3,10 +3,10 @@
 use std::time::{Duration, SystemTime};
 
 use asya_for_git_core::{Command, Part, RemoteButton, Replaced, Repo, Running};
-use asya_for_git_model::{Failure, FailureKind, Head, OperationKind, Progress, Stage, Status};
+use asya_for_git_model::{Failure, FailureKind, OperationKind, Progress, Stage};
 
 use crate::{
-    commands::{CommandId, Handler, State, Table},
+    commands::{CommandId, Handler, Table},
     desk,
     doing::{self, ago, commits},
     notices, open,
@@ -39,6 +39,8 @@ pub(crate) struct Known {
     pub(crate) button: Option<RemoteButton>,
     /// What runs, if it has run for longer than [`QUIET`].
     pub(crate) running: Option<Running>,
+    /// `git` at the host of a Flatpak does not answer.
+    pub(crate) is_silent: bool,
     /// How long ago the remotes were asked.
     pub(crate) fetched: Option<Duration>,
     /// They did not answer the last time.
@@ -79,6 +81,8 @@ pub(crate) fn shown(known: &Known) -> Shown {
     let shown = Shown { kind: kind(known.button.as_ref()), ..shown };
     let Some(running) = &known.running else { return shown };
     let (below, part) = running.progress.as_ref().map_or((String::new(), None), |progress| (stage(progress), progress.part()));
+    // It may still write, so it is waited for; the user hears why nothing moves.
+    let below = if known.is_silent { "Git does not answer. It is still waited for".to_owned() } else { below };
     Shown { action: format!("{}…", running.words), below, is_running: true, is_usable: false, part: part.unwrap_or(-1.0), ..shown }
 }
 
@@ -139,6 +143,7 @@ pub(crate) fn known(repo: &Repo, is_told: bool, is_offline: bool) -> Known {
     Known {
         button: repo.remote_button(),
         running: repo.running().filter(|_| is_told),
+        is_silent: repo.unanswered() > 0,
         fetched: repo.fetched().map(|at| SystemTime::now().duration_since(at.time()).unwrap_or_default()),
         is_offline,
         service: repo.account().map(|account| account.service.name()),
@@ -220,30 +225,6 @@ fn push(repo: &Repo) -> Option<Command> {
     })
 }
 
-/// Whether the commands make sense now: for no repository, `status` is none.
-pub(crate) fn states(button: Option<&RemoteButton>, status: Option<&Status>, runs: bool) -> [(CommandId, State); 3] {
-    use CommandId as C;
-    let off = |why: &str| [C::Fetch, C::Pull, C::Push].map(|id| (id, State::off(why)));
-    let (Some(button), Some(status)) = (button, status) else { return off("Open a repository first") };
-    if runs {
-        return off("Something is running");
-    }
-    if *button == RemoteButton::PublishRepository {
-        return off("This repository has no remote");
-    }
-    let fetch = State::on();
-    let (pull, push) = if matches!(button, RemoteButton::Waiting(_)) {
-        (State::off("Solve the conflicts first"), State::off("Solve the conflicts first"))
-    } else if !matches!(status.head, Head::Branch(..)) {
-        (State::off("No branch with commits is checked out"), State::off("No branch with commits is checked out"))
-    } else if matches!(button, RemoteButton::PublishBranch(_)) {
-        (State::off("The remote does not have this branch"), State::on())
-    } else {
-        (State::on(), State::on())
-    };
-    [(C::Fetch, fetch), (C::Pull, pull), (C::Push, push)]
-}
-
 /// Whether this news says that the remotes don't answer.
 pub(crate) fn is_offline(failure: &Failure) -> bool {
     failure.kind == FailureKind::Offline
@@ -251,12 +232,12 @@ pub(crate) fn is_offline(failure: &Failure) -> bool {
 
 /// Whether the button may look different after this part changed.
 pub(crate) const fn concerns(part: Part) -> bool {
-    matches!(part, Part::Status | Part::Settings)
+    matches!(part, Part::Status | Part::Refs | Part::Settings | Part::Service)
 }
 
 #[cfg(test)]
 mod tests {
-    use asya_for_git_model::{BranchName, ObjectId, RemoteName};
+    use asya_for_git_model::RemoteName;
 
     use super::*;
 
@@ -307,17 +288,5 @@ mod tests {
     fn offline_is_said_by_the_button() {
         assert_eq!(last(Some(Duration::from_secs(86_400)), true), "Offline · last fetched 1 day ago");
         assert_eq!([last(None, false), last(None, true)], ["Not fetched yet", "Offline"]);
-    }
-
-    #[test]
-    fn commands_say_why_they_are_off() {
-        let head = Head::Branch(BranchName::new("main").unwrap(), ObjectId::parse(&"a".repeat(40)).unwrap());
-        let status = Status { head, upstream: None, changes: Vec::new(), cut_off: None, operation: None };
-        let on = |button: &RemoteButton, runs| states(Some(button), Some(&status), runs).map(|(_, state)| state.is_on());
-        assert_eq!(on(&RemoteButton::Push { remote: origin(), ahead: 1 }, false), [true, true, true]);
-        assert_eq!(on(&RemoteButton::PublishBranch(origin()), false), [true, false, true], "pushing it publishes it");
-        assert_eq!(on(&RemoteButton::PublishRepository, false), [false, false, false]);
-        assert_eq!(on(&RemoteButton::Fetch(origin()), true), [false, false, false]);
-        assert!(states(None, None, false).iter().all(|(_, state)| !state.is_on()));
     }
 }

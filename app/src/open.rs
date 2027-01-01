@@ -324,8 +324,9 @@ fn did_not_open(turn: u64, id: RepositoryId, worktree: Option<PathBuf>, failure:
 /// Another one is open, or none. Commands for an open repository that are done here go with it.
 fn tell_which() {
     use CommandId as C;
+    const ALL: [C; 7] = [C::RemoveRepository, C::OpenTerminal, C::ShowInFolder, C::OpenEditor, C::Find, C::History, C::CompareToBranch];
     let state = || if place().repo.is_some() { State::on() } else { State::off("Open a repository first") };
-    desk::set_commands([C::RemoveRepository, C::OpenTerminal, C::ShowInFolder, C::OpenEditor].map(|id| (id, state())));
+    desk::set_commands(ALL.map(|id| (id, state())));
     desk::news().tell(&News::Repository);
 }
 

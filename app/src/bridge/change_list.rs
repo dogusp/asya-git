@@ -10,6 +10,7 @@ use cxx_qt_lib::{QString, QVariant};
 
 use super::values::{list_model, text};
 use crate::{
+    asking::Asking,
     changing::{self, Choice, Ignore, Outside, Row, Selected},
     desk::{self, News},
     diff::{self, Spot, Target},
@@ -55,6 +56,7 @@ pub mod qobject {
         #[qproperty(QString, path, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, folder, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, ending, READ, NOTIFY = shown_changed)]
+        #[qproperty(i32, total, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, hidden, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_ignore, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_open, READ, NOTIFY = shown_changed)]
@@ -97,10 +99,6 @@ pub mod qobject {
         /// Opens the selected file in another program: "editor", "usual" or "folder".
         #[qinvokable]
         fn open_outside(self: &ChangeList, program: &QString);
-
-        /// The next row from `from` whose name starts with these letters, or -1.
-        #[qinvokable]
-        fn starting_with(self: &ChangeList, letters: &QString, from: i32) -> i32;
     }
 
     unsafe extern "RustQt" {
@@ -179,6 +177,8 @@ const ROLES: [&str; 9] = ["folder", "name", "before", "change", "submodule", "ti
 pub struct ChangeListRust {
     rows: Vec<Row>,
     filter: ChangeFilter,
+    changes: Option<Changes>,
+    asking: Asking,
     marked: Selected,
     /// The repository and worktree that the rows are of.
     of: Option<(RepositoryId, PathBuf)>,
@@ -198,6 +198,8 @@ pub struct ChangeListRust {
     path: QString,
     folder: QString,
     ending: QString,
+    /// How many files have changed, shown or not.
+    total: i32,
     /// How many files go into the commit though the filter hides them.
     hidden: i32,
     can_ignore: bool,
@@ -216,6 +218,7 @@ struct Around {
     path: String,
     folder: String,
     ending: String,
+    total: i32,
     hidden: i32,
     can_ignore: bool,
     can_open: bool,
@@ -265,6 +268,7 @@ fn around(rows: &[Row], changes: &Changes) -> Around {
         path: first.map(|change| change.path.to_string()).unwrap_or_default(),
         folder: first.and_then(|change| changing::folder(&change.path)).map(|folder| folder.to_string()).unwrap_or_default(),
         ending: first.and_then(|change| change.path.extension()).unwrap_or_default(),
+        total: number(changes.all()),
         hidden: number(changes.chosen_and_hidden()),
         // What Git knows stays known to it, whatever is ignored.
         can_ignore: !selected.is_empty() && selected.iter().all(|(_, row)| row.change.is_untracked),
@@ -273,11 +277,27 @@ fn around(rows: &[Row], changes: &Changes) -> Around {
 }
 
 impl qobject::ChangeList {
+    /// Asks for the list again. It is filtered beside Qt's thread: there can be very many files.
     fn look_again(mut self: Pin<&mut Self>) {
-        let repo = open::repo();
-        let status = repo.as_ref().and_then(asya_for_git_core::Repo::status);
-        desk::set_commands(changing::states(status.as_deref()));
-        let Some((repo, changes)) = repo.and_then(|repo| repo.changes(&self.filter).map(|changes| (repo, changes))) else {
+        let Some(repo) = open::repo() else {
+            self.as_mut().rust_mut().asking.forget();
+            self.take(None);
+            return;
+        };
+        let (thread, filter) = (self.qt_thread(), self.filter.clone());
+        let question = async move { repo.filtered_changes(filter).await };
+        // It fails only if the app ends.
+        self.as_mut().rust_mut().asking.ask(thread, question, |object, changes| object.take(changes.ok().flatten()));
+    }
+
+    fn take(mut self: Pin<&mut Self>, changes: Option<Changes>) {
+        self.as_mut().rust_mut().changes = changes;
+        self.draw();
+    }
+
+    /// Shows what is known, with the rows that are selected now.
+    fn draw(mut self: Pin<&mut Self>) {
+        let Some((repo, changes)) = open::repo().zip(self.changes.clone()) else {
             self.as_mut().show_rows(&[]);
             diff::show(Spot::Changes, None);
             self.show_around(Around { current: -1, ..Around::default() });
@@ -291,6 +311,7 @@ impl qobject::ChangeList {
             .map(|change| Row { is_selected: self.marked.has(&change.path), change })
             .collect();
         self.as_mut().show_rows(&rows);
+        let status = repo.status();
         let wanted = self.marked.only(&all).and_then(|path| status.as_ref()?.changes.iter().find(|change| change.path == *path));
         let target = wanted.map(|change| Target { repo, compared: Compared::WorkingTree, file: Wanted::from(change) });
         diff::show(Spot::Changes, target);
@@ -305,7 +326,7 @@ impl qobject::ChangeList {
             let mut object = self.as_mut().rust_mut();
             (object.ready, object.clean, object.tick) = (next.is_ready, next.is_clean, next.tick);
             (object.current, object.selected) = (next.current, next.selected);
-            object.hidden = next.hidden;
+            (object.total, object.hidden) = (next.total, next.hidden);
             (object.can_ignore, object.can_open) = (next.can_ignore, next.can_open);
             object.found = QString::from(&next.found);
             object.path = QString::from(&next.path);
@@ -337,13 +358,13 @@ impl qobject::ChangeList {
         let Ok(row) = usize::try_from(row) else { return };
         let all = self.paths();
         self.as_mut().rust_mut().marked.choose(&all, row, Choice::numbered(choice));
-        self.look_again();
+        self.draw();
     }
 
     fn choose_all(mut self: Pin<&mut Self>) {
         let all = self.paths();
         self.as_mut().rust_mut().marked.choose_all(&all);
-        self.look_again();
+        self.draw();
     }
 
     fn include(&self, row: i32, is_included: bool) {
@@ -393,11 +414,6 @@ impl qobject::ChangeList {
             changing::open_outside(&repo, path, program);
         }
     }
-
-    fn starting_with(&self, letters: &QString, from: i32) -> i32 {
-        let names = self.rows.iter().map(|row| row.change.name.as_str());
-        super::repository_list::next(names, &letters.to_string(), usize::try_from(from).ok()).map_or(-1, number)
-    }
 }
 
 impl cxx_qt::Initialize for qobject::ChangeList {
@@ -415,7 +431,10 @@ impl cxx_qt::Initialize for qobject::ChangeList {
                 {
                     let mut object = object.as_mut().rust_mut();
                     (object.marked, object.of) = (Selected::default(), of());
+                    // Those of the one before are not for this one.
+                    object.changes = None;
                 }
+                object.as_mut().draw();
                 object.look_again();
             }
         });

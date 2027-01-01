@@ -10,7 +10,7 @@ ListModel {
     property string text: ""
     property string details: ""
     property list<string> notes: []
-    property string folder: "crates/sails"
+    property string folder: "crates/sails/"
     property string name: "mast.rs"
     property string change: "modified"
     property list<string> parts: []
@@ -47,6 +47,7 @@ ListModel {
     function endChoice() { ask("end") }
     function dropChoice() { ask("drop") }
     function toggle(row: int, hunk: bool) { ask("toggle", row, hunk) }
+    function discard(row: int, hunk: bool) { ask("discard", row, hunk) }
     function select(row: int, place: int, column: int, goesOn: bool) { ask("select", row, place, column, goesOn) }
     function selectWord(row: int, place: int, column: int) { ask("word", row, place, column) }
     function selectRows(from: int, to: int, column: int) { ask("rows", from, to, column) }

@@ -8,11 +8,11 @@ use asya_for_git_core::{Ahead, Command, CommitRow, Event, History, HistoryOf, Me
 use asya_for_git_model::{Failure, Head, ObjectId, Revision, TagName};
 use asya_for_git_store::Dates;
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QStringList, QVariant, QVector};
+use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
 
 use super::{
     shell,
-    values::{FIRST_ROLE, role_names, text, texts},
+    values::{FIRST_ROLE, role_names, text},
 };
 use crate::{
     asking::Asking,
@@ -38,9 +38,6 @@ pub mod qobject {
         include!("cxx-qt-lib/qstring.h");
         /// Text.
         type QString = cxx_qt_lib::QString;
-        include!("cxx-qt-lib/qstringlist.h");
-        /// Texts.
-        type QStringList = cxx_qt_lib::QStringList;
         include!("cxx-qt-lib/qvariant.h");
         /// Any value.
         type QVariant = cxx_qt_lib::QVariant;
@@ -104,14 +101,10 @@ pub mod qobject {
         #[qinvokable]
         fn merge(self: &CommitList);
 
-        /// What the menu of a row does: "copy-id", "copy-tags", "revert", "copy-here", "check-out", "at-service", "tag". It is about all chosen rows
-        /// where that makes sense.
+        /// What the menu of a row does: "copy-id", "revert", "copy-here", "check-out", "at-service", "tag". It is about all chosen rows
+        /// where that makes sense. The row is known by its commit, since the list can be another one by then.
         #[qinvokable]
-        fn act(self: Pin<&mut CommitList>, what: &QString, row: i32);
-
-        /// Sets a tag at a commit. Gives what is wrong with the name; empty if it was sent on its way.
-        #[qinvokable]
-        fn create_tag(self: &CommitList, commit: &QString, name: &QString, message: &QString) -> QString;
+        fn act(self: &CommitList, what: &QString, commit: &QString);
 
         /// Deletes a tag here.
         #[qinvokable]
@@ -168,7 +161,8 @@ pub mod qobject {
     impl cxx_qt::Initialize for CommitList {}
 }
 
-const ROLES: [&str; 11] = ["ready", "summary", "person", "picture", "when", "time", "tags", "notPushed", "chosen", "merge", "spoken"];
+const ROLES: [&str; 12] =
+    ["ready", "commitId", "summary", "person", "picture", "when", "made", "tags", "notPushed", "picked", "merge", "spoken"];
 /// So many rows are read at once.
 const PIECE: usize = 100;
 /// So many pieces are kept.
@@ -308,26 +302,24 @@ impl CommitListRust {
         let Some(read @ CommitRow { commit, is_not_pushed }) = self.row(row) else {
             return match role {
                 "ready" | "notPushed" | "merge" => QVariant::from(&false),
-                "chosen" => QVariant::from(&self.choice.has(row)),
-                "tags" => QVariant::from(&QStringList::default()),
-                "time" => QVariant::from(&0.0_f64),
+                "picked" => QVariant::from(&self.choice.has(row)),
+                "made" => QVariant::from(&0.0_f64),
                 "spoken" => text("Reading this commit"),
                 _ => text(""),
             };
         };
         match role {
             "ready" => QVariant::from(&true),
+            "commitId" => text(commit.id.as_str()),
             "summary" => text(&history::summary(commit)),
             "person" => text(&commit.author.person.name),
             "picture" => text(&pictures::of(&commit.author.person.email)),
             "when" => text(&when(commit.author.time)),
-            "time" => QVariant::from(&milliseconds(commit.author.time)),
-            "tags" => {
-                let tags: Vec<_> = commit.tags.iter().map(ToString::to_string).collect();
-                QVariant::from(&texts(tags.iter().map(String::as_str)))
-            }
+            "made" => QVariant::from(&milliseconds(commit.author.time)),
+            // One a line: the name of a tag has no line break in it.
+            "tags" => text(&commit.tags.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")),
             "notPushed" => QVariant::from(is_not_pushed),
-            "chosen" => QVariant::from(&self.choice.has(row)),
+            "picked" => QVariant::from(&self.choice.has(row)),
             "merge" => QVariant::from(&commit.is_merge()),
             "spoken" => text(&history::spoken(read, &when(commit.author.time))),
             _ => QVariant::default(),
@@ -495,16 +487,16 @@ impl qobject::CommitList {
         self.as_mut().rust_mut().filling.ask(thread, question, move |mut object, answer| {
             object.as_mut().rust_mut().asked = None;
             match answer {
-            Ok(rows) => {
-                let filled = from..from + rows.len();
-                object.as_mut().rust_mut().keep(from, rows);
-                object.as_mut().touched(filled.clone(), &ROLES);
-                // The one that is chosen may have been among them.
-                if object.choice.rows().len() == 1 && object.choice.rows().iter().all(|row| filled.contains(row)) {
-                    object.say_chosen();
+                Ok(rows) => {
+                    let filled = from..from + rows.len();
+                    object.as_mut().rust_mut().keep(from, rows);
+                    object.as_mut().touched(filled.clone(), &ROLES);
+                    // The one that is chosen may have been among them.
+                    if object.choice.rows().len() == 1 && object.choice.rows().iter().all(|row| filled.contains(row)) {
+                        object.say_chosen();
+                    }
                 }
-            }
-            Err(failure) => tracing::warn!(?failure.kind, "commits could not be read"),
+                Err(failure) => tracing::warn!(?failure.kind, "commits could not be read"),
             }
         });
     }
@@ -551,7 +543,7 @@ impl qobject::CommitList {
                 _ => this.choice.only(row),
             }
         }
-        self.as_mut().touched(0..usize::MAX, &["chosen"]);
+        self.as_mut().touched(0..usize::MAX, &["picked"]);
         self.as_mut().say_chosen();
         self.tell();
     }
@@ -715,16 +707,12 @@ impl qobject::CommitList {
 
     // --- The menu ------------------------------------------------------------------------------------------------------------------------------
 
-    fn act(self: Pin<&mut Self>, what: &QString, row: i32) {
-        let row = index(row);
-        let (Some(id), Some(repo)) = (self.id(row).cloned(), open::repo()) else { return };
-        let all = if self.choice.has(row) { self.chosen_ids() } else { vec![id.clone()] };
+    fn act(&self, what: &QString, commit: &QString) {
+        let (Ok(id), Some(repo)) = (ObjectId::parse(&commit.to_string()), open::repo()) else { return };
+        let chosen = self.chosen_ids();
+        let all = if chosen.contains(&id) { chosen } else { vec![id.clone()] };
         match what.to_string().as_str() {
             "copy-id" => shell::qobject::copy_text(&QString::from(&all.iter().map(ObjectId::as_str).collect::<Vec<_>>().join("\n"))),
-            "copy-tags" => {
-                let tags: Vec<_> = self.row(row).map(|row| row.commit.tags.iter().map(ToString::to_string).collect()).unwrap_or_default();
-                shell::qobject::copy_text(&QString::from(&tags.join("\n")));
-            }
             // The newest first, as the list has them.
             "revert" => doing::run_in(repo, Command::Revert(all)),
             // The oldest first, as they were made.
@@ -747,21 +735,6 @@ impl qobject::CommitList {
                 });
             }
             other => tracing::error!(other, "a menu asks for what nobody does"),
-        }
-    }
-
-    fn create_tag(&self, commit: &QString, name: &QString, message: &QString) -> QString {
-        let (name, message) = (name.to_string(), message.to_string());
-        let (Ok(at), Some(repo)) = (ObjectId::parse(&commit.to_string()), open::repo()) else {
-            return QString::from("The commit is not there any more.");
-        };
-        match TagName::new(name.trim()) {
-            Ok(name) => {
-                let message = Some(message.trim().to_owned()).filter(|message| !message.is_empty());
-                doing::run_in(repo, Command::CreateTag { name, at, message });
-                QString::default()
-            }
-            Err(error) => QString::from(&error.to_string()),
         }
     }
 

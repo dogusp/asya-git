@@ -11,6 +11,7 @@ use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, Q
 use super::values::{FIRST_ROLE, role_names, text, texts};
 use crate::{
     asking::Asking,
+    changing,
     desk::{self, News},
     diff::{self, About, Change, Choice, MORE, RowShown, Sheet, Spot, State, Target, pictures::Held},
     open,
@@ -41,14 +42,6 @@ pub mod qobject {
         include!("cxx-qt-lib/qvector.h");
         /// Numbers of roles.
         type QVector_i32 = cxx_qt_lib::QVector<i32>;
-    }
-
-    #[namespace = "asyaforgit"]
-    unsafe extern "C++" {
-        include!("asya-for-git/shims/desktop.h");
-
-        #[cxx_name = "copyText"]
-        fn copy_text(text: &QString);
     }
 
     #[auto_cxx_name]
@@ -148,6 +141,10 @@ pub mod qobject {
         /// Chooses the line of a row or takes it out; `hunk` for all of its hunk.
         #[qinvokable]
         fn toggle(self: Pin<&mut DiffList>, row: i32, hunk: bool);
+
+        /// Discards the change of a row, or of all its hunk, after a question.
+        #[qinvokable]
+        fn discard(self: &DiffList, row: i32, hunk: bool);
 
         /// Selects text: from here, or with `goes_on` from where it began to here.
         #[qinvokable]
@@ -794,6 +791,15 @@ impl qobject::DiffList {
         self.choose(choice);
     }
 
+    fn discard(&self, row: i32, hunk: bool) {
+        let (Some(target), Some(sheet)) = (self.target.as_ref().filter(|_| self.choosable), &self.sheet) else { return };
+        // Which lines they are is the same question as for the commit; whether they are in it counts for nothing here.
+        let choice = if hunk { sheet.toggle_hunk(index(row)) } else { sheet.toggle_row(index(row)) };
+        if let Some((picked, _)) = choice {
+            changing::discard_lines(target.repo.clone(), sheet.source(), picked);
+        }
+    }
+
     // --- Text ----------------------------------------------------------------------------------------------------------------------------------
 
     fn change_selection<R: Default>(mut self: Pin<&mut Self>, change: impl FnOnce(&mut Sheet<DiffView>) -> R) -> R {
@@ -832,7 +838,7 @@ impl qobject::DiffList {
         let thread = self.qt_thread();
         let question = async move { tokio::task::spawn_blocking(move || copying.text()).await };
         self.as_mut().rust_mut().copying.ask(thread, question, |_, text| match text {
-            Ok(text) => qobject::copy_text(&QString::from(&text)),
+            Ok(text) => super::shell::qobject::copy_text(&QString::from(&text)),
             Err(error) => tracing::error!(%error, "nothing was copied"),
         });
     }

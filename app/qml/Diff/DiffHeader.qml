@@ -49,7 +49,7 @@ Rectangle {
                 width: Math.max(0, Math.min(Math.ceil(implicitWidth), path.room - file.width))
                 textStyle: Label.Md
                 tone: Label.Muted
-                text: header.folder.length > 0 ? header.folder + "/" : ""
+                text: header.folder
                 elide: Text.ElideLeft
                 Accessible.ignored: true
             }
@@ -62,7 +62,7 @@ Rectangle {
                 weight: Theme.weightSemiBold
                 text: header.name
                 elide: Text.ElideMiddle
-                Accessible.name: header.folder.length > 0 ? header.folder + "/" + header.name : header.name
+                Accessible.name: header.folder + header.name
             }
         }
     }

@@ -150,6 +150,12 @@ files and diff. Several chosen: their joint diff with "3 commits chosen". Compar
 
 **Nothing to commit** (4). Cards with the next steps, the most useful first with the primary button: publish, push, pull, stash, pull request, then editor, folder, page at the service.
 
+**Decided while the diff view and History were written** (2027-01-01):
+- Choosing in the diff: the narrow column takes the hunk, the numbers take single lines; Space takes a line, Shift+Space a part.
+- Enter on a hunk's head shows all hidden lines, otherwise 20 a step. Copying leaves out numbers and signs. SVG is shown as text.
+- The branch list in History opens in place of the commits by click, typing or Down, not by Tab alone. Search finds message, people, tags, and an id from four characters on.
+- The head of a commit takes at most 40 % of the height and scrolls.
+
 ## 4. Foldouts
 
 - **Repositories** (5): filter, "Add" (clone, create, add), recent, then by service and owner. A missing one is marked and offers find, clone again, remove.

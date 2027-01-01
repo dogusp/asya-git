@@ -1,18 +1,31 @@
 //! The changes that are put aside on the branch that is checked out (docs/DESIGN.md §3, "Stashed changes"): what is said of them, bringing them back and
 //! throwing them away. Stashes that were made elsewhere are shown to nobody and never touched.
 
-use std::time::SystemTime;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::SystemTime,
+};
 
 use asya_for_git_core::{Command, Repo};
 use asya_for_git_model::{BranchName, RepoPath, Stash, StashOrigin};
 
 use crate::{
-    commands::{CommandId, State},
     desk,
     doing::{self, ago, files},
     notices,
     questions::{self, Question},
 };
+
+/// Whether the page with them is shown, which its command takes its name from.
+static IS_SHOWN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_shown() -> bool {
+    IS_SHOWN.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_shown(is_shown: bool) {
+    IS_SHOWN.store(is_shown, Ordering::Release);
+}
 
 /// That of this branch, the newest one.
 pub(crate) fn of_branch(all: Vec<Stash>, branch: Option<&BranchName>) -> Option<Stash> {
@@ -49,17 +62,6 @@ pub(crate) fn discard(repo: Repo, stash: &Stash) {
             .with_never_again(|settings| settings.prompts.discard_stash = false)
             .of(id),
     );
-}
-
-/// The command that shows and hides them.
-pub(crate) fn state(is_open: bool, is_there: bool, is_shown: bool) -> [(CommandId, State); 1] {
-    let state = match (is_open, is_there) {
-        (false, _) => State::off("Open a repository first"),
-        (_, false) => State::off("Nothing is put aside on this branch"),
-        _ if is_shown => State::on().titled("Hide stashed changes"),
-        _ => State::on(),
-    };
-    [(CommandId::StashedChanges, state)]
 }
 
 #[cfg(test)]
@@ -106,11 +108,5 @@ mod tests {
         assert_eq!(in_the_way(&[]), "");
         assert!(in_the_way(&paths(&["bow.rs"])).starts_with("bow.rs has changes here too."));
         assert!(in_the_way(&paths(&["a", "b"])).starts_with("2 files have"));
-    }
-
-    #[test]
-    fn the_command_is_on_only_with_something_put_aside() {
-        let is_on = |open, there| state(open, there, false)[0].1.is_on();
-        assert_eq!([is_on(true, true), is_on(true, false), is_on(false, false)], [true, false, false]);
     }
 }

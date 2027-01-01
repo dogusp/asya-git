@@ -163,7 +163,7 @@ fn cell(row: &Row, role: &str) -> QVariant {
 }
 
 /// The next of `names` after `from` that starts with `letters`; with more than one letter the one at `from` may stay.
-pub(super) fn next<'a>(names: impl ExactSizeIterator<Item = &'a str> + Clone, letters: &str, from: Option<usize>) -> Option<usize> {
+fn next<'a>(names: impl ExactSizeIterator<Item = &'a str> + Clone, letters: &str, from: Option<usize>) -> Option<usize> {
     let letters = letters.to_lowercase();
     let count = names.len();
     let start = match from {
