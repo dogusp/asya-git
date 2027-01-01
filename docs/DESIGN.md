@@ -172,7 +172,7 @@ files and diff. Several chosen: their joint diff with "3 commits chosen". Compar
 - **Repositories** (5): filter, "Add" (clone, create, add), recent, then by service and owner. A missing one is marked and offers find, clone again, remove.
 - **Worktrees** (16): filter, "New worktree", main, linked; missing ones with "Remove".
 - **Branches** (6): tabs "Branches" and "Pull requests"; default, recent, other; at the foot the merge. A branch out in another worktree says where, and going to it is offered.
-- **Pull requests** (7): state, number, author, checks; the checks open beside with their steps and "Run again". Without a sign-in for this service: the button to sign in.
+- **Pull requests** (7): state, number, author, checks; the checks open in a dialog with "Run again". Without a sign-in for this service: the button to sign in.
 
 While a foldout is open the toolbar still works: one click goes to the next one. Typing filters at once, arrows move, `Enter` opens, right click or the menu key opens the row's menu.
 
