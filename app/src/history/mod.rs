@@ -4,7 +4,7 @@
 pub(crate) mod rewriting;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     sync::{Mutex, PoisonError},
 };
 
@@ -39,6 +39,11 @@ pub(crate) enum Chosen {
     },
     /// They don't, so there is no joint diff.
     Apart(usize),
+    /// So many follow one another in the list. Whether they have a joint diff is being looked at, or can't be told: `why`.
+    Unclear {
+        count: usize,
+        why: Option<String>,
+    },
 }
 
 /// What the parts of the tab tell each other.
@@ -122,6 +127,12 @@ pub(crate) fn follow_each_other(places: &[usize]) -> bool {
 /// list by time, commits of branches that were worked on at once stand among each other.
 pub(crate) fn is_one_line(commits: &[Commit]) -> bool {
     commits.windows(2).all(|pair| pair[0].parents.first() == Some(&pair[1].id))
+}
+
+/// Whether the commits over the oldest chosen one are exactly those that came after it. Then what lies between the ends is what the chosen ones did, whatever
+/// lines of history they are of.
+pub(crate) fn are_all<'a>(above: &HashSet<&ObjectId>, mut after: impl ExactSizeIterator<Item = &'a ObjectId>) -> bool {
+    after.len() == above.len() && after.all(|id| above.contains(id))
 }
 
 /// Whether a commit is what somebody looks for: by its message, its people, its tags, or the beginning of its id.
@@ -278,6 +289,17 @@ mod tests {
     fn only_neighbours_have_a_joint_diff() {
         assert!(follow_each_other(&[3, 4, 5]) && follow_each_other(&[3]) && follow_each_other(&[]));
         assert!(!follow_each_other(&[3, 5]));
+    }
+
+    #[test]
+    fn chosen_commits_are_all_that_came_after_the_oldest() {
+        let id = |digit: &str| ObjectId::parse(&digit.repeat(40)).unwrap();
+        let (a, b, c) = (id("a"), id("b"), id("c"));
+        let above = HashSet::from([&a, &b]);
+        assert!(are_all(&above, [&b, &a].into_iter()), "in any order");
+        assert!(!are_all(&above, [&a].into_iter()), "one of them is of another line");
+        assert!(!are_all(&above, [&a, &b, &c].into_iter()), "a merge brought one that is not chosen");
+        assert!(!are_all(&above, [&a, &c].into_iter()));
     }
 
     #[test]

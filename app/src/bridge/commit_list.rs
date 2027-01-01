@@ -5,10 +5,11 @@ use core::pin::Pin;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
+    time::Duration,
 };
 
 use asya_for_git_core::{Action, Ahead, Command, CommitRow, Event, History, HistoryOf, MergeKind, Part, Place, Repo};
-use asya_for_git_model::{Commit, Failure, Head, ObjectId, Revision, TagName};
+use asya_for_git_model::{Failure, Head, ObjectId, Revision, TagName};
 use asya_for_git_store::Dates;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant, QVector};
@@ -199,6 +200,8 @@ const KEPT: usize = 60;
 const NEAR: usize = 10;
 /// So many commits are looked through at once, and so many are shown of those that fit.
 const LOOKED: usize = 500;
+/// Git is not asked about chosen commits before the choice rests this long.
+const REST: Duration = Duration::from_millis(200);
 const FOUND: usize = 2000;
 
 /// Behind [`qobject::CommitList`].
@@ -380,6 +383,29 @@ impl CommitListRust {
     }
 }
 
+/// Whether what lies between the ends of these neighbours is what they did. Mostly the ids say it, of however many there are; only where a merge brought
+/// others in, the commits themselves are read, and not more than for one look.
+async fn have_joint_diff(repo: &Repo, history: &History, first: usize, count: usize) -> Result<bool, Failure> {
+    let last = first + count - 1;
+    let (Some(newest), Some(oldest)) = (history.id(first), history.id(last)) else { return Ok(false) };
+    let range = |from: &ObjectId, to: &ObjectId| HistoryOf::Of(Revision::Range(Box::new(from.clone().into()), Box::new(to.clone().into())));
+    // If the oldest has anything that the newest has not, it is of another line.
+    if repo.history(&range(newest, oldest)).await?.count() > 0 {
+        return Ok(false);
+    }
+    let after = repo.history(&range(oldest, newest)).await?;
+    let above = (first..last).filter_map(|place| history.id(place)).collect();
+    let ids: Vec<_> = (0..after.count()).filter_map(|place| after.id(place)).collect();
+    if history::are_all(&above, ids.into_iter()) {
+        return Ok(true);
+    }
+    if count > LOOKED {
+        return Ok(false);
+    }
+    let commits: Vec<_> = repo.commits(history, first, count).await?.into_iter().map(|row| row.commit).collect();
+    Ok(commits.len() == count && history::is_one_line(&commits))
+}
+
 impl qobject::CommitList {
     fn data(&self, index: &QModelIndex, role: i32) -> QVariant {
         let role = usize::try_from(role - FIRST_ROLE).ok().and_then(|role| ROLES.get(role));
@@ -505,7 +531,9 @@ impl qobject::CommitList {
         }
         let (chosen, top) = (self.chosen_ids(), self.id(self.seen.start).cloned());
         let is_whole = self.words.is_empty();
-        let followed = if is_whole && self.compared.is_none() { rewriting::followed(&history) } else { None };
+        // A list that is searched has other rows, but takes them all the same: they are not for a later history. What is compared is another history.
+        let followed = if self.compared.is_none() { rewriting::followed(&history) } else { None };
+        let followed = followed.filter(|_| is_whole);
         let follows = followed.is_some();
         let chosen: HashSet<_> = chosen.into_iter().collect();
         // Once through the list for all of them together.
@@ -680,33 +708,24 @@ impl qobject::CommitList {
         }
     }
 
-    /// Neighbours in the list can be of lines of history beside each other, which have no joint diff. What is not read yet is read for it.
+    /// Neighbours in the list can be of lines of history beside each other, which have no joint diff. Git is asked once the choice rests: with Shift held
+    /// down it is another one at every moment.
     fn judge(mut self: Pin<&mut Self>, first: usize, count: usize) {
+        let (Some(newest), Some(oldest)) = (self.history.id(first).cloned(), self.history.id(first + count - 1).cloned()) else { return };
+        let several = Chosen::Several { newest, oldest, count };
+        // A commit never changes, so what is known of them stays so when the list is read again.
+        if history::chosen() == several {
+            return;
+        }
+        history::choose(Chosen::Unclear { count, why: None });
         let Some(repo) = open::repo() else { return };
         let (thread, history) = (self.qt_thread(), self.history.clone());
         let question = async move {
-            let mut above: Option<Commit> = None;
-            let mut from = first;
-            while from < first + count {
-                let rows = repo.commits(&history, from, LOOKED.min(first + count - from)).await?;
-                if rows.is_empty() {
-                    break;
-                }
-                from += rows.len();
-                let all: Vec<_> = above.take().into_iter().chain(rows.into_iter().map(|row| row.commit)).collect();
-                if !history::is_one_line(&all) {
-                    return Ok(Chosen::Apart(count));
-                }
-                above = all.into_iter().next_back();
-            }
-            Ok::<_, Failure>(match (history.id(first), history.id(first + count - 1)) {
-                (Some(newest), Some(oldest)) => Chosen::Several { newest: newest.clone(), oldest: oldest.clone(), count },
-                _ => Chosen::Apart(count),
-            })
+            tokio::time::sleep(REST).await;
+            Ok::<_, Failure>(if have_joint_diff(&repo, &history, first, count).await? { several } else { Chosen::Apart(count) })
         };
-        self.as_mut().rust_mut().judging.ask(thread, question, |_, answer| match answer {
-            Ok(chosen) => history::choose(chosen),
-            Err(failure) => tracing::warn!(?failure.kind, "the chosen commits could not be read"),
+        self.as_mut().rust_mut().judging.ask(thread, question, move |_, answer| {
+            history::choose(answer.unwrap_or_else(|failure| Chosen::Unclear { count, why: Some(failure.to_string()) }));
         });
     }
 
@@ -1001,7 +1020,7 @@ impl cxx_qt::Initialize for qobject::CommitList {
 mod tests {
     use std::time::UNIX_EPOCH;
 
-    use asya_for_git_model::{Person, Signature};
+    use asya_for_git_model::{Commit, Person, Signature};
 
     use super::*;
 

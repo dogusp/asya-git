@@ -61,13 +61,13 @@ pub mod qobject {
         #[qinvokable]
         fn filter(self: Pin<&mut BranchChoices>, text: &QString);
 
-        /// Compares with this branch: its role `reference`. Rows are no names, as the list can be another one by then.
+        /// Compares with this branch: its role `reference`. Rows are no names, as the list can be another one by then. False if it is not there any more.
         #[qinvokable]
-        fn choose(self: &BranchChoices, reference: &QString);
+        fn choose(self: &BranchChoices, reference: &QString) -> bool;
 
-        /// Cherry-picks commits to this branch: one a line, its id first, the oldest first.
+        /// Cherry-picks commits to this branch: one a line, its id first, the oldest first. False if nothing was begun.
         #[qinvokable]
-        fn cherry_pick(self: &BranchChoices, reference: &QString, commits: &QString);
+        fn cherry_pick(self: &BranchChoices, reference: &QString, commits: &QString) -> bool;
     }
 
     unsafe extern "RustQt" {
@@ -193,11 +193,11 @@ impl qobject::BranchChoices {
         self.local_only_changed();
     }
 
-    fn cherry_pick(&self, reference: &QString, commits: &QString) {
+    fn cherry_pick(&self, reference: &QString, commits: &QString) -> bool {
         let branch = named(&self.rows, &reference.to_string()).and_then(|row| row.branch.local.clone());
-        if let (Some(branch), Some(commits), Some(repo)) = (branch, ids(&commits.to_string()), self.here()) {
-            rewriting::cherry_pick_to(repo, commits, branch);
-        }
+        let (Some(branch), Some(commits), Some(repo)) = (branch, ids(&commits.to_string()), self.here()) else { return false };
+        rewriting::cherry_pick_to(repo, commits, branch);
+        true
     }
 
     /// Shows what fits of the branches that are known.
@@ -240,11 +240,11 @@ impl qobject::BranchChoices {
         self.show();
     }
 
-    fn choose(&self, reference: &QString) {
-        if let (Some(BranchChoice { branch, .. }), Some(_)) = (named(&self.rows, &reference.to_string()), self.here()) {
-            let other = Other { reference: branch.reference.clone(), name: branch.name.clone() };
-            history::told().tell(&Told::Compare(Some(other)));
-        }
+    fn choose(&self, reference: &QString) -> bool {
+        let (Some(BranchChoice { branch, .. }), Some(_)) = (named(&self.rows, &reference.to_string()), self.here()) else { return false };
+        let other = Other { reference: branch.reference.clone(), name: branch.name.clone() };
+        history::told().tell(&Told::Compare(Some(other)));
+        true
     }
 }
 

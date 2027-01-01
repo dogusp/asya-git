@@ -16,6 +16,9 @@ QtObject {
         busy = true
     }
 
+    function stop() { stops += 1 }
+
     // Of the stand-in only.
+    property int stops: 0
     property var saved: []
 }

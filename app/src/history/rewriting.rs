@@ -14,6 +14,8 @@ use asya_for_git_model::{
     BranchName, Commit, CommitText, Failure, FailureKind, ObjectId, Person, RemoteName, RepoPath, Revision, Status, TagName, Tracking,
 };
 
+use tokio_util::sync::CancellationToken;
+
 use crate::{
     desk,
     doing::{self, Ended},
@@ -111,8 +113,20 @@ struct Work {
 pub(crate) struct Follow {
     /// The newest one before.
     seen: ObjectId,
+    /// The newest one afterwards. Not known while it runs.
+    newest: Option<ObjectId>,
     count: usize,
     rows: Vec<usize>,
+}
+
+/// Whether a history is the one that is waited for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    Yes,
+    /// It is from before, or from the middle.
+    NotYet,
+    /// Something else was done since: the places say nothing in it.
+    Over,
 }
 
 static WORDING: Mutex<Option<Wording>> = Mutex::new(None);
@@ -144,10 +158,29 @@ fn follow(next: Option<Follow>) {
     *FOLLOW.lock().unwrap_or_else(PoisonError::into_inner) = next;
 }
 
-/// Which rows are to be chosen now that the history is this one. Only once, and not by a history from before the commits were made again.
+/// Which rows are to be chosen now that the history of what is checked out is this one. Only once, and not by a history from before the commits were made
+/// again. A list that is searched has to ask as well, although it has other rows: or a later history would be taken for this one.
 pub(crate) fn followed(now: &History) -> Option<Vec<usize>> {
     let mut follow = FOLLOW.lock().unwrap_or_else(PoisonError::into_inner);
-    follow.take_if(|follow| follow.is_it(now.count(), now.id(0))).map(|follow| follow.rows)
+    taken(&mut follow, now.count(), now.id(0))
+}
+
+fn taken(follow: &mut Option<Follow>, count: usize, newest: Option<&ObjectId>) -> Option<Vec<usize>> {
+    let fit = follow.as_ref()?.fits(count, newest);
+    follow.take_if(|_| fit != Fit::NotYet).filter(|_| fit == Fit::Yes).map(|follow| follow.rows)
+}
+
+/// It was done, and this is the newest commit now.
+fn settle(newest: Option<ObjectId>) {
+    let mut follow = FOLLOW.lock().unwrap_or_else(PoisonError::into_inner);
+    match newest {
+        Some(newest) => {
+            if let Some(follow) = &mut *follow {
+                follow.newest = Some(newest);
+            }
+        }
+        None => *follow = None,
+    }
 }
 
 /// The list is about something else now.
@@ -156,32 +189,46 @@ pub(crate) fn forget() {
 }
 
 impl Follow {
-    fn is_it(&self, count: usize, newest: Option<&ObjectId>) -> bool {
-        count == self.count && newest.is_some_and(|newest| *newest != self.seen)
+    fn fits(&self, count: usize, newest: Option<&ObjectId>) -> Fit {
+        match (&self.newest, newest) {
+            (_, Some(newest)) if *newest == self.seen => Fit::NotYet,
+            (Some(own), Some(newest)) => {
+                if own == newest {
+                    Fit::Yes
+                } else {
+                    Fit::Over
+                }
+            }
+            // Nothing else commits while it runs, so the number tells the end from the middle.
+            (None, Some(_)) if count == self.count => Fit::Yes,
+            _ => Fit::NotYet,
+        }
     }
 }
 
 impl Work {
-    fn run(self, message: Option<CommitText>, turn: Option<Turn>, ended: impl FnOnce(Ended) + Send + 'static) {
+    /// What it gives stops it.
+    fn run(self, message: Option<CommitText>, turn: Option<Turn>, ended: impl FnOnce(Ended) + Send + 'static) -> Option<CancellationToken> {
         follow(Some(self.follow));
         // The dialog for the message stays if it fails.
         let asks_in_dialog = message.is_some();
         let command = Command::Rewrite { base: self.base, seen: self.seen, steps: self.steps, message };
+        let repo = self.repo.clone();
         doing::run_each(self.repo, vec![command], asks_in_dialog, move |how| {
-            if how != Ended::Done {
-                follow(None);
-            }
+            // The core looked at the repository again before it said that it was done.
+            settle(if how == Ended::Done { repo.status().and_then(|status| status.head.commit().cloned()) } else { None });
             drop(turn);
             ended(how);
-        });
+        })
     }
 }
 
 impl Wording {
     /// Makes the commits again with this message. `ended` is called on a thread of Tokio's: until it was done, the message is only in the dialog.
-    pub(crate) fn finish(self, summary: &str, description: &str, ended: impl FnOnce(Ended) + Send + 'static) {
+    /// What it gives stops it.
+    pub(crate) fn finish(self, summary: &str, description: &str, ended: impl FnOnce(Ended) + Send + 'static) -> Option<CancellationToken> {
         let text = CommitText { summary: summary.trim().to_owned(), description: description.to_owned(), ..self.text };
-        self.work.run(Some(text), Turn::take(), ended);
+        self.work.run(Some(text), Turn::take(), ended)
     }
 }
 
@@ -204,7 +251,7 @@ pub(crate) fn begin(repo: Repo, history: History, places: BTreeSet<usize>, chang
         _ => group.iter().any(|place| places.contains(place)),
     });
     let rows = rows.map(|(row, _)| row).collect();
-    let follow = Follow { seen: seen.clone(), count: history.count() - (depth - order.len()), rows };
+    let follow = Follow { seen: seen.clone(), newest: None, count: history.count() - (depth - order.len()), rows };
     let work = Work { repo, base, seen, steps: steps(&ids, &places, change), follow };
     desk::spawn(async move {
         if let Err(failure) = ask(work, &history, &places, change, depth, turn).await {
@@ -292,7 +339,10 @@ fn question_of_pushed(work: Work) -> Question {
     let spot = open::Spot::of(&work.repo);
     let text = "They are at the remote already. They are made again with other ids, so the next push has to replace those there, and whoever works on them has to fetch anew.";
     Question::new("Change commits that others may have?", text)
-        .way("Change them", move || work.clone().run(None, Turn::take(), |_| {}))
+        .way("Change them", move || {
+            // The toolbar stops it.
+            work.clone().run(None, Turn::take(), |_| {});
+        })
         .of(spot)
 }
 
@@ -520,11 +570,28 @@ mod tests {
 
     #[test]
     fn the_chosen_ones_are_followed_only_into_the_new_history() {
-        let follow = Follow { seen: id(1), count: 3, rows: vec![0] };
-        assert!(!follow.is_it(3, Some(&id(1))), "it is the history of before");
-        assert!(!follow.is_it(2, Some(&id(2))), "it is in the middle of it");
-        assert!(!follow.is_it(3, None));
-        assert!(follow.is_it(3, Some(&id(2))));
+        let follow = Follow { seen: id(1), newest: None, count: 3, rows: vec![0] };
+        assert_eq!(follow.fits(3, Some(&id(1))), Fit::NotYet, "it is the history of before");
+        assert_eq!(follow.fits(2, Some(&id(2))), Fit::NotYet, "it is in the middle of it");
+        assert_eq!(follow.fits(3, None), Fit::NotYet);
+        assert_eq!(follow.fits(3, Some(&id(2))), Fit::Yes);
+        let done = Follow { newest: Some(id(2)), ..follow };
+        assert_eq!(done.fits(3, Some(&id(1))), Fit::NotYet);
+        assert_eq!(done.fits(3, Some(&id(2))), Fit::Yes);
+        assert_eq!(done.fits(3, Some(&id(3))), Fit::Over, "as many commits, but others");
+    }
+
+    #[test]
+    fn an_amend_after_a_rewrite_moves_nothing() {
+        let follow = || Some(Follow { seen: id(1), newest: Some(id(2)), count: 3, rows: vec![1] });
+        // The list was searched: it took the places and had no use for them.
+        let mut waits = follow();
+        assert_eq!(taken(&mut waits, 3, Some(&id(2))), Some(vec![1]));
+        assert_eq!((taken(&mut waits, 3, Some(&id(3))), &waits), (None, &None));
+        // The history of the rewrite never arrived, only that of the amend.
+        let mut waits = follow();
+        assert_eq!((taken(&mut waits, 3, Some(&id(3))), &waits), (None, &None));
+        assert_eq!(taken(&mut waits, 3, Some(&id(2))), None);
     }
 
     #[test]

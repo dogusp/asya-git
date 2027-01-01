@@ -152,7 +152,8 @@ TestCase {
     function test_a_pull_that_ends_otherwise_drops_nothing_data() {
         return [
             { tag: "Esc", end: (pane) => keyClick(Qt.Key_Escape) },
-            { tag: "another history", end: (pane) => pane.model.placed(0, 0, false) }
+            { tag: "another history", end: (pane) => pane.model.placed(0, 0, false) },
+            { tag: "other rows", end: (pane) => pane.model.modelReset() }
         ]
     }
     function test_a_pull_that_ends_otherwise_drops_nothing(data) {
@@ -174,6 +175,26 @@ TestCase {
         compare(asked(pane), ["choose 1 0"])
     }
 
+    function test_a_pull_that_is_taken_away_drops_nothing() {
+        const pane = make(paneMaker)
+        const row = pane.list.view.itemAtIndex(1)
+        const pulled = findChild(pane.Window.contentItem, "pulledCommits")
+        const pull = findChild(pane, "pullCommits")
+        mousePress(row, 60, 20)
+        mouseMove(row, 60, 40)
+        mouseMove(row, 60, 60)
+        verify(pulled.visible)
+        // As Qt does it: first it is not active any more, right afterwards it says that it was cancelled.
+        pull.activeChanged.connect(() => {
+            if (!pull.active)
+                pull.stop()
+        })
+        mouseRelease(row, 60, 60)
+        tryVerify(() => !pulled.visible)
+        wait(0)
+        compare(asked(pane), ["choose 1 0"])
+    }
+
     Component { id: messageMaker; CommitMessageDialog {} }
     function test_the_message_of_what_becomes_one() {
         const dialog = createTemporaryObject(messageMaker, testCase)
@@ -188,6 +209,13 @@ TestCase {
         mouseClick(dialog.defaultButton)
         verify(dialog.opened, "it stays until it is done")
         verify(!dialog.defaultButton.enabled && findChild(dialog.contentItem, "messageBusy").visible)
+        keyClick(Qt.Key_Escape)
+        verify(dialog.opened && dialog.locked, "what is typed is nowhere else")
+        const stop = findChild(dialog.footer, "messageCancel")
+        compare(stop.text, "Stop")
+        mouseClick(stop)
+        compare(dialog.message.stops, 1)
+        verify(dialog.opened)
         // It failed: what was typed is still here.
         dialog.message.busy = false
         compare(summary.text, "Bow and mast")
@@ -212,6 +240,20 @@ TestCase {
         keyClick(Qt.Key_B)
         keyClick(Qt.Key_Return)
         compare(branches.asked, ["filter b", "pick refs/heads/bow aaaaaaaa A longer <b>bow</b>\nbbbbbbbb Sails"])
+        tryCompare(dialog, "opened", false)
+    }
+    function test_a_branch_that_is_refused_keeps_the_dialog() {
+        const dialog = pickDialog("aaaaaaaa Sails")
+        const branches = findChild(dialog.contentItem, "pickBranches").model
+        tryVerify(() => findChild(dialog.contentItem, "pickFilter").input.activeFocus)
+        branches.refuses = true
+        keyClick(Qt.Key_B)
+        keyClick(Qt.Key_Return)
+        verify(dialog.opened && dialog.problem.length > 0)
+        branches.refuses = false
+        keyClick(Qt.Key_O)
+        compare(dialog.problem, "")
+        keyClick(Qt.Key_Return)
         tryCompare(dialog, "opened", false)
     }
     function test_a_cherry_pick_without_a_branch_goes_nowhere() {

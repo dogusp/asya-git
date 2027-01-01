@@ -10,6 +10,8 @@ Dialog {
     readonly property alias message: wording
 
     ofRepository: true
+    // What is typed is nowhere else.
+    locked: wording.busy
     title: wording.title
     preferredWidth: Theme.dialogMiddle
     defaultButton: save
@@ -57,7 +59,7 @@ Dialog {
     }
 
     buttons: [
-        Button { objectName: "messageCancel"; text: wording.busy ? "Close" : "Cancel"; onClicked: dialog.close() },
+        Button { objectName: "messageCancel"; text: wording.busy ? "Stop" : "Cancel"; onClicked: wording.busy ? wording.stop() : dialog.close() },
         Button {
             id: save
 

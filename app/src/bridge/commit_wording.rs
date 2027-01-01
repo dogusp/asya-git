@@ -4,6 +4,7 @@ use core::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     doing::Ended,
@@ -41,6 +42,10 @@ pub mod qobject {
         /// Makes the commits again with this message.
         #[qinvokable]
         fn save(self: Pin<&mut CommitWording>, summary: &QString, description: &QString);
+
+        /// Asks it to stop. It ends in its own orderly way, and the dialog stays.
+        #[qinvokable]
+        fn stop(self: &CommitWording);
     }
 
     impl cxx_qt::Threading for CommitWording {}
@@ -55,6 +60,7 @@ pub struct CommitWordingRust {
     /// These commits are at the remote already.
     pushed: bool,
     busy: bool,
+    stop: Option<CancellationToken>,
     wording: Option<Wording>,
 }
 
@@ -69,6 +75,7 @@ impl Default for CommitWordingRust {
             description: text(|wording| &wording.text.description),
             pushed: wording.as_ref().is_some_and(|wording| wording.is_pushed),
             busy: false,
+            stop: None,
             wording,
         }
     }
@@ -80,15 +87,26 @@ impl qobject::CommitWording {
         self.as_mut().rust_mut().busy = true;
         self.as_mut().busy_changed();
         let thread = self.qt_thread();
-        wording.finish(&summary.to_string(), &description.to_string(), move |how| {
+        let stop = wording.finish(&summary.to_string(), &description.to_string(), move |how| {
             // Nobody waits for it if the dialog is gone.
             let _ = thread.queue(move |mut object| {
-                object.as_mut().rust_mut().busy = false;
+                {
+                    let mut this = object.as_mut().rust_mut();
+                    (this.busy, this.stop) = (false, None);
+                }
                 object.as_mut().busy_changed();
                 if how != Ended::Failed {
                     object.finished();
                 }
             });
         });
+        // What comes of it arrives on this thread, so not before this.
+        self.rust_mut().stop = stop;
+    }
+
+    fn stop(&self) {
+        if let Some(stop) = &self.stop {
+            stop.cancel();
+        }
     }
 }

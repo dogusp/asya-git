@@ -40,8 +40,9 @@ FocusScope {
         const branch = (branches.view.currentItem as BranchChoiceRow)?.reference ?? ""
         if (!branch)
             return
-        others.choose(branch)
-        leaveBranches()
+        // If it is gone, the list of those that are there stays open.
+        if (others.choose(branch))
+            leaveBranches()
     }
     function leaveBranches() {
         closeBranches()

@@ -18,8 +18,10 @@ Dialog {
         const branch = (choices.view.currentItem as BranchChoiceRow)?.reference ?? ""
         if (!branch || !dialog.opened)
             return
-        dialog.close()
-        branches.cherryPick(branch, start)
+        if (branches.cherryPick(branch, start))
+            dialog.close()
+        else
+            problem = "This branch can't be taken any more. Choose one again."
     }
 
     ofRepository: true
@@ -83,6 +85,7 @@ Dialog {
         placeholder: "Filter branches"
         list: choices
         onEdited: {
+            dialog.problem = ""
             branches.filter(text)
             choices.currentIndex = choices.count > 0 ? 0 : -1
         }

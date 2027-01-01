@@ -244,7 +244,7 @@ fn compared(chosen: &Chosen) -> Option<Compared> {
         Chosen::Several { newest, oldest, .. } => {
             Some(Compared::Between(Revision::Parent(oldest.clone(), 1), Revision::Object(newest.clone())))
         }
-        Chosen::Nothing | Chosen::Apart(_) => None,
+        Chosen::Nothing | Chosen::Apart(_) | Chosen::Unclear { .. } => None,
     }
 }
 
@@ -344,6 +344,11 @@ impl CommitDetailsRust {
         match chosen {
             Chosen::Nothing => self.state = QString::from("nothing"),
             Chosen::Several { count, .. } => (self.state, self.summary) = (QString::from("several"), several(*count)),
+            Chosen::Unclear { count, why } => {
+                let state = if why.is_some() { "failed" } else { "several" };
+                (self.state, self.summary) = (QString::from(state), several(*count));
+                self.text = QString::from(why.as_deref().unwrap_or_default());
+            }
             Chosen::Apart(count) => {
                 (self.state, self.summary) = (QString::from("apart"), several(*count));
                 self.text =
@@ -403,6 +408,16 @@ mod tests {
         assert_eq!(spoken(&file), "sails/mast.rs, renamed from mast.rs, 3 lines added, 1 deleted");
         (file.from, file.kind, file.lines) = (None, ChangeKind::Copied, None);
         assert_eq!(spoken(&file), "sails/mast.rs, copied");
+    }
+
+    #[test]
+    fn several_are_said_before_their_diff_is_known() {
+        let mut details = CommitDetailsRust::default();
+        details.take(&Chosen::Unclear { count: 3, why: None });
+        assert_eq!((details.state.to_string().as_str(), details.summary.to_string().as_str()), ("several", "3 commits chosen"));
+        details.take(&Chosen::Unclear { count: 3, why: Some("The folder is gone.".into()) });
+        assert_eq!((details.state.to_string().as_str(), details.text.to_string().as_str()), ("failed", "The folder is gone."));
+        assert_eq!(compared(&Chosen::Unclear { count: 3, why: None }), None);
     }
 
     #[test]
