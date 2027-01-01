@@ -110,6 +110,12 @@ impl RemoteAddress {
             return Err(AddressError::Incomplete);
         }
         let user = decoded(url.username()).ok_or(AddressError::Unreadable)?;
+        // Git reads every `%2F` of an SSH address before it looks for the host: `ssh://one.example%2Fx@two.example/a` leads to one.example. What means
+        // another host there than here is no address.
+        let moves_the_host = |part: char| part.is_whitespace() || "/\\:?#%[]".contains(part);
+        if transport == Transport::Ssh && (host.contains('%') || user.contains(moves_the_host)) {
+            return Err(AddressError::Unreadable);
+        }
         // Over HTTP a name before the `@` can itself be a token, so only SSH keeps it.
         let keeps_user = transport == Transport::Ssh;
         let had_secret = url.password().is_some() || (!keeps_user && !user.is_empty());
@@ -149,6 +155,7 @@ impl RemoteAddress {
             return Some(Err(AddressError::Unreadable));
         }
         let (user, had_secret) = match user.and_then(|user| user.split_once(':')) {
+            Some(("", _)) => return Some(Err(AddressError::Incomplete)),
             Some((name, _)) => (Some(name), true),
             None => (user, false),
         };
@@ -325,6 +332,31 @@ mod tests {
     fn a_line_break_hides_in_no_folder() {
         for text in ["file:///boats/a%0Ab", "file:///boats/a%1B%5B2J", "file:///boats/%7F"] {
             assert!(matches!(RemoteAddress::parse(text), Err(AddressError::Unreadable)), "{text}");
+        }
+    }
+
+    #[test]
+    fn git_goes_to_the_host_that_is_shown() {
+        for text in [
+            "ssh://one.example%2Fx@two.example/a/b",
+            "ssh://one.example%2fx@two.example/a/b",
+            "ssh://a%252Fx@two.example/a/b",
+            "ssh://a%3Fx@two.example/a/b",
+            "ssh://a%3A22@two.example/a/b",
+            "ssh://one.example%2Ftwo.example/a/b",
+            "ssh://%2DoProxyCommand=x/a/b",
+        ] {
+            assert!(matches!(RemoteAddress::parse(text), Err(AddressError::Unreadable)), "{text}");
+        }
+        let of_a_domain = read("ssh://mara%40boats@two.example/a/b");
+        assert_eq!((of_a_domain.host(), of_a_domain.user()), (Some("two.example"), Some("mara@boats")));
+        assert_eq!(read(&of_a_domain.to_git()), of_a_domain);
+    }
+
+    #[test]
+    fn a_password_without_a_name_is_incomplete() {
+        for text in [":secret@[::1]:a/b", "@[::1]:a/b", "@git.example:a/b"] {
+            assert!(matches!(RemoteAddress::parse(text), Err(AddressError::Incomplete)), "{text}");
         }
     }
 

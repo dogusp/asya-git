@@ -20,4 +20,5 @@ fuzz_target!(|text: &str| {
     }
     let again = RemoteAddress::parse(&given).expect("what we give to git is an address");
     assert_eq!(again.to_git(), given);
+    assert_eq!((again.host(), again.port(), again.user()), (address.host(), address.port(), address.user()), "another place: {given:?}");
 });
