@@ -28,7 +28,8 @@ pub enum Scope {
 impl Scope {
     pub(crate) fn parse(word: &[u8]) -> Option<Self> {
         Some(match word {
-            b"system" => Self::System,
+            // Apple's Git has a file of its own beside the program, read before all others, and gives its place no name. Git itself lists nothing as "unknown".
+            b"system" | b"unknown" => Self::System,
             b"global" => Self::Global,
             b"local" => Self::Local,
             b"worktree" => Self::Worktree,
@@ -214,6 +215,7 @@ mod tests {
     #[test]
     fn one_is_read() {
         assert_eq!(parse_one(b"local\0a\nb\0"), Ok(Setting { value: "a\nb".into(), scope: Scope::Local }));
+        assert_eq!(parse_one(b"unknown\0main\0"), Ok(Setting { value: "main".into(), scope: Scope::System }), "Apple's Git");
         assert!(parse_one(b"a").is_err() && parse_one(b"").is_err());
     }
 
