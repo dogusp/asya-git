@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-auth"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-model",
  "asya-for-git-system",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-diff"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-model",
  "thiserror",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-git"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-diff",
  "asya-for-git-model",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-helper"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-model",
  "base64",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-model"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-services"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-auth",
  "asya-for-git-model",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-system"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "block2",
  "core-foundation",

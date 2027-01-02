@@ -5,6 +5,18 @@ What is new in each version of Asya for Git, for the people who use it. The form
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-02
+
+### Changed
+
+- The current repository in the toolbar is always as wide as the sidebar below it, and one line makes both wider. Worktree, branch and fetch keep their widths.
+- The list of repositories opens exactly over the sidebar, down to the foot of the window, and no longer floats.
+
+### Fixed
+
+- The repositories of an organization at GitHub were missing without a word when the organization had not allowed Asya for Git yet. The dialogs for cloning and publishing say so now and lead to
+  the page where it is allowed.
+
 ## [1.0.0] - 2027-01-02
 
 ### Added

@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-core",
  "asya-for-git-model",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-auth"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-auth",
  "asya-for-git-model",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-auth",
  "asya-for-git-diff",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-diff"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-model",
  "proptest",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-git"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-diff",
  "asya-for-git-model",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-helper"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-model",
  "base64 0.23.1",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-launcher"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-model"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "proptest",
  "serde",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-services"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-auth",
  "asya-for-git-model",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-store"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-model",
  "base64 0.23.1",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-system"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-git",
  "block2",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "asya-for-git-watch"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "asya-for-git-model",
  "dunce",

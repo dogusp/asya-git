@@ -62,6 +62,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.0.1" type="stable" date="2027-01-02">
+      <description>
+        <p>The repository in the toolbar is as wide as the sidebar, and its list opens in the sidebar's place. The app says when an organization at GitHub has to allow it first.</p>
+      </description>
+    </release>
     <release version="1.0.0" type="stable" date="2027-01-02">
       <description>
         <p>The first release.</p>
