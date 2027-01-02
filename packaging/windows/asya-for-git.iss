@@ -45,7 +45,10 @@ RestartApplications=no
 TimeStampsInUTC=yes
 
 [Files]
-Source: "{#Bundle}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The program first. One that still runs can't be replaced, as in the session of somebody else or in the middle of its work: then Setup ends here, and a half of
+; the new version never lies beside a half of the old one.
+Source: "{#Bundle}\{#Program}.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Bundle}\*"; Excludes: "\{#Program}.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 ; With the id by which Windows knows the notifications and the button on the taskbar.

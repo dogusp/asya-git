@@ -102,6 +102,19 @@ trial=$kept/trial
 say "starts and closes"
 "$here/../tests/start-installed.sh" "$place/asya-for-git.exe" "$kept"
 
+say "touches nothing while the program runs and does not close"
+echo old > "$place/asya-for-git-helper.exe"
+"$place/asya-for-git.exe" &
+running=$!
+sleep 5
+kill -0 "$running" || fail "it does not run"
+if "$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS "/LOG=$(cygpath -w "$kept/running.log")"; then
+  fail "it was installed over a program that runs"
+fi
+[[ $(cat "$place/asya-for-git-helper.exe") == old ]] || fail "a half of it was installed"
+kill "$running"
+wait "$running" || true
+
 say "is installed over an older one: settings stay, and what only the old one had goes"
 echo mine > "$data/mine.txt"
 mkdir -p "$place/git/old"
@@ -109,6 +122,7 @@ echo old | tee "$place/git/old/one.dll" > "$place/old.dll"
 echo theirs | tee "$local/Programs/outside.txt" > "$place/theirs.txt"
 printf 'old.dll\r\ngit\\old\\one.dll\r\n..\\outside.txt\r\n' >> "$place/asya-for-git.files"
 install again
+[[ $("$place/asya-for-git-helper.exe" --version | tr -d '\r') == "Asya for Git helper $VERSION" ]] || fail "the helper is still the old one"
 [[ ! -e $place/old.dll && ! -e $place/git/old ]] || fail "old files are left"
 [[ $(cat "$data/mine.txt") == mine && $(cat "$place/theirs.txt") == theirs && $(cat "$local/Programs/outside.txt") == theirs ]] || fail "a file of the user's is gone"
 rm "${local:?}/Programs/outside.txt" "${place:?}/theirs.txt"
