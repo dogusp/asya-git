@@ -28,4 +28,5 @@ The first version, for Linux, Windows and macOS.
 
 - Signing in to GitLab and Bitbucket comes with a later version. Until then their repositories work with the SSH keys or the credential helper you have.
 - GitHub Enterprise Server is built in, but was not tried at a real server yet.
+- On a Mac without a paid certificate, macOS asks for the password of your Mac after an update, before the new version may use the saved sign-in. "Always Allow" ends it until the next update.
 - It was tried on Fedora with KDE, on Windows Server 2025 and on macOS 27. Names and order were checked for screen readers, but none was listened to yet.

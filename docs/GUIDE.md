@@ -36,6 +36,9 @@ Settings, Accounts. Signing in happens **only in your browser**:
 The app never asks for your password at a service, an API token or an app password. If something does, it is not this app. The sign-in is kept in the password store of
 your system. If there is none, or it is locked, the sign-in lasts until you close the app, and the app says so.
 
+On a Mac, macOS can ask for the password of your Mac after an update: the new version wants to use the sign-in that the old one saved. That window is from macOS, and the app never sees
+what you type there. "Always Allow" ends it until the next update. If you choose "Deny", sign in again.
+
 ### With an SSH key
 
 Remotes that begin with `git@` or `ssh://` use the SSH keys of your computer, as in a terminal. What SSH wants to know, it asks in a window:
