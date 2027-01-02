@@ -1,6 +1,6 @@
 # Roadmap
 
-One release: **1.0.0**, with everything in it, on Linux, Windows and macOS, for GitHub, GitLab and Bitbucket. The order below is that of the
+**1.0.0** went out on 2027-01-02, on Linux, Windows and macOS, for GitHub. Signing in to GitLab and Bitbucket follows once it was tried there. The order below is that of the
 work, not of releases. Code is written and reviewed first; it is built once, at the end. Tasks and their state are kept elsewhere.
 
 ## Waves
@@ -25,8 +25,8 @@ uses are written and reviewed.
 | 4 | CI and packages | `.github`, `packaging` | release-engineer |
 | 5 | changes, commit box, diff view | `app/qml/Changes`, `app/qml/Diff` and their bridge | qml-ui |
 | 5 | history, comparing, rewriting | `app/qml/History` and its bridge | qml-ui |
-| 5 | repositories, branches, worktrees, pull requests, toolbar | `app/qml/Foldouts` and their bridge | qml-ui |
-| 5 | dialogs, settings, first start, banners | `app/qml/Dialogs`, `app/qml/Settings` and their bridge | qml-ui |
+| 5 | repositories, branches, worktrees, pull requests, toolbar | `app/qml/Repositories`, `app/qml/Branches` and their bridge | qml-ui |
+| 5 | dialogs, settings, first start, banners | `app/qml/Start`, `app/qml/Settings` and their bridge | qml-ui |
 | 6 | tests that cross parts, fuzzing, the app's tour | `tests`, `fuzz` | test-engineer |
 | 6 | README, guide, changelog | `README.md`, `docs` | main session |
 
