@@ -406,6 +406,28 @@ impl Command {
         )
     }
 
+    /// Whether it can check out other commits, and the submodules go along. A commit, or what only changes the index, takes none along: where they stand is then
+    /// the change itself.
+    pub(crate) const fn moves_submodules(&self) -> bool {
+        match self {
+            Self::Switch { .. }
+            | Self::CheckOutPullRequest(..)
+            | Self::Pull(_)
+            | Self::PullInto(..)
+            | Self::Merge { .. }
+            | Self::Rebase(_)
+            | Self::CherryPick(..)
+            | Self::Revert(_)
+            | Self::Rewrite { .. }
+            | Self::GoOn { .. }
+            | Self::Skip(_)
+            | Self::GiveUp(_)
+            | Self::Reset { kind: ResetKind::Hard, .. } => true,
+            Self::CreateBranch { switch, .. } => switch.is_some(),
+            _ => false,
+        }
+    }
+
     /// Whether it may reach a remote, and so may need the sign-in. In a partial clone that is everything that brings files or old versions of them
     /// here: what is missing is fetched first.
     pub(crate) const fn may_reach_a_remote(&self) -> bool {

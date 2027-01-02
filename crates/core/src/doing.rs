@@ -41,6 +41,14 @@ fn only_kept(words: impl Into<String>, kept: Option<u64>) -> Result<Outcome, Fai
     Ok(Outcome::Done(Done { words: words.into(), kept, ..Done::default() }))
 }
 
+/// Whether what is taken back checked out other commits. Of a commit that is undone the changes stay, and where a submodule stands is one of them.
+const fn moved_submodules(takes: Takes) -> bool {
+    matches!(
+        takes,
+        Takes::Merge | Takes::SquashMerge | Takes::Pull | Takes::Rebase | Takes::Rewrite | Takes::CherryPick | Takes::Revert | Takes::Reset
+    )
+}
+
 /// Conflicts that were solved one after the other have one number. The one that was solved last is back, and the same number is good for those before it.
 async fn taken_back(git: &Repository, number: u64, control: &Control) -> Result<Outcome, Failure> {
     let undo = git.take_back(number, control).await?;
@@ -253,8 +261,39 @@ impl Repo {
         Taken { status: now.status.clone(), selection: Arc::clone(&now.selection), draft }
     }
 
+    /// Does it, and takes the submodules along that stood at their commits.
+    pub(crate) async fn perform_whole(
+        &self,
+        command: &Command,
+        taken: &Taken,
+        line: &Line,
+        git: &Repository,
+        control: &Control,
+    ) -> Result<Outcome, Failure> {
+        let moves = match command {
+            Command::TakeBack(number) => git.undos().await?.iter().any(|undo| undo.number == *number && moved_submodules(undo.takes)),
+            _ => command.moves_submodules(),
+        };
+        if !moves {
+            return self.perform(command, taken, line, git, control).await;
+        }
+        let settled = git.settled_submodules().await?;
+        let mut outcome = self.perform(command, taken, line, git, control).await;
+        // Also if it failed: a part of it can be done.
+        let stay = git.submodules_follow(settled, control).await;
+        if let Ok(Outcome::Done(done)) = &mut outcome {
+            match stay {
+                Ok(stay) => done.notes.extend(
+                    stay.into_iter().map(|(path, failure)| note(format!("The submodule {path} stays at its old commit."), Some(failure))),
+                ),
+                Err(failure) => done.notes.push(note("The submodules stay at their old commits.", Some(failure))),
+            }
+        }
+        outcome
+    }
+
     #[allow(clippy::too_many_lines, reason = "one arm for each command, and none can be forgotten")]
-    pub(crate) async fn perform(
+    async fn perform(
         &self,
         command: &Command,
         taken: &Taken,

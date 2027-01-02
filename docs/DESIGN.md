@@ -224,6 +224,8 @@ Data Center the application secret its administrator hands out, beside the appli
 
 **Decided while these were written** (2027-01-01):
 - Clone: `owner/name` typed as an address means GitHub. Submodules come along. Esc stops a clone that runs.
+- A submodule that stands at its commit goes along with a switch, a pull, a merge and their undoing; one that the user took elsewhere stays. If it can't, the banner says so.
+  "Update submodules" (menu Repository) fetches what is missing, and refuses while a submodule has commits that are on no branch.
 - Create: always with `.gitattributes` and a first commit. Publish: private unless the user chooses otherwise.
 - Trust: the focus starts on Cancel, and a yes counts only for exactly the programs listed.
 
@@ -280,7 +282,7 @@ GitHub Desktop's, with `Cmd` for `Ctrl` on macOS and its usual places there.
 | File | New repository `Ctrl+N` · Add local repository `Ctrl+O` · Clone repository `Ctrl+Shift+O` · Settings `Ctrl+,` · Exit `Ctrl+Q` |
 | Edit | Undo · Redo · Cut · Copy · Paste · Select all · Find `Ctrl+F` |
 | View | Changes `Ctrl+1` · History `Ctrl+2` · Repositories `Ctrl+T` · Worktrees `Ctrl+Alt+W` · Branches `Ctrl+B` · Go to summary `Ctrl+G` · Stashed changes `Ctrl+H` · Filter changes `Ctrl+L` · Full screen `F11` · Text size `Ctrl+0` `Ctrl++` `Ctrl+-` · Pane wider `Ctrl+9`, narrower `Ctrl+8` |
-| Repository | Push `Ctrl+P` · Pull `Ctrl+Shift+P` · Fetch `Ctrl+Shift+T` · Remove `Ctrl+Backspace` · View at the service `Ctrl+Shift+G` · Terminal ``Ctrl+` `` · Show in folder `Ctrl+Shift+F` · Editor `Ctrl+Shift+A` · Other editor `Ctrl+Shift+Alt+A` · Create issue `Ctrl+I` · New worktree `Ctrl+Shift+W` · Bring something back · Settings |
+| Repository | Push `Ctrl+P` · Pull `Ctrl+Shift+P` · Fetch `Ctrl+Shift+T` · Remove `Ctrl+Backspace` · View at the service `Ctrl+Shift+G` · Terminal ``Ctrl+` `` · Show in folder `Ctrl+Shift+F` · Editor `Ctrl+Shift+A` · Other editor `Ctrl+Shift+Alt+A` · Create issue `Ctrl+I` · New worktree `Ctrl+Shift+W` · Update submodules · Bring something back · Settings |
 | Branch | New `Ctrl+Shift+N` · Rename `Ctrl+Shift+R` · Delete `Ctrl+Shift+D` · Discard all `Ctrl+Shift+Backspace` · Stash all `Ctrl+Shift+S` · Update from default `Ctrl+Shift+U` · Compare `Ctrl+Shift+B` · Merge `Ctrl+Shift+M` · Squash and merge `Ctrl+Shift+H` · Rebase `Ctrl+Shift+E` · Compare at the service `Ctrl+Shift+C` · Branch at the service `Ctrl+Alt+B` · Preview pull request `Ctrl+Alt+P` · Create or view pull request `Ctrl+R` |
 | Help | Guide · Shortcuts `F1` · Report a problem · Show logs · About |
 

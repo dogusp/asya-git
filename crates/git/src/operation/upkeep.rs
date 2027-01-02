@@ -8,14 +8,26 @@ use std::{
     time::SystemTime,
 };
 
-use asya_for_git_model::{Failure, FailureKind, RepoPath};
+use asya_for_git_model::{Failure, FailureKind, ObjectId, RepoPath};
 
 use super::{Control, Course};
 use crate::{
-    ConfigKey, Git, Programs, Repository, Starts,
+    ConfigKey, Git, Programs, Repository, Starts, bytes,
     failure::of_system,
     run::{Command, Raw, Words},
 };
+
+/// The submodules that [`Repository::settled_submodules`] found at their commits.
+#[derive(Debug, Clone, Default)]
+pub struct SettledSubmodules(Vec<(RepoPath, ObjectId)>);
+
+impl SettledSubmodules {
+    /// Whether there are none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// What Git is to pass over.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,12 +88,83 @@ impl Repository {
     /// Brings the submodules to the commits this repository names, and fetches those that are not here yet. One with changes in the way is left as it is.
     ///
     /// # Errors
-    /// Those of fetching.
+    /// If one has commits that are on no branch, as nobody would find them again, and those of fetching.
     pub async fn update_submodules(&self, control: &Control) -> Result<(), Failure> {
+        // The commit that is named here is never lost, on a branch or not.
+        const LOSES: &str =
+            r#"test "$(git rev-parse HEAD)" = "$sha1" || test -n "$(git for-each-ref --count=1 --contains HEAD)" || echo "$displaypath""#;
         let course = Course::begin(self, control).await?;
+        let losing = course.command("submodule").options(&["--quiet", "foreach", "--recursive", LOSES]).done().await?;
+        if !losing.stdout.is_empty() {
+            let names = bytes::text(&losing.stdout).lines().collect::<Vec<_>>().join(", ");
+            let words = format!("There are commits on no branch in {names}. Make a branch for them there first.");
+            return Err(Failure::with_details(FailureKind::Unknown, words));
+        }
         let command = control.asks(course.command("submodule")).options(&["update", "--init", "--recursive", "--progress"]);
         command.reaches(control.folders).done().await?;
         Ok(())
+    }
+
+    /// The submodules that stand at the commit this repository names for them: the user has not taken them anywhere else.
+    ///
+    /// # Errors
+    /// If git can't be asked.
+    pub async fn settled_submodules(&self) -> Result<SettledSubmodules, Failure> {
+        let mut settled = Vec::new();
+        if self.layout().root.as_ref().is_none_or(|root| !root.join(".gitmodules").is_file()) {
+            return Ok(SettledSubmodules(settled));
+        }
+        let parts = self.checked_out_submodules().await?;
+        let committed =
+            if parts.is_empty() { Vec::new() } else { self.submodules_in("ls-tree", &["-r", "-z", "--full-tree", "HEAD"]).await? };
+        let staged =
+            if committed.is_empty() { Vec::new() } else { self.submodules_in("ls-files", &["--stage", "-z", "--full-name"]).await? };
+        for (path, folder) in parts {
+            let named = |all: &[(RepoPath, ObjectId)]| all.iter().find(|(own, _)| *own == path).map(|(_, id)| id.clone());
+            let Some(id) = named(&committed).filter(|id| named(&staged).as_ref() == Some(id)) else { continue };
+            let at = self.command_in(folder, "rev-parse").options(&["--verify", "--quiet", "HEAD"]).done_with(&[0, 1]).await?;
+            if bytes::id(bytes::one_answer(&at.stdout)).as_ref() == Some(&id) {
+                settled.push((path, id));
+            }
+        }
+        Ok(SettledSubmodules(settled))
+    }
+
+    /// Takes those along to the commits that are named now, after something else was checked out. Nothing is fetched. Gives those that stay where they are, with
+    /// the reason: a commit that is not here, or changes in the way.
+    ///
+    /// # Errors
+    /// If git can't be asked.
+    pub async fn submodules_follow(&self, settled: SettledSubmodules, control: &Control) -> Result<Vec<(RepoPath, Failure)>, Failure> {
+        let mut stay = Vec::new();
+        if settled.is_empty() {
+            return Ok(stay);
+        }
+        let course = Course::begin(self, control).await?;
+        let (named, there) =
+            (self.submodules_in("ls-files", &["--stage", "-z", "--full-name"]).await?, self.checked_out_submodules().await?);
+        for (path, before) in settled.0 {
+            let is_moved = named.iter().any(|(own, id)| *own == path && *id != before);
+            if is_moved && there.iter().any(|(own, _)| *own == path) {
+                let command = course.changing("submodule").options(&["update", "--checkout", "--no-fetch"]);
+                if let Err(failure) = command.path(&path).done().await {
+                    stay.push((path, failure));
+                }
+            }
+        }
+        Ok(stay)
+    }
+
+    /// The submodules in an answer of `ls-tree` or `ls-files --stage`. One in conflict is in none.
+    async fn submodules_in(&self, name: &'static str, options: &'static [&'static str]) -> Result<Vec<(RepoPath, ObjectId)>, Failure> {
+        // An empty repository has no HEAD.
+        let answer = self.command(name).options(options).done_with(&[0, 128]).await?;
+        let read = |line: &[u8]| {
+            let (told, path) = bytes::split_once(line.strip_prefix(b"160000 ")?, b'\t')?;
+            let told = told.strip_prefix(b"commit ").or_else(|| told.strip_suffix(b" 0"))?;
+            Some((RepoPath::new(path).ok()?, bytes::id(told)?))
+        };
+        Ok(answer.stdout.split(|&byte| byte == 0).filter_map(read).collect())
     }
 
     /// Fetches the large files (Git LFS) of what is checked out.

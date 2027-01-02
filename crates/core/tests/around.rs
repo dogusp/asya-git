@@ -182,6 +182,59 @@ async fn submodules_come_with_a_command_of_their_own() {
     assert!(!strange.join("part/p").exists());
 }
 
+/// Else an old submodule would look like a change of the user after each pull, and the next commit would take it back for everybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn submodules_go_along_to_what_is_checked_out() {
+    let yard = yard();
+    let part = yard.boat("part", &[("p", "1\n")]);
+    let far = yard.boat("far", &[]);
+    yard.git(&far, &["submodule", "--quiet", "add", part.to_str().unwrap(), "part"]);
+    yard.git(&far, &["commit", "-q", "-m", "with a part"]);
+    let repo = clone_of(&yard, &far).await;
+    done(&repo, Command::UpdateSubmodules).await;
+    let inside = yard.path("here").join("part");
+    let holds = || fs::read_to_string(inside.join("p")).unwrap().trim_end().to_owned();
+    let newer = |text: &str| {
+        fs::write(part.join("p"), text).unwrap();
+        yard.git(&part, &["commit", "-q", "-a", "-m", text]);
+        yard.git(&far.join("part"), &["pull", "-q"]);
+        yard.git(&far, &["commit", "-q", "-a", "-m", text]);
+    };
+
+    // Its commit is not here: it stays, and that is told.
+    newer("2");
+    let told = done(&repo, Command::Pull(None)).await;
+    assert!(told.notes.iter().any(|note| note.text.contains("part") && note.failure.is_some()), "{told:?}");
+    assert_eq!(holds(), "1");
+    done(&repo, Command::UpdateSubmodules).await;
+    assert_eq!(holds(), "2");
+
+    newer("3");
+    yard.git(&inside, &["fetch", "-q"]);
+    let told = done(&repo, Command::Pull(None)).await;
+    assert!(told.notes.is_empty(), "{told:?}");
+    assert_eq!(holds(), "3");
+    assert!(repo.status().unwrap().is_clean());
+    done(&repo, Command::TakeBack(told.undo.unwrap())).await;
+    assert_eq!(holds(), "2");
+    done(&repo, Command::Pull(None)).await;
+    assert_eq!(holds(), "3");
+
+    // Where the user took it, it stays. Commits that are on no branch are not left behind without a word.
+    fs::write(inside.join("p"), "mine\n").unwrap();
+    yard.git(&inside, &["commit", "-q", "-a", "-m", "mine"]);
+    newer("4");
+    yard.git(&inside, &["fetch", "-q"]);
+    done(&repo, Command::Pull(None)).await;
+    assert_eq!(holds(), "mine");
+    let refused = run(&repo, Command::UpdateSubmodules).await.unwrap_err();
+    assert!(refused.details.contains("no branch in part"), "{refused:?}");
+    assert_eq!(holds(), "mine");
+    yard.git(&inside, &["branch", "own"]);
+    done(&repo, Command::UpdateSubmodules).await;
+    assert_eq!(holds(), "4");
+}
+
 /// Git LFS is a program of its own. Where it is missing, that is what is said.
 #[tokio::test(flavor = "multi_thread")]
 async fn large_files_are_kept_by_git_lfs_from_then_on() {

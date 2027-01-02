@@ -202,8 +202,9 @@ fn question(repo: &Repo, replaced: Replaced) -> Question {
 
 /// The commands that belong to the remote.
 pub(crate) fn add_to(table: &mut Table) {
-    let does: [(CommandId, fn()); 3] = [
+    let does: [(CommandId, fn()); 4] = [
         (CommandId::Fetch, || run_idle(|_| Some(Command::Fetch(None)))),
+        (CommandId::UpdateSubmodules, || run_idle(|_| Some(Command::UpdateSubmodules))),
         (CommandId::Pull, || run_idle(|_| Some(Command::Pull(None)))),
         (CommandId::Push, || run_idle(push)),
     ];

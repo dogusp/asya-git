@@ -72,7 +72,7 @@ pub use kept::{KeptFile, KeptKind, KeptWork};
 pub use remote::{Fetched, Lease, Pull, Pulled, Push};
 pub use reset::ResetKind;
 pub use rewrite::Step;
-pub use upkeep::{Ignored, LockFile};
+pub use upkeep::{Ignored, LockFile, SettledSubmodules};
 pub use worktree::{Checkout, Leaving, Removed};
 
 /// One that is older was left by an app that was killed.

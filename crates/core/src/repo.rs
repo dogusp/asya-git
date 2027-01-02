@@ -575,7 +575,7 @@ impl Repo {
         }
         let begun = Begun::new(self, command.words(), held);
         let answer = {
-            let mut work = std::pin::pin!(self.perform(command, taken, &line, &engine.repository, &control));
+            let mut work = std::pin::pin!(self.perform_whole(command, taken, &line, &engine.repository, &control));
             // When there may be news again, and whether there is something to tell then.
             let (mut next, mut is_behind) = (Instant::now(), false);
             let mut looks = interval(SILENCE);

@@ -42,7 +42,8 @@ pub use open::{Found, Layout, ObjectFormat, Repository};
 pub use operation::{
     Ahead, Carry, Checkout, CloneRequest, CommitRequest, Committed, Control, Created, Delete, Discarded, Fetched, Gone, Ignored, Joined,
     KeptFile, KeptFrom, KeptKind, KeptWork, Lease, Leaving, LockFile, MergeKind, NewRepository, Part, Picked, Pull, PullBranch, Pulled,
-    Push, Removed, ResetKind, SeenChanges, Side, Solved, Step, Switch, Switched, Takes, ToTrash, Trashed, Undo, UndoState,
+    Push, Removed, ResetKind, SeenChanges, SettledSubmodules, Side, Solved, Step, Switch, Switched, Takes, ToTrash, Trashed, Undo,
+    UndoState,
 };
 pub use read::{
     Compared, ConfigKey, ConfigKeyError, Content, DiffOptions, FileChange, Identity, Looked, MergePreview, ReadDiff, Refs, STASH_MARK,
