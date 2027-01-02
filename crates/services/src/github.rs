@@ -600,6 +600,13 @@ impl Service for GitHub {
         format!("{}/settings/applications", self.api.web())
     }
 
+    fn groups_page(&self, application: &str) -> Option<String> {
+        // docs.github.com/en/organizations/managing-oauth-access-to-your-organizations-data/about-oauth-app-access-restrictions: "When you create
+        // a new organization, OAuth app access restrictions are enabled by default." No answer of the API tells of what is left out for it.
+        // The address: docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps, "Directing users to review their access".
+        self.is_public_server().then(|| format!("{}/settings/connections/applications/{application}", self.api.web()))
+    }
+
     fn author_picture<'a>(&'a self, repository: &'a RemoteRepository, commit: &'a ObjectId) -> Answer<'a, Option<String>> {
         #[derive(Deserialize)]
         struct Commit {

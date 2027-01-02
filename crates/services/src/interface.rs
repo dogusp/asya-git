@@ -99,6 +99,12 @@ pub trait Service: Send + Sync {
     /// The page where the user takes the app's access back.
     fn permissions_page(&self) -> String;
 
+    /// Where the user lets the application with this id see what belongs to an organisation, or asks its owners for it. None where groups don't
+    /// have to allow an application, so that nothing of theirs is hidden.
+    fn groups_page(&self, _application: &str) -> Option<String> {
+        None
+    }
+
     /// The address of the picture of a commit's author, for [`Service::picture`]. None if there is none, or only at a third party.
     fn author_picture<'a>(&'a self, repository: &'a RemoteRepository, commit: &'a ObjectId) -> Answer<'a, Option<String>>;
 

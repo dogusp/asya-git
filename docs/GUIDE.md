@@ -39,6 +39,12 @@ your system. If there is none, or it is locked, the sign-in lasts until you clos
 On a Mac, macOS can ask for the password of your Mac after an update: the new version wants to use the sign-in that the old one saved. That window is from macOS, and the app never sees
 what you type there. "Always Allow" ends it until the next update. If you choose "Deny", sign in again.
 
+### Repositories of an organization at GitHub
+
+GitHub shows the repositories of most organizations only after the organization has allowed Asya for Git. Until then they are missing in the list for cloning, the organization is missing
+among the owners for publishing, and fetching, pulling and pushing with your sign-in can fail with "There is no such repository". Choose "Allow an organization" below the list. On the page that opens, press
+"Grant" beside an organization you own, or "Request" to ask its owners. The list is asked for again when you come back to the app. With an SSH key you need none of this.
+
 ### With an SSH key
 
 Remotes that begin with `git@` or `ssh://` use the SSH keys of your computer, as in a terminal. What SSH wants to know, it asks in a window:

@@ -89,7 +89,6 @@ pub mod qobject {
         #[qproperty(i32, mac_room, READ, NOTIFY = frame_changed)]
         #[qproperty(i32, sidebar_width, READ, NOTIFY = frame_changed)]
         #[qproperty(i32, commit_files_width, READ, NOTIFY = frame_changed)]
-        #[qproperty(i32, repository_width, READ, NOTIFY = frame_changed)]
         #[qproperty(i32, worktree_width, READ, NOTIFY = frame_changed)]
         #[qproperty(i32, branch_width, READ, NOTIFY = frame_changed)]
         #[qproperty(bool, worktrees_shown, READ, NOTIFY = frame_changed)]
@@ -123,7 +122,7 @@ pub mod qobject {
         #[qinvokable]
         fn remember(self: &WindowFrame, left: i32, top: i32, width: i32, height: i32, maximised: bool, full_screen: bool);
 
-        /// Makes a pane so wide: "sidebar", "commitFiles", "repository", "worktree" or "branch".
+        /// Makes a pane so wide: "sidebar", "commitFiles", "worktree" or "branch".
         #[qinvokable]
         fn set_pane(self: &WindowFrame, name: &QString, width: i32);
 
@@ -155,7 +154,6 @@ pub struct WindowFrameRust {
     mac_room: i32,
     sidebar_width: i32,
     commit_files_width: i32,
-    repository_width: i32,
     worktree_width: i32,
     branch_width: i32,
     worktrees_shown: bool,
@@ -222,7 +220,6 @@ impl Default for WindowFrameRust {
             mac_room: -1,
             sidebar_width: 0,
             commit_files_width: 0,
-            repository_width: 0,
             worktree_width: 0,
             branch_width: 0,
             worktrees_shown: true,
@@ -244,7 +241,6 @@ impl WindowFrameRust {
         self.mac_room = buttons.mac_room.unwrap_or(-1);
         self.sidebar_width = Pane::Sidebar.width(panes);
         self.commit_files_width = Pane::CommitFiles.width(panes);
-        self.repository_width = Pane::Repository.width(panes);
         self.worktree_width = Pane::Worktree.width(panes);
         self.branch_width = Pane::Branch.width(panes);
         self.worktrees_shown = desk::settings().appearance.worktrees_in_toolbar;

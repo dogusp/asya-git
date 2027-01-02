@@ -8,7 +8,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 
 use super::values::texts;
-use crate::{desk, open, preferences, signing};
+use crate::{desk, notices, open, preferences, signing};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -41,6 +41,14 @@ pub mod qobject {
         /// Signs out of the account with this key, after a question.
         #[qinvokable]
         fn sign_out(self: &Accounts, key: &QString);
+
+        /// Whether organisations there have to allow Asya for Git before it sees their repositories.
+        #[qinvokable]
+        fn hides_groups(self: &Accounts, key: &QString) -> bool;
+
+        /// Opens the page where that is done.
+        #[qinvokable]
+        fn open_groups(self: &Accounts, key: &QString);
     }
 
     impl cxx_qt::Threading for Accounts {}
@@ -67,6 +75,12 @@ impl AccountsRust {
     }
 }
 
+fn groups_page(key: &QString) -> Option<String> {
+    let state = desk::state();
+    let account = signing::account(&key.to_string(), state.accounts().iter().map(|saved| &saved.account.id))?;
+    open::core()?.groups_page(&account)
+}
+
 impl cxx_qt::Initialize for qobject::Accounts {
     fn initialize(self: Pin<&mut Self>) {
         open::events().listen(self.qt_thread(), |object, event| {
@@ -84,6 +98,21 @@ impl qobject::Accounts {
         let Some(id) = signing::account(&key.to_string(), state.accounts().iter().map(|saved| &saved.account.id)) else { return };
         let login = state.accounts().iter().find(|saved| saved.account.id == id).map(|saved| saved.account.login.clone());
         preferences::sign_out_asking(id, &login.unwrap_or_default());
+    }
+
+    #[expect(clippy::unused_self, reason = "QML calls it on the object")]
+    fn hides_groups(&self, key: &QString) -> bool {
+        groups_page(key).is_some()
+    }
+
+    #[expect(clippy::unused_self, reason = "QML calls it on the object")]
+    fn open_groups(&self, key: &QString) {
+        let (Some(core), Some(page)) = (open::core(), groups_page(key)) else { return };
+        desk::spawn(async move {
+            if let Err(failure) = core.open_page(&page, None).await {
+                notices::failed("The page could not be opened.", &failure, &[]);
+            }
+        });
     }
 
     fn look_again(mut self: Pin<&mut Self>) {

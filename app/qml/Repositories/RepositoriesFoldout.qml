@@ -3,7 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import AsyaForGit
 
-// The list of repositories under its button: lately opened ones, then all by service and owner. Typing filters, the arrows move, Enter or a
+// The list of repositories under its button, in the place of the sidebar: lately opened ones, then all by service and owner. Typing filters, the arrows move, Enter or a
 // click opens, the menu of a row has the rest. One whose folder is gone leads to the ways out.
 Foldout {
     id: foldout
@@ -24,6 +24,7 @@ Foldout {
             Repository.open(row.key)
     }
 
+    docked: true
     name: "Repositories"
     initialFocusItem: search.input
 

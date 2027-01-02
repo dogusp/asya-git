@@ -504,12 +504,24 @@ TestCase {
         verify(body.toolbar.repository.open)
     }
     function test_the_parts_of_the_toolbar_share_a_narrow_window() {
-        WindowFrame.repositoryWidth = 480
+        WindowFrame.sidebarWidth = 600
         WindowFrame.worktreeWidth = 480
         WindowFrame.branchWidth = 480
         const body = make(bodyMaker, { width: 960 })
         const sync = body.toolbar.sync
         verify(sync.mapToItem(body, sync.width, 0).x <= 960)
+        compare(findChild(body, "sidebarPlace").width, body.toolbar.repository.width)
+        verify(body.toolbar.branch.width >= 180)
+    }
+    function test_the_repository_is_as_wide_as_the_sidebar_and_the_others_stay() {
+        const body = make(bodyMaker)
+        const widths = () => [body.toolbar.repository.width, findChild(body, "sidebarPlace").width, body.toolbar.worktree.width, body.toolbar.branch.width]
+        compare(widths(), [280, 280, 230, 230])
+        WindowFrame.sidebarWidth = 400
+        compare(widths(), [400, 400, 230, 230])
+        findChild(body, "repositoryEdge").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Right)
+        compare(WindowFrame.calls[WindowFrame.calls.length - 1], "pane sidebar 410", "both lines are one")
     }
     function test_the_lines_change_what_is_beside_them() {
         const body = make(bodyMaker)

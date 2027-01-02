@@ -506,6 +506,7 @@ async fn pages_are_gitlabs() {
     let wanted = format!("https://gitlab.com/samrivera/my-lamp/-/merge_requests/new?{query}");
     assert_eq!(stage.service.new_pull_request_page(&here, &new), wanted);
     assert_eq!(stage.service.permissions_page(), "https://gitlab.com/-/user_settings/applications");
+    assert_eq!(stage.service.groups_page("an-id"), None);
     assert!(
         !stage.service.capabilities().has(Capability::CheckSteps) && !stage.service.capabilities().has(Capability::InternalRepositories)
     );

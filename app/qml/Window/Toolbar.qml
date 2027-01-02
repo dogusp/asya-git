@@ -2,7 +2,7 @@ import QtQuick
 import AsyaForGit
 
 // Repository, worktree, branch, and the button for the remote. What they show is set by who knows it; each does its command. The lines between
-// them make them wider and narrower.
+// them make them wider and narrower; the first is one with the line beside the sidebar.
 Item {
     id: toolbar
 
@@ -13,9 +13,12 @@ Item {
     // The button whose foldout is open.
     property Item opened: null
 
-    // In a narrow window the first three share what there is.
-    readonly property real wanted: WindowFrame.repositoryWidth + WindowFrame.branchWidth + (WindowFrame.worktreesShown ? WindowFrame.worktreeWidth : 0)
-    readonly property real share: Math.min(1, Math.max(0, width - Theme.toolbarSync) / wanted)
+    // The repository stands over the sidebar and is as wide, always. How far the two can go is said by who knows the window.
+    property real repositoryWidth: WindowFrame.sidebarWidth
+    property real repositoryMax: Theme.sidebarMax
+    // In a narrow window worktree and branch share what there is.
+    readonly property real wanted: WindowFrame.branchWidth + (WindowFrame.worktreesShown ? WindowFrame.worktreeWidth : 0)
+    readonly property real share: Math.min(1, Math.max(0, width - Theme.toolbarSync - repositoryWidth) / wanted)
 
     // A button of the toolbar was pressed, by a key or not.
     signal used(bool byKeyboard)
@@ -64,7 +67,7 @@ Item {
 
             objectName: "toolbarRepository"
             command: "repositories"
-            width: Math.floor(WindowFrame.repositoryWidth * toolbar.share)
+            width: toolbar.repositoryWidth
             glyph: "repository"
             caption: "Current repository"
             value: Repository.coming.length > 0 ? "Opening " + Repository.coming + "…" : Repository.shown ? Repository.name : "None"
@@ -220,11 +223,13 @@ Item {
     }
     Edge {
         objectName: "repositoryEdge"
-        name: "Width of the repository"
-        pane: "repository"
+        name: "Width of the repository and the sidebar"
+        pane: "sidebar"
         part: repositoryPart
-        size: WindowFrame.repositoryWidth
-        initial: Theme.toolbarRepository
+        size: toolbar.repositoryWidth
+        minimum: Theme.sidebarMin
+        maximum: toolbar.repositoryMax
+        initial: Theme.sidebarWidth
     }
     Edge {
         objectName: "worktreeEdge"

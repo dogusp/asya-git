@@ -25,6 +25,10 @@ FocusScope {
     readonly property alias foldoutPlace: foldoutsHere
     readonly property alias titleBar: title
     readonly property bool sidebarShown: side.status === Loader.Ready
+    // In a narrow window the rest of the toolbar keeps its room, and the sidebar goes along with the repository above it.
+    readonly property real sidebarMax: Math.max(Theme.sidebarMin, Math.min(Theme.sidebarMax,
+        width - Theme.toolbarSync - Theme.toolbarPartMin * (WindowFrame.worktreesShown ? 2 : 1)))
+    readonly property real sidebarWidth: Math.min(WindowFrame.sidebarWidth, sidebarMax)
 
     // The command that comes next was chosen by a key.
     property bool byKeyboard: false
@@ -267,6 +271,8 @@ FocusScope {
         visible: body.toolbarShown
         height: visible ? implicitHeight : 0
         opened: foldoutsHere.button
+        repositoryWidth: body.sidebarWidth
+        repositoryMax: body.sidebarMax
         onUsed: (byKey) => body.byKeyboard = byKey
         onPutAway: foldoutsHere.current?.close()
     }
@@ -281,7 +287,7 @@ FocusScope {
 
         objectName: "sidebarPlace"
         anchors { left: parent.left; top: banner.bottom; bottom: parent.bottom }
-        width: status === Loader.Ready ? WindowFrame.sidebarWidth : 0
+        width: status === Loader.Ready ? body.sidebarWidth : 0
         sourceComponent: body.sidebar
     }
     Loader {
@@ -297,9 +303,9 @@ FocusScope {
         anchors { top: banner.bottom; bottom: parent.bottom }
         visible: body.sidebarShown
         name: "Width of the sidebar"
-        size: WindowFrame.sidebarWidth
+        size: body.sidebarWidth
         minimum: Theme.sidebarMin
-        maximum: Theme.sidebarMax
+        maximum: body.sidebarMax
         initial: Theme.sidebarWidth
         onAsked: (size) => WindowFrame.setPane("sidebar", size)
     }

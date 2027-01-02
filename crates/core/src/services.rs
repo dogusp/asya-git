@@ -190,6 +190,14 @@ impl Core {
         Ok(self.0.service(account)?.permissions_page())
     }
 
+    /// Where the user lets Asya for Git see the repositories of an organisation, or asks its owners for it. None where nothing is hidden for want
+    /// of that, or if nobody like this is signed in.
+    #[must_use]
+    pub fn groups_page(&self, account: &AccountId) -> Option<String> {
+        let client = Client::built_in(&Server::public(account.service)?).ok()?;
+        self.0.service(account).ok()?.groups_page(client.id())
+    }
+
     /// What the service of an account can do, and its words for things.
     ///
     /// # Errors

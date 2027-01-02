@@ -90,6 +90,17 @@ Dialog {
         currentIndex: 0
         onAsked: (index) => currentIndex = index
     }
+    HiddenGroups {
+        objectName: "publishHiddenGroups"
+        width: parent.width
+        visible: dialog.signedIn && !dialog.publisher.busy && needed
+        account: dialog.account
+        onCameBack: {
+            // Another one may stand at the place of the one that was chosen.
+            owner.currentIndex = 0
+            dialog.publisher.load(dialog.account)
+        }
+    }
     TextField {
         id: named
 

@@ -191,6 +191,14 @@ Dialog {
         wrapMode: Text.Wrap
     }
 
+    HiddenGroups {
+        objectName: "cloneHiddenGroups"
+        width: parent.width
+        visible: search.visible && needed
+        account: dialog.account
+        onCameBack: dialog.remotes.load(dialog.account)
+    }
+
     // An address.
     TextField {
         id: typed

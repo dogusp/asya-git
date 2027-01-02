@@ -12,7 +12,6 @@ const STEP: i32 = 40;
 pub(crate) enum Pane {
     Sidebar,
     CommitFiles,
-    Repository,
     Worktree,
     Branch,
 }
@@ -23,7 +22,6 @@ impl Pane {
         Some(match name {
             "sidebar" => Self::Sidebar,
             "commitFiles" => Self::CommitFiles,
-            "repository" => Self::Repository,
             "worktree" => Self::Worktree,
             "branch" => Self::Branch,
             _ => return None,
@@ -34,7 +32,7 @@ impl Pane {
     const fn limits(self) -> (i32, i32) {
         match self {
             Self::Sidebar | Self::CommitFiles => (220, 600),
-            Self::Repository | Self::Worktree | Self::Branch => (180, 480),
+            Self::Worktree | Self::Branch => (180, 480),
         }
     }
 
@@ -42,7 +40,6 @@ impl Pane {
         match self {
             Self::Sidebar => panes.sidebar,
             Self::CommitFiles => panes.commit_files,
-            Self::Repository => panes.repository,
             Self::Worktree => panes.worktree,
             Self::Branch => panes.branch,
         }
@@ -52,7 +49,6 @@ impl Pane {
         *(match self {
             Self::Sidebar => &mut panes.sidebar,
             Self::CommitFiles => &mut panes.commit_files,
-            Self::Repository => &mut panes.repository,
             Self::Worktree => &mut panes.worktree,
             Self::Branch => &mut panes.branch,
         }) = width;
@@ -90,13 +86,8 @@ pub(crate) fn tell_commands(sidebar_is_shown: bool) {
 mod tests {
     use super::*;
 
-    const ALL: [(&str, Pane); 5] = [
-        ("sidebar", Pane::Sidebar),
-        ("commitFiles", Pane::CommitFiles),
-        ("repository", Pane::Repository),
-        ("worktree", Pane::Worktree),
-        ("branch", Pane::Branch),
-    ];
+    const ALL: [(&str, Pane); 4] =
+        [("sidebar", Pane::Sidebar), ("commitFiles", Pane::CommitFiles), ("worktree", Pane::Worktree), ("branch", Pane::Branch)];
 
     #[test]
     fn a_width_from_the_file_is_kept_within_its_limits() {

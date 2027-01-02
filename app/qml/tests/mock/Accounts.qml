@@ -12,7 +12,11 @@ QtObject {
 
     function signOut(key: string) { signedOut = [...signedOut, key] }
 
+    function hidesGroups(key: string): bool { return key.endsWith("@github.com") }
+    function openGroups(key: string) { groupsOpened = [...groupsOpened, key] }
+
     // Of the stand-in only.
+    property var groupsOpened: []
     property var signedOut: []
     function signIn(login: string, server: string) {
         logins = [...logins, login]
@@ -29,6 +33,7 @@ QtObject {
     }
     function reset() {
         signedOut = []
+        groupsOpened = []
         keys = []
         logins = []
         servers = []

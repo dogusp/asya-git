@@ -65,6 +65,13 @@ TestCase {
 
     // --- The list ---
 
+    function test_it_lies_in_the_place_of_the_sidebar() {
+        const foldout = open(foldoutMaker)
+        compare([foldout.x, foldout.y, foldout.width], [0, toolbarButton.height, toolbarButton.width])
+        compare(foldout.height, testCase.Window.window.contentItem.height - toolbarButton.height, "down to the foot")
+        verify(findChild(foldout.background, "dockedSurface").visible && !findChild(foldout.background, "shadow").visible)
+    }
+
     function test_the_keyboard_opens_what_is_marked() {
         const foldout = open(foldoutMaker)
         const list = part(foldout, "repositoryList")
@@ -260,6 +267,33 @@ TestCase {
         verify(part(dialog, "cloneLeftOut").visible && part(dialog, "cloneListProblem").visible)
         press(dialog, "cloneListAgain")
         compare(Repository.calls, ["load mara@git.example", "load mara@git.example"])
+    }
+
+    function test_an_organization_that_has_to_allow_the_app_is_told_of() {
+        Accounts.signIn("mara", "git.example")
+        Accounts.signIn("mara", "github.com")
+        const dialog = open(cloneMaker)
+        const note = part(dialog, "cloneHiddenGroups")
+        verify(!note.visible, "nothing is hidden there")
+        part(dialog, "cloneTabs").asked(1)
+        verify(note.visible)
+        note.back()
+        compare(Repository.calls.length, 2, "nobody was away")
+        press(dialog, "hiddenGroupsOpen")
+        compare(Accounts.groupsOpened, ["mara@github.com"])
+        note.back()
+        compare(Repository.calls, ["load mara@git.example", "load mara@github.com", "load mara@github.com"])
+        part(dialog, "cloneTabs").asked(2)
+        verify(!note.visible, "an address needs no list")
+    }
+    function test_publishing_tells_of_such_an_organization_too() {
+        Accounts.signIn("mara", "github.com")
+        const dialog = open(publishMaker)
+        part(dialog, "publishOwner").asked(1)
+        press(dialog, "hiddenGroupsOpen")
+        part(dialog, "publishHiddenGroups").back()
+        compare(part(dialog, "publishOwner").currentIndex, 0, "what is second now may be another one")
+        compare(Repository.calls, ["owners mara@github.com", "owners mara@github.com"])
     }
 
     function test_another_account_leaves_what_was_chosen_to_clone() {

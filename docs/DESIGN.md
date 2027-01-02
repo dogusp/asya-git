@@ -86,10 +86,10 @@ Space: 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 32, 40. Corners: `radiusSmall` 4 
 | `windowWidth` × `windowHeight` | 1280 × 800 | first size; smallest 960 × 660, as in GitHub Desktop |
 | `titleArea` | 44 | |
 | `toolbarHeight` | 52 | plus its line |
-| `toolbarRepository`, `toolbarWorktree`, `toolbarBranch`, `toolbarSync` | 280, 230, 230, 275 | drawn widths; the handles between change the first three |
+| `toolbarWorktree`, `toolbarBranch`, `toolbarSync` | 230, 230, 275 | drawn widths; the handles between change the first two |
 | `toolbarPartMin`, `toolbarPartMax` | 180, 480 | how far the handles go |
 | `resizeBand`, `resizeCorner` | 5, 14 | where our own window is taken to change its size |
-| `sidebarWidth` | 280 | 220 to 600 |
+| `sidebarWidth` | 280 | 220 to 600; the repository in the toolbar is as wide |
 | `fileListWidth` | 250 | files of a commit |
 | `tabHeight` | 36 | underline 2 |
 | `rowFile`, `rowList`, `rowPull`, `rowCommit`, `rowWorktree` | 30, 34, 54, 58, 50 | |
@@ -119,7 +119,8 @@ dot modified, plus added, minus deleted, arrow renamed, exclamation mark conflic
 Top to bottom: title bar with menus (macOS: the system's menu bar), toolbar, at most one banner, then sidebar and content.
 
 **Toolbar.** Repository, worktree, branch, and the button for the remote. The first three open a **foldout** under themselves over a scrim; `Esc`, the button or
-the scrim closes it. The worktree part is always there unless the setting hides it. The last button has the action above and the time below:
+the scrim closes it. The repository is always as wide as the sidebar under it, and one line makes both wider; the others keep their widths (the owner, 2027-01-02). In a narrow window the
+sidebar stops where the others would have no room. The worktree part is always there unless the setting hides it. The last button has the action above and the time below:
 
 | State | Action | Below |
 | --- | --- | --- |
@@ -202,7 +203,7 @@ repository" has a field for them. By keyboard it is "Add local repository".
 
 ## 4. Foldouts
 
-- **Repositories** (5): filter, "Add" (clone, create, add), recent, then by service and owner. A missing one is marked and offers find, clone again, remove.
+- **Repositories** (5) lie exactly over the sidebar, down to the foot of the window, without a shadow or a gap, as in GitHub Desktop (the owner, 2027-01-02): filter, "Add" (clone, create, add), recent, then by service and owner. A missing one is marked and offers find, clone again, remove.
 - **Worktrees** (16): filter, "New worktree", main, linked; missing ones with "Remove".
 - **Branches** (6): tabs "Branches" and "Pull requests"; default, recent, other; at the foot the merge. A branch out in another worktree says where, and going to it is offered.
 - **Pull requests** (7): state, number, author, checks; the checks open in a dialog with "Run again". Without a sign-in for this service: the button to sign in.

@@ -178,7 +178,6 @@ QtObject {
     readonly property int windowMinHeight: 660
     readonly property int titleArea: scaledTarget(44)
     readonly property int toolbarHeight: scaledTarget(52)
-    readonly property int toolbarRepository: 280
     readonly property int toolbarWorktree: 230
     readonly property int toolbarBranch: 230
     readonly property int toolbarSync: 275

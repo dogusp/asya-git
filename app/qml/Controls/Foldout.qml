@@ -15,6 +15,9 @@ T.Popup {
     property int preferredWidth: Theme.foldoutWidth
     property int preferredHeight: Theme.foldoutHeight
     property Item initialFocusItem: null
+    // It doesn't float: it is as wide as its button and goes down to the foot of the window, as a pane does. `corner` is the window's.
+    property bool docked: false
+    property real corner: 0
     readonly property PopupKeeper keeper: PopupKeeper {
         popup: control
         name: control.name
@@ -22,7 +25,7 @@ T.Popup {
     }
 
     property real scrimTop: 0
-    readonly property real room: (T.Overlay.overlay?.height ?? preferredHeight) - scrimTop - Theme.space24
+    readonly property real room: (T.Overlay.overlay?.height ?? preferredHeight) - scrimTop - (docked ? 0 : Theme.space24)
 
     function show(byKeyboard: bool) {
         keeper.prepare(byKeyboard)
@@ -33,10 +36,10 @@ T.Popup {
     popupType: T.Popup.Item
     x: 0
     y: button.height
-    width: Math.max(button.width, preferredWidth)
-    height: Math.min(preferredHeight, room)
+    width: docked ? button.width : Math.max(button.width, preferredWidth)
+    height: docked ? room : Math.min(preferredHeight, room)
     margins: 0
-    padding: Theme.borderWidth
+    padding: docked ? 0 : Theme.borderWidth
     topPadding: 0
     focus: true
     dim: true
@@ -66,10 +69,27 @@ T.Popup {
         }
     }
 
-    background: FloatingSurface {
-        large: true
-        color: Theme.pane
-        radius: Theme.radiusFloating
-        topRadius: 0
+    background: Item {
+        FloatingSurface {
+            anchors.fill: parent
+            visible: !control.docked
+            large: true
+            color: Theme.pane
+            radius: Theme.radiusFloating
+            topRadius: 0
+        }
+        Rectangle {
+            objectName: "dockedSurface"
+            anchors.fill: parent
+            visible: control.docked
+            color: Theme.window
+            bottomLeftRadius: control.corner
+
+            Rectangle {
+                anchors { top: parent.top; right: parent.right; bottom: parent.bottom }
+                width: Theme.borderWidth
+                color: Theme.border
+            }
+        }
     }
 }

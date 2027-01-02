@@ -72,12 +72,10 @@ impl Default for WindowPlace {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panes {
-    /// The sidebar with changes and history.
+    /// The sidebar with changes and history, and the repository in the toolbar above it.
     pub sidebar: u32,
     /// The files of a commit.
     pub commit_files: u32,
-    /// The repository in the toolbar.
-    pub repository: u32,
     /// The worktree in the toolbar.
     pub worktree: u32,
     /// The branch in the toolbar.
@@ -88,7 +86,7 @@ pub struct Panes {
 
 impl Default for Panes {
     fn default() -> Self {
-        Self { sidebar: 280, commit_files: 250, repository: 280, worktree: 230, branch: 230, other: Other::default() }
+        Self { sidebar: 280, commit_files: 250, worktree: 230, branch: 230, other: Other::default() }
     }
 }
 

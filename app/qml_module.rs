@@ -105,6 +105,7 @@ const QML_FILES: &[(&str, bool)] = &[
     ("qml/Repositories/CreateDialog.qml", false),
     ("qml/Repositories/FolderField.qml", false),
     ("qml/Repositories/LocateDialog.qml", false),
+    ("qml/Repositories/HiddenGroups.qml", false),
     ("qml/Repositories/PublishDialog.qml", false),
     ("qml/Repositories/RemoveDialog.qml", false),
     ("qml/Repositories/RenameDialog.qml", false),

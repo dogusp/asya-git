@@ -451,6 +451,7 @@ async fn pages_are_bitbuckets() {
     let wanted = "https://bitbucket.org/samrivera/my-lamp/pull-requests/new?source=feat%2Fa%23b&dest=harbour-team%2Flighthouse%3A%3Amain";
     assert_eq!(stage.service.new_pull_request_page(&here, &new), wanted);
     assert_eq!(stage.service.permissions_page(), "https://bitbucket.org/account/settings/app-authorizations/");
+    assert_eq!(stage.service.groups_page("an-id"), None);
 }
 
 #[tokio::test]

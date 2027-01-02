@@ -201,7 +201,7 @@ Window {
     Component { id: historyPane; HistoryPane { compareWanted: window.compareWanted; onCompareTaken: window.compareWanted = false } }
     Component { id: commitView; CommitView { corner: window.corner } }
     Component { id: identityDialog; IdentityDialog {} }
-    Component { id: repositoriesFoldout; RepositoriesFoldout {} }
+    Component { id: repositoriesFoldout; RepositoriesFoldout { corner: window.corner } }
     Component { id: branchesFoldout; BranchesFoldout {} }
     Component { id: worktreesFoldout; WorktreesFoldout {} }
     Component { id: newBranchDialog; BranchDialog {} }

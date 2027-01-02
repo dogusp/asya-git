@@ -19,7 +19,6 @@ QtObject {
     property int macRoom: -1
     property int sidebarWidth: 280
     property int commitFilesWidth: 250
-    property int repositoryWidth: 280
     property int worktreeWidth: 230
     property int branchWidth: 230
     property bool worktreesShown: true
@@ -48,7 +47,7 @@ QtObject {
         maximiseDown = false
         macRoom = -1
         worktreesShown = true
-        repositoryWidth = 280
+        sidebarWidth = 280
         worktreeWidth = 230
         branchWidth = 230
     }

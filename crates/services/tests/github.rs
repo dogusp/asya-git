@@ -542,6 +542,7 @@ async fn pages_are_those_of_the_documentation() {
     let wanted = format!("{home}/compare/main...Harbour-Team:lighthouse-2:feat/a%23b?quick_pull=1");
     assert_eq!(stage.service.new_pull_request_page(&here, &new), wanted);
     assert_eq!(stage.service.permissions_page(), "https://github.com/settings/applications");
+    assert_eq!(stage.service.groups_page("an-id").unwrap(), "https://github.com/settings/connections/applications/an-id");
 }
 
 #[tokio::test]
