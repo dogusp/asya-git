@@ -68,7 +68,15 @@ export CARGO_TARGET_DIR
 # Each by itself: what one of them needs is not switched on in the other.
 cargo build --release --locked --package asya-for-git
 cargo build --release --locked --package asya-for-git-helper
+# The command for the terminal lies alone in its folder and is started where the user is, perhaps in the clone of a stranger's repository. A library that is not
+# beside it Windows would look for there too, so Microsoft's runtime is in the program itself, and what it still needs comes from System32 and nowhere else
+# (https://learn.microsoft.com/en-us/cpp/build/reference/dependentloadflag). In a folder of its own: other flags would build everything anew.
+RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static -C link-arg=/DEPENDENTLOADFLAG:0x800" CARGO_TARGET_DIR=$(windows "$root/target/launcher") \
+  cargo build --release --locked --package asya-for-git-launcher
 cp "$root"/target/release/asya-for-git{,-helper}.exe "$bundle/"
+# Nothing else goes into this folder. The installer puts it into the user's PATH, where nobody is to find our libraries and our Git.
+mkdir "$bundle/bin"
+cp "$root/target/launcher/release/asya-for-git-launcher.exe" "$bundle/bin/asya-for-git.exe"
 grep -aq 'supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"' "$bundle/asya-for-git.exe" || { echo "error: our manifest is not in the program" >&2; exit 1; }
 
 echo "== Qt"
@@ -91,7 +99,7 @@ cp "${runtimes[${#runtimes[@]} - 1]}"/*.dll "$bundle/"
 
 # A part that is missing gives no error before it is needed.
 missing=0
-for part in Qt6{Core,Gui,Qml,Quick,Svg}.dll vcruntime140.dll vcruntime140_1.dll msvcp140.dll plugins/platforms/qwindows.dll \
+for part in bin/asya-for-git.exe Qt6{Core,Gui,Qml,Quick,Svg}.dll vcruntime140.dll vcruntime140_1.dll msvcp140.dll plugins/platforms/qwindows.dll \
   plugins/imageformats/{qgif,qico,qjpeg,qsvg}.dll qml/QtQuick/{,Controls/impl/,Effects/,Templates/,Window/}qmldir qml/QtQml/Models/qmldir \
   git/cmd/git.exe git/ucrt64/bin/git-lfs.exe licences/{asya-for-git,rust-libraries,SOURCES,qt/LGPL-3.0-only,git/GPL-3.0,git/parts-of-MinGit}.txt licences/rust-standard-library.html git/LICENSE.txt; do
   [[ -s $bundle/$part ]] || { echo "error: $part is not in the bundle" >&2; missing=1; }

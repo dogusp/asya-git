@@ -1,12 +1,15 @@
 //! Programs on a Mac: `/usr/bin/open`, the system's own, starts an `.app` with a file; anything else is started itself.
 
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::NSString;
+
+use crate::login;
 
 use super::{Start, StartError, as_the_user_has_it, changed, detach};
 
@@ -18,10 +21,13 @@ pub(super) fn check(program: &Path) -> Result<(), StartError> {
 }
 
 pub(super) async fn run(start: Start) -> Result<(), StartError> {
-    detach(&mut command(&start)).await
+    let path = login::path().await;
+    detach(&mut command(&start, path.as_deref())).await
 }
 
-fn command(start: &Start) -> Command {
+/// `path` is where the user's programs are, if it is not the `PATH` of this program: an editor looks there for `git` and for its tools. An app that `open`
+/// starts gets its environment from the system, not from here.
+fn command(start: &Start, path: Option<&OsStr>) -> Command {
     let is_app = start.program.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("app"));
     let mut command = if is_app {
         let mut open = Command::new("/usr/bin/open");
@@ -37,6 +43,9 @@ fn command(start: &Start) -> Command {
         Command::new(&start.program)
     };
     as_the_user_has_it(&mut command, changed());
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
     command.args(&start.arguments).envs(start.environment.iter().map(|(name, value)| (name, value)));
     if let Some(folder) = &start.folder {
         command.current_dir(folder);
@@ -55,7 +64,7 @@ mod tests {
     use super::*;
 
     fn words(start: &Start) -> Vec<String> {
-        let command = command(start);
+        let command = command(start, None);
         let words = std::iter::once(command.get_program()).chain(command.get_args());
         words.map(|word| word.to_str().unwrap().to_owned()).collect()
     }
@@ -69,6 +78,14 @@ mod tests {
             ["/usr/bin/open", "-n", "-a", "/Applications/A.app", "--args", "-x", "/a"]
         );
         assert_eq!(words(&Start::new(Path::new("/bin/ls"), ["-x".into()])), ["/bin/ls", "-x"]);
+    }
+
+    #[test]
+    fn a_program_gets_the_path_of_the_user() {
+        let start = Start::new(Path::new("/bin/ls"), []);
+        let path_of = |command: &Command| command.get_envs().find(|(name, _)| *name == "PATH").map(|(_, value)| value.map(OsStr::to_owned));
+        assert_eq!(path_of(&command(&start, Some("/opt/homebrew/bin".as_ref()))), Some(Some("/opt/homebrew/bin".into())));
+        assert_eq!(path_of(&command(&start, None)), None);
     }
 
     #[test]

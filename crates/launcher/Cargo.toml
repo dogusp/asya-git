@@ -1,0 +1,40 @@
+[package]
+name = "asya-for-git-launcher"
+description = "The command asya-for-git in a terminal of Windows: it starts the app and gives the terminal back."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Little more than the standard library: it is there at once, and nothing but Windows' own libraries is loaded for it.
+[target."cfg(windows)".dependencies]
+# Starting the app without our handles, in `system/windows.rs`. MIT or Apache-2.0; the standard library and tokio stand on it too.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The workspace's lints, but `unsafe` is refused and not forbidden. One small file allows it, with its reason at the top:
+# `system/windows.rs`. Nothing of it is in a build for Linux or macOS.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# As the workspace has them.
+assert_is_empty = "allow"
+similar_names = "allow"
+format_push_string = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"

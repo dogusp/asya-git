@@ -255,6 +255,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "asya-for-git-launcher"
+version = "1.0.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "asya-for-git-model"
 version = "1.0.0"
 dependencies = [
@@ -318,6 +326,7 @@ dependencies = [
  "objc2-user-notifications",
  "oo7",
  "opener",
+ "process-wrap",
  "proptest",
  "rustix",
  "secrecy",

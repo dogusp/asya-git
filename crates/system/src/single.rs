@@ -59,6 +59,10 @@ pub enum BadRequest {
     /// Not a path that can be written down.
     #[error("this folder can't be opened")]
     Folder,
+    /// An address names a folder of another computer. Windows would sign in there with the user's password hash as soon as anybody looks at it, and a
+    /// stranger can have written the address. Typed as `\\computer\folder` it is the user's own wish.
+    #[error("this address is a folder on another computer")]
+    Elsewhere,
 }
 
 impl Request {
@@ -79,30 +83,41 @@ impl Request {
         }
     }
 
-    /// From an address, as a desktop or a Mac hands them over. `file://` is a folder.
+    /// From an address, as a desktop or a Mac hands them over. `file://` is a folder, and only one of this computer.
     ///
     /// # Errors
     ///
     /// [`BadRequest`].
     pub fn from_address(text: &str) -> Result<Self, BadRequest> {
+        match Self::parsed(text)? {
+            url if url.scheme() == "file" => Self::from_folder(&folder_of_this_computer(&url)?),
+            url => Self::from_other(text, url),
+        }
+    }
+
+    fn parsed(text: &str) -> Result<Url, BadRequest> {
         // `Url` takes out line breaks and spaces around it; one that has some was not written by a program that means well.
         if text.len() > FOLDER_MAX || text.contains(|letter: char| letter.is_control() || letter.is_whitespace()) {
             return Err(BadRequest::Address);
         }
-        let url = Url::parse(text).map_err(|_| BadRequest::Address)?;
+        Url::parse(text).map_err(|_| BadRequest::Address)
+    }
+
+    fn from_other(text: &str, url: Url) -> Result<Self, BadRequest> {
         match url.scheme() {
-            "file" => Self::from_folder(&url.to_file_path().map_err(|()| BadRequest::Folder)?),
             "https" | SCHEME if text.len() <= ADDRESS_MAX => Ok(Self::OpenAddress(url.into())),
             _ => Err(BadRequest::Address),
         }
     }
 
-    /// From a whole path.
+    /// From a whole path. A file stands for the folder it lies in: who gives one means the repository around it.
     ///
     /// # Errors
     ///
     /// [`BadRequest`].
     pub fn from_folder(path: &Path) -> Result<Self, BadRequest> {
+        // Before links are followed: a file that is a link belongs to where it lies.
+        let path = if path.is_file() { path.parent().unwrap_or(path) } else { path };
         // Links and `..` are followed here, where what they mean is known. One that is not there is said by the window.
         let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         #[cfg(windows)]
@@ -116,14 +131,45 @@ impl Request {
         match self {
             Self::Show => None,
             // `from_folder` made sure that there is one.
-            Self::OpenFolder(path) => Url::from_file_path(path).ok().map(String::from),
+            // The address of a share of this computer loses `localhost` when it is read, and what is left is no path. The number means the same and stays.
+            Self::OpenFolder(path) => {
+                Url::from_file_path(path).ok().map(|url| url.as_str().replacen("file://localhost/", "file://127.0.0.1/", 1))
+            }
             Self::OpenAddress(address) => Some(address.clone()),
         }
     }
 
+    /// What [`Request::to_address`] wrote. A folder of another computer can be among it: the user typed it where the second program was started.
     fn from_travelled(address: Option<&str>) -> Result<Self, BadRequest> {
-        address.map_or(Ok(Self::Show), Self::from_address)
+        let Some(text) = address else { return Ok(Self::Show) };
+        match Self::parsed(text)? {
+            url if url.scheme() == "file" => Self::from_folder(&url.to_file_path().map_err(|()| BadRequest::Folder)?),
+            url => Self::from_other(text, url),
+        }
     }
+}
+
+/// The path of a `file` address that somebody else may have written. Nothing is looked at on the disk.
+///
+/// # Errors
+///
+/// [`BadRequest::Elsewhere`] if it names a computer; `localhost` is none. [`BadRequest::Folder`] if it is no path.
+pub fn folder_of_this_computer(url: &Url) -> Result<PathBuf, BadRequest> {
+    if url.scheme() != "file" {
+        return Err(BadRequest::Folder);
+    }
+    if url.has_host() {
+        return Err(BadRequest::Elsewhere);
+    }
+    let path = url.to_file_path().map_err(|()| BadRequest::Folder)?;
+    // For the day on which `file:////computer/folder` gives one on Windows: today the first part has to be a drive.
+    if is_elsewhere(&path) { Err(BadRequest::Elsewhere) } else { Ok(path) }
+}
+
+/// `\\computer\folder`, in any of the ways Windows writes it. There is no such path on the others.
+fn is_elsewhere(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(path.components().next(), Some(Component::Prefix(prefix)) if !matches!(prefix.kind(), Prefix::Disk(_)))
 }
 
 /// What a second start handed over.
@@ -228,6 +274,25 @@ mod tests {
     }
 
     #[test]
+    fn a_file_stands_for_its_folder() {
+        let yard = tempfile::tempdir().unwrap();
+        let yard = yard.path().canonicalize().unwrap();
+        std::fs::create_dir(yard.join("boat")).unwrap();
+        std::fs::write(yard.join("boat/sail.txt"), "").unwrap();
+        let folder = Request::from_folder(&yard.join("boat")).unwrap();
+        assert_eq!(Request::from_arguments([OsString::from("boat/sail.txt")], &yard), Ok(folder.clone()));
+        #[cfg(unix)]
+        {
+            std::fs::write(yard.join("elsewhere"), "").unwrap();
+            std::os::unix::fs::symlink(yard.join("elsewhere"), yard.join("boat/link")).unwrap();
+            assert_eq!(Request::from_folder(&yard.join("boat/link")), Ok(folder));
+        }
+        // What is not there is named as it was given, and the window says so.
+        let Ok(Request::OpenFolder(gone)) = Request::from_folder(&yard.join("gone")) else { panic!() };
+        assert!(gone.ends_with("gone"));
+    }
+
+    #[test]
     fn only_our_addresses_are_opened() {
         for address in ["https://example.org/a.git", "asya-for-git://open?url=https%3A%2F%2Fexample.org"] {
             assert_eq!(from(&[address]), Ok(Request::OpenAddress(address.to_owned())));
@@ -240,11 +305,43 @@ mod tests {
         }
     }
 
-    /// On Windows it is a folder like any other; elsewhere nothing would be meant by it.
-    #[cfg(unix)]
+    /// Refused before anything looks at it, so this asks no computer of that name.
     #[test]
     fn a_folder_of_another_computer_is_not_opened_by_an_address() {
-        assert!(Request::from_address("file://server/share").is_err());
+        for address in ["file://server.invalid/share", "file://server.invalid/", "file://192.0.2.1/share/a", "file://[2001:db8::1]/share"] {
+            assert_eq!(from(&[address]), Err(BadRequest::Elsewhere), "{address}");
+            assert_eq!(Request::from_address(address), Err(BadRequest::Elsewhere), "{address}");
+        }
+        #[cfg(windows)]
+        for address in ["file:////server.invalid/share", r"file:\\server.invalid\share", "file:///%5C%5Cserver.invalid/share"] {
+            assert!(Request::from_address(address).is_err(), "{address}");
+        }
+    }
+
+    #[test]
+    fn this_computer_has_two_names() {
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        #[cfg(windows)]
+        let folder = crate::programs::here::plain(&folder);
+        let address = String::from(Url::from_file_path(&folder).unwrap());
+        let wanted = Ok(Request::OpenFolder(folder));
+        assert_eq!(Request::from_address(&address), wanted);
+        assert_eq!(Request::from_address(&address.replacen("file:///", "file://localhost/", 1)), wanted);
+    }
+
+    /// The share of this computer itself, which every Windows has: no other one is asked.
+    #[cfg(windows)]
+    #[test]
+    fn a_share_that_was_typed_is_opened_and_travels() {
+        let drive = std::env::temp_dir().to_str().unwrap()[..1].to_owned();
+        let typed = format!(r"\\localhost\{drive}$\");
+        let Ok(opened @ Request::OpenFolder(_)) = Request::from_arguments([OsString::from(typed)], &std::env::temp_dir()) else { panic!() };
+        let address = opened.to_address().unwrap();
+        let arrived = Request::from_travelled(Some(&address));
+        let Ok(Request::OpenFolder(folder)) = arrived else { panic!("{address}: {arrived:?}") };
+        assert!(folder.is_dir() && folder.to_str().unwrap().starts_with(r"\\127.0.0.1\"), "{folder:?}");
+        assert!(is_elsewhere(Path::new(r"\\server\share")) && is_elsewhere(Path::new(r"\\?\UNC\server\share")));
+        assert!(!is_elsewhere(Path::new(r"Z:\boats")));
     }
 
     #[test]

@@ -78,6 +78,9 @@ lay_out() {
   plutil -lint -s "$contents/Info.plist"
   cp "$here/asya-for-git.icns" "$contents/Resources/"
   echo macos > "$contents/Resources/package.txt"
+  # The command for the terminal, which the app links to where a terminal finds it.
+  mkdir "$contents/Resources/bin"
+  install -m 755 "$here/asya-for-git" "$contents/Resources/bin/asya-for-git"
   # It copies, and corrects the places the libraries look for each other.
   "$QT/bin/macdeployqt" "$app" -qmldir="$root/app/qml" -verbose=1 -no-codesign
   # The window uses no network and no database.
@@ -86,7 +89,7 @@ lay_out() {
   # A part that is missing gives no error before it is needed.
   for part in Frameworks/QtCore.framework Frameworks/QtQuick.framework Frameworks/QtSvg.framework PlugIns/platforms/libqcocoa.dylib \
     PlugIns/imageformats/libqsvg.dylib PlugIns/imageformats/libqjpeg.dylib Resources/qml/QtQuick/{Controls/impl,Effects,Templates,Window}/qmldir \
-    Resources/qml/QtQml/Models/qmldir Resources/git/bin/git Resources/git/libexec/git-core/git-lfs Resources/git/etc/gitconfig \
+    Resources/qml/QtQml/Models/qmldir Resources/git/bin/git Resources/git/libexec/git-core/git-lfs Resources/git/etc/gitconfig Resources/bin/asya-for-git \
     Resources/licences/{asya-for-git,rust-libraries,SOURCES,qt/LGPL-3.0-only,git/COPYING,git/LGPL-2.1}.txt Resources/licences/rust-standard-library.html; do
     [[ -e $contents/$part ]] || { echo "error: $part is not in the app" >&2; missing=1; }
   done

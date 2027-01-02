@@ -72,7 +72,7 @@ jobs:
       - name: The workflows and scripts are right
         run: |
           actionlint
-          shellcheck --external-sources packaging/*.sh packaging/*/*.sh packaging/macos/git-credential-osxkeychain
+          shellcheck --external-sources packaging/*.sh packaging/*/*.sh packaging/macos/git-credential-osxkeychain packaging/macos/asya-for-git
 
       - name: Tests of the packaging and of the hooks
         run: |

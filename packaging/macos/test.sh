@@ -55,6 +55,26 @@ say "the programs answer"
 [[ $("$contents/MacOS/asya-for-git" --version) == "Asya for Git $VERSION" ]] || fail "--version of the app"
 [[ $("$contents/MacOS/asya-for-git-helper" --version) == "Asya for Git helper $VERSION" ]] || fail "--version of the helper"
 
+say "the command for the terminal"
+# Linked as the app does it, into a folder whose name has a space, and through a second link as some have their folders.
+commands="$kept/the commands"
+mkdir -p "$commands"
+ln -s "$contents/Resources/bin/asya-for-git" "$commands/asya-for-git"
+ln -s "$commands" "$kept/linked"
+command=$kept/linked/asya-for-git
+[[ $("$command" --version) == "Asya for Git $VERSION" ]] || fail "--version through the link"
+refuses() {
+  local code=0
+  "$command" "${@:2}" 2> "$kept/refused.txt" || code=$?
+  [[ $code == "$1" && -s $kept/refused.txt ]] || fail "the command ended with $code: ${*:2}"
+}
+refuses 2 --help
+refuses 2 one two
+refuses 2 ''
+refuses 1 "$kept/not there"
+cp "$contents/Resources/bin/asya-for-git" "$kept/alone"
+if "$kept/alone" 2> /dev/null; then fail "it runs outside of the app"; fi
+
 say "its Git works as the app starts it, with Git LFS, over https and with a hook"
 own=$contents/Resources/git
 trial=$kept/trial
@@ -89,20 +109,47 @@ window() {
 place=$(window) || fail "where the window was is not in state.json: $place"
 echo "the window: $place"
 
+comes() {
+  local count
+  for ((count = 0; count < 60; count++)); do
+    if pgrep -x asya-for-git > /dev/null; then return; fi
+    sleep 1
+  done
+  fail "$1"
+}
+closes() {
+  local count
+  sleep 5
+  pkill -x asya-for-git
+  for ((count = 0; count < 30; count++)); do
+    if ! pgrep -x asya-for-git > /dev/null; then return; fi
+    sleep 1
+  done
+  fail "it does not close"
+}
 say "is started for one of our addresses"
 open 'asya-for-git://test'
-for ((count = 0; count < 60; count++)); do
-  if pgrep -x asya-for-git > /dev/null; then break; fi
-  sleep 1
-done
-pgrep -x asya-for-git > /dev/null || fail "macOS does not know whose addresses they are"
+comes "macOS does not know whose addresses they are"
+closes
+
+say "is started from a terminal, which has its prompt back, and opens what it was given"
+# What `open` starts goes on by itself: the line after it is the prompt.
+(cd "$kept" && "$command" trial)
+comes "the command starts nothing"
+knows() {
+  local count
+  for ((count = 0; count < 30; count++)); do
+    if grep -qF "$1" "$data/state/state.json"; then return; fi
+    sleep 1
+  done
+  fail "the repository is not in the list"
+}
+knows "$(cd "$trial" && pwd -P)"
+# The one that runs hears the second, which ends.
+"$command" 'https://example.org/lamp.git'
 sleep 5
-pkill -x asya-for-git
-for ((count = 0; count < 30; count++)); do
-  if ! pgrep -x asya-for-git > /dev/null; then break; fi
-  sleep 1
-done
-if pgrep -x asya-for-git > /dev/null; then fail "it does not close"; fi
+[[ $(pgrep -x asya-for-git | wc -l) -eq 1 ]] || fail "the second one did not hand over"
+closes
 
 say "is replaced and removed: settings and repositories stay"
 mkdir -p "$data"

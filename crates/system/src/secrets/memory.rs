@@ -15,6 +15,7 @@ use super::{SecretStore, SecretStoreError};
 struct Kept {
     secrets: BTreeMap<String, (String, SecretString)>,
     failure: Option<SecretStoreError>,
+    failed: usize,
 }
 
 /// A [`SecretStore`] in memory.
@@ -31,6 +32,12 @@ impl MemoryStore {
     /// Every call fails with `failure` from now on, or works again.
     pub fn set_failure(&self, failure: Option<SecretStoreError>) {
         self.kept().failure = failure;
+    }
+
+    /// So many calls failed. Each can have asked the user to unlock the store.
+    #[must_use]
+    pub fn failed(&self) -> usize {
+        self.kept().failed
     }
 
     /// The keys that have a secret, in order.
@@ -51,9 +58,11 @@ impl MemoryStore {
 
     fn with<'a, T: Send + 'a>(&self, work: impl FnOnce(&mut Kept) -> T) -> BoxFuture<'a, Result<T, SecretStoreError>> {
         let mut kept = self.kept();
-        let done = match &kept.failure {
-            Some(failure) => Err(failure.clone()),
-            None => Ok(work(&mut kept)),
+        let done = if let Some(failure) = kept.failure.clone() {
+            kept.failed += 1;
+            Err(failure)
+        } else {
+            Ok(work(&mut kept))
         };
         ready(done).boxed()
     }

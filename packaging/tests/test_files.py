@@ -3,8 +3,10 @@
 import hashlib
 import importlib.util
 import json
+import os
 import plistlib
 import re
+import subprocess
 import tarfile
 import tempfile
 import tomllib
@@ -153,6 +155,76 @@ class Shared(unittest.TestCase):
         self.assertIn(f'#define Id "{APP_ID}"', installer)
         self.assertIn('ValueName: "URL Protocol"', installer)
         self.assertIn("PrivilegesRequired=lowest", installer)
+
+    def test_the_command_for_the_terminal_comes_where_the_others_look_for_it(self):
+        place = "Contents/Resources/bin/asya-for-git"
+        script = PACKAGING / "macos" / "asya-for-git"
+        self.assertTrue(script.stat().st_mode & 0o111)
+        self.assertIn(f"own%/{place}", script.read_text(encoding="utf-8"))
+        system = (ROOT / "crates" / "system" / "src" / "command_line" / "place.rs").read_text(encoding="utf-8")
+        self.assertIn(f'SCRIPT: &str = "{place}"', system)
+        self.assertIn('"$contents/Resources/bin/asya-for-git"', (PACKAGING / "macos" / "build.sh").read_text(encoding="utf-8"))
+        build = (PACKAGING / "windows" / "build.sh").read_text(encoding="utf-8")
+        self.assertIn('/launcher/release/asya-for-git-launcher.exe" "$bundle/bin/asya-for-git.exe"', build)
+        # It lies there alone, and the folder it is started in can be a stranger's.
+        for flag in ("-C target-feature=+crt-static", "-C link-arg=/DEPENDENTLOADFLAG:0x800"):
+            self.assertRegex(build, re.escape(flag) + r'[^\n]*CARGO_TARGET_DIR=[^\n]*/target/launcher"[^\n]*\\\n +cargo build [^\n]*asya-for-git-launcher')
+
+    def test_the_installer_keeps_the_path_of_the_user(self):
+        installer = (PACKAGING / "windows" / "asya-for-git.iss").read_text(encoding="utf-8")
+        self.assertIn("\nChangesEnvironment=yes\n", installer)
+        # Nothing but the two procedures, which read it before they write.
+        self.assertNotRegex(installer, r'Root: [^\n]*Subkey: "Environment"')
+        written = re.findall(r"Reg(\w+)\(HKCU, 'Environment', 'Path', ?(.*?)\)", installer)
+        self.assertEqual(written, [("QueryStringValue", "Path"), ("WriteStringValue", "Longer"), ("WriteExpandStringValue", "Longer"), ("WriteStringValue", "Path")])
+        # "Not there" is only what a list of all values says. These answer the same when they could not look.
+        self.assertNotIn("RegValueExists(HKCU, 'Environment'", installer)
+        self.assertIn("RegGetValueNames(HKCU, 'Environment', Names)", installer)
+        # It is read whole or not at all: an update and a removal go through the same way.
+        self.assertEqual(installer.count("AddToPath("), 2)
+        # The procedure, the removal, and the old entry once the program is in another folder.
+        self.assertEqual(installer.count("TakeFromPath("), 3)
+        # That it was added is written down after it was, or an installation that was interrupted would never add it.
+        self.assertRegex(installer, r"if not AddToPath\(Folder\) then\n +Exit;\n +RegWriteStringValue\(HKCU, OurKey, InPath,")
+
+    def test_the_command_of_a_mac_starts_the_app_and_refuses_the_rest(self):
+        if os.name != "posix":
+            self.skipTest("a script for Unix")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            contents = root / "Asya for Git.app" / "Contents"
+            opener = root / "open"
+            for place, text in (
+                (contents / "MacOS" / "asya-for-git", 'echo "the app $*"'),
+                (opener, 'printf "%s\\n" "$@"'),
+                (contents / "Resources" / "bin" / "asya-for-git",
+                 (PACKAGING / "macos" / "asya-for-git").read_text(encoding="utf-8").replace("/usr/bin/open", f"'{opener}'")),
+            ):
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.write_text(text if text.startswith("#!") else f"#!/bin/sh\n{text}\n", encoding="utf-8")
+                place.chmod(0o755)
+            (root / "a b").mkdir()
+            (root / "commands").mkdir()
+            command = root / "commands" / "asya-for-git"
+            command.symlink_to(contents / "Resources" / "bin" / "asya-for-git")
+
+            def run(*words, program=command):
+                done = subprocess.run([program, *words], cwd=root, capture_output=True, encoding="utf-8", timeout=30, check=False)
+                return done.returncode, done.stdout.splitlines() or bool(done.stderr)
+            app = str(root / "Asya for Git.app")
+            self.assertEqual(run(), (0, ["-a", app]))
+            self.assertEqual(run("a b"), (0, ["-a", app, f"{root}/a b"]))
+            self.assertEqual(run(f"{root}/a b"), (0, ["-a", app, f"{root}/a b"]))
+            address = "https://git.example/lamp.git?a=1&b=$(x)"
+            self.assertEqual(run(address), (0, ["-n", "-a", app, "--args", address]))
+            self.assertEqual(run("--version"), (0, ["the app --version"]))
+            for words in (("--help",), ("",), ("a b", "a b")):
+                self.assertEqual(run(*words), (2, True), words)
+            self.assertEqual(run("not there"), (1, True))
+            alone = root / "alone"
+            alone.write_bytes(command.read_bytes())
+            alone.chmod(0o755)
+            self.assertEqual(run(program=alone), (1, True))
 
     def test_the_flatpak_has_the_qt_of_the_others_and_nothing_hidden(self):
         manifest = (PACKAGING / "flatpak" / f"{APP_ID}.yml").read_text(encoding="utf-8")

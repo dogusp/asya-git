@@ -87,11 +87,27 @@ expects of the finished package: a permission more or less fails it. The list of
 is for one user, without an administrator, into `%LOCALAPPDATA%\Programs\asya-for-git`. An update removes what only the old version had, and refuses a folder with
 other files. Removing it asks whether settings and sign-ins go too (`/REMOVEDATA` without a window); repositories are never touched. Nothing is signed.
 
+**The command `asya-for-git`** is `bin\asya-for-git.exe` (`crates/launcher`), and the installer adds `bin` to the user's `PATH` in the registry. Only the command is in that folder: with
+`{app}` itself in the `PATH`, other programs would find our Qt and our Git. `App Paths` is no way, since neither `cmd` nor PowerShell looks there. The
+app belongs to no console, so the command starts it apart from the terminal, without any handle of it, and ends; `--version` it waits for and prints. It can be started in a stranger's
+folder, so Microsoft's runtime is linked into it and Windows looks for its libraries in System32 only; `test.sh` reads both from the file. What the installer keeps to:
+
+- The type of the value and every other entry stay letter by letter. A value that is no text, or that can't be read, is left alone, and so is one that would be longer than 2047
+  letters, which Windows' dialog for it does not take. The log of the installer says so.
+- It is added once. `HKCU\Software\asya-for-git`, `FolderInPath`, says that it was: who took it out does not find it there again after an update, and an installation that was
+  interrupted is made good by the next one.
+- Removing takes out this one entry, and a value that held nothing else. Windows is told both times (`ChangesEnvironment`), so a terminal that is opened afterwards knows it.
+
 ## macOS
 
 One app for both kinds of Mac. `lay-out` builds, `pack` signs, so a certificate is never where code of others is built. Everything is in the hardened runtime. With
 `IDENTITY` and `NOTARY_KEY` Apple checks it; without them it is signed "ad hoc" and needs one exception (`without-certificate.entitlements`), and the image has a text
-that says how to open it. An app from the Mac's Finder has a short `PATH`: the app has to take that of the user's shell for hooks, signing and Git LFS filters.
+that says how to open it. An app from the Mac's Finder has a short `PATH`, so the app asks the user's shell for theirs (`crates/system/src/login.rs`, docs/ARCHITECTURE.md §5).
+
+**The command `asya-for-git`** is the script `macos/asya-for-git`, in the app under `Contents/Resources/bin`. The user installs it from the menu: the app links it into the first of
+`/usr/local/bin`, `~/.local/bin`, `~/bin` and `/opt/homebrew/bin` that is in their `PATH` and can be written to. It asks for no password: where every one of them needs an
+administrator, as on a new Mac, it gives the line with `sudo` to copy. What is there and not ours stays. An app that still runs from the disk image says to move it first.
+Dragging the app to the trash leaves the link, which then leads nowhere.
 
 ## Licences
 

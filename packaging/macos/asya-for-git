@@ -1,0 +1,38 @@
+#!/bin/sh
+# The command `asya-for-git` in a terminal of a Mac. build.sh puts it into the app, and the app links it into a folder of the PATH when the user asks for it
+# (crates/system/src/command_line/macos.rs). Everything goes through `open`, as from Finder: the window belongs to no terminal, and the prompt comes back.
+set -eu
+
+# The link leads here: <the app>/Contents/Resources/bin/asya-for-git.
+own=$(readlink -f "$0")
+app=${own%/Contents/Resources/bin/asya-for-git}
+if [ "$app" = "$own" ] || [ ! -x "$app/Contents/MacOS/asya-for-git" ]; then
+  echo "asya-for-git: this is not in the app Asya for Git. Install the command again, in the app." >&2
+  exit 1
+fi
+
+if [ $# = 0 ]; then exec /usr/bin/open -a "$app"; fi
+if [ $# = 1 ]; then
+  case $1 in
+    --version) exec "$app/Contents/MacOS/asya-for-git" --version ;;
+    '' | -*) ;;
+    # A second start, which hands the address over and ends: macOS gives an app only the addresses that it registered for, and https is the browser's.
+    *://*) exec /usr/bin/open -n -a "$app" --args "$1" ;;
+    *)
+      if [ ! -e "$1" ]; then
+        echo "asya-for-git: there is no such folder: $1" >&2
+        exit 1
+      fi
+      case $1 in
+        /*) exec /usr/bin/open -a "$app" "$1" ;;
+        *) exec /usr/bin/open -a "$app" "$PWD/$1" ;;
+      esac
+      ;;
+  esac
+fi
+cat >&2 <<'USAGE'
+usage: asya-for-git [<folder> | <address>]
+
+Without anything the window comes to the front. A folder is opened, and an address that begins with https is offered to be cloned.
+USAGE
+exit 2
