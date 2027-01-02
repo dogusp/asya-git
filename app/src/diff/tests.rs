@@ -301,8 +301,11 @@ fn rows_are_read_out() {
     assert_eq!(sheet.spoken(2), "line 2, deleted, not included: old sail");
     assert_eq!(sheet.spoken(3), "line 2, added, included: new sail");
     assert_eq!(sheet.spoken(4), "10 lines hidden, fn sail");
+    assert_eq!(sheet.spoken(0), "fn sail");
     assert_eq!(sheet.spoken(6), "line 14: empty");
     assert_eq!(sheet.spoken(99), "");
+    let bare = DiffRow::Head { hunk: Some(0), gap: 0, hidden: None, heading: String::new() };
+    assert_eq!(Sheet::new(Arc::new(Rows { rows: vec![bare], hidden: 0 })).spoken(0), "a part of the file");
     let sheet = side_by_side();
     assert_eq!(sheet.spoken(1), "line 1: same");
     assert_eq!(sheet.spoken(2), "line 2, deleted: old; line 2, added: new");

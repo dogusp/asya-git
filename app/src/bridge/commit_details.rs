@@ -236,7 +236,7 @@ pub(super) fn spoken(file: &FileChange) -> String {
     let parts = [
         Some(format!("{}, {}", file.path, change(file.kind).1)),
         file.from.as_ref().map(|from| format!(" from {from}")),
-        file.lines.map(|(added, removed)| format!(", {added} lines added, {removed} deleted")),
+        file.lines.map(|(added, removed)| format!(", {added} {} added, {removed} deleted", if added == 1 { "line" } else { "lines" })),
     ];
     parts.into_iter().flatten().collect()
 }
@@ -419,6 +419,8 @@ mod tests {
             lines: Some((3, 1)),
         };
         assert_eq!(spoken(&file), "sails/mast.rs, renamed from mast.rs, 3 lines added, 1 deleted");
+        file.lines = Some((1, 2));
+        assert_eq!(spoken(&file), "sails/mast.rs, renamed from mast.rs, 1 line added, 2 deleted");
         (file.from, file.kind, file.lines) = (None, ChangeKind::Copied, None);
         assert_eq!(spoken(&file), "sails/mast.rs, copied");
     }

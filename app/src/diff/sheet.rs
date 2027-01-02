@@ -443,7 +443,9 @@ impl<S: Source> Sheet<S> {
         };
         match &*shown {
             RowShown::Head { hidden, heading, .. } => {
-                [hidden_words(*hidden), heading.clone()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
+                let parts: Vec<_> = [hidden_words(*hidden), heading.clone()].into_iter().filter(|part| !part.is_empty()).collect();
+                // A row without a word would be silence.
+                if parts.is_empty() { "a part of the file".to_owned() } else { parts.join(", ") }
             }
             RowShown::One(_) => line(0).unwrap_or_default(),
             // The same on both sides is said once.

@@ -170,8 +170,8 @@ FocusScope {
 
                 Label { objectName: "commitFiles"; textStyle: Label.Md; text: details.files === 1 ? "1 changed file" : details.files + " changed files" }
                 // The sign tells them apart, not the colour alone.
-                Label { objectName: "commitAdded"; textStyle: Label.Md; tone: Label.Positive; text: "+" + details.added; Accessible.name: details.added + " lines added" }
-                Label { textStyle: Label.Md; tone: Label.Negative; text: "\u2212" + details.removed; Accessible.name: details.removed + " lines deleted" }
+                Label { objectName: "commitAdded"; textStyle: Label.Md; tone: Label.Positive; text: "+" + details.added; Accessible.name: details.added + (details.added === 1 ? " line added" : " lines added") }
+                Label { textStyle: Label.Md; tone: Label.Negative; text: "\u2212" + details.removed; Accessible.name: details.removed + (details.removed === 1 ? " line deleted" : " lines deleted") }
             }
             Note {
                 objectName: "commitProblem"

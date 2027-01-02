@@ -74,7 +74,7 @@ Dialog {
                 textStyle: Label.Md
                 tone: Label.Positive
                 text: "+" + dialog.preview.added
-                Accessible.name: dialog.preview.added + " lines added"
+                Accessible.name: dialog.preview.added + (dialog.preview.added === 1 ? " line added" : " lines added")
             }
             Label {
                 height: Theme.control
@@ -83,7 +83,7 @@ Dialog {
                 textStyle: Label.Md
                 tone: Label.Negative
                 text: "\u2212" + dialog.preview.removed
-                Accessible.name: dialog.preview.removed + " lines deleted"
+                Accessible.name: dialog.preview.removed + (dialog.preview.removed === 1 ? " line deleted" : " lines deleted")
             }
         }
         Rectangle {
