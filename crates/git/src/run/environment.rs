@@ -372,11 +372,12 @@ mod tests {
     #[test]
     fn git_and_what_it_starts_have_the_users_path() {
         let mut install = Install { of_the_user: vec![(PATH.into(), Some("/old".into())), ("A".into(), None)], ..Install::default() };
-        install.has_whole_path(Some("/opt/homebrew/bin:/usr/bin".into()), Some("/ours".into()));
-        assert_eq!(install.path(), Some(OsStr::new("/opt/homebrew/bin:/usr/bin")));
+        let whole = if cfg!(windows) { r"C:\tools;D:\bin" } else { "/opt/homebrew/bin:/usr/bin" };
+        install.has_whole_path(Some(whole.into()), Some("/ours".into()));
+        assert_eq!(install.path(), Some(OsStr::new(whole)));
         let variables = fixed(&install, None, Access { writes: true, ..READ }, None);
         assert_eq!(variables.iter().filter(|(name, _)| name == PATH).count(), 1);
-        assert_eq!(find(&variables, PATH), Some("/opt/homebrew/bin:/usr/bin"));
+        assert_eq!(find(&variables, PATH), Some(whole));
         assert_eq!(Install::default().path(), None);
     }
 

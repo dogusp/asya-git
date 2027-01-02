@@ -184,7 +184,7 @@ impl Course<'_> {
             self.put_entries(&self.entries(Some(new), &missing).await?).await?;
             self.write_files(&missing).await?;
         }
-        self.unlocked(|| self.tidy("read-tree").options(&["--reset", "-i"]).value(&Revision::Object(staged.clone()))).await?;
+        self.read_into_index(staged).await?;
         self.refresh().await;
         // A file that git wrote only half is neither as it was nor as it is in the stash.
         let (changed, differ) = (self.repository.stashed_files(stash, false).await?, self.differ_from(stash).await?);

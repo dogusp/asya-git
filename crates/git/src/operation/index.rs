@@ -223,18 +223,27 @@ impl Course<'_> {
             index.with(self.tidy("read-tree")).option("--empty").done().await?;
             return Ok(());
         };
-        let commit = Revision::Object(commit.clone());
-        let read =
-            |strictness: Strictness| strictness.with(index.with(self.tidy("read-tree"))).options(&["--reset", "-i"]).value(&commit).done();
-        let Err(failure) = read(Strictness::Own).await else { return Ok(()) };
-        // All names of a large repository are only listed if git refused one. It changed nothing then.
-        let Ok(tree) = self.repository.command("ls-tree").options(&["-r", "-z", "--full-tree"]).value(&commit).done().await else {
-            return Err(failure);
-        };
-        match Strictness::of(parse_tree(&tree.stdout)?.iter().map(|(file, entry)| (file, entry)))? {
-            Strictness::Own => Err(failure),
-            Strictness::AnyName => read(Strictness::AnyName).await.map(|_| ()),
-        }
+        let strictness = self.names_in(commit).await??;
+        let command = strictness.with(index.with(self.tidy("read-tree")));
+        command.options(&["--reset", "-i"]).value(&Revision::Object(commit.clone())).done().await?;
+        Ok(())
+    }
+
+    /// The same for the user's index. A name that could be another file is left to git then, which takes none into it: nobody else gives this index to a hook, and the
+    /// rest has to come back.
+    pub(super) async fn read_into_index(&self, tree: &ObjectId) -> Result<(), Failure> {
+        let strictness = self.names_in(tree).await?.unwrap_or(Strictness::Own);
+        let tree = Revision::Object(tree.clone());
+        self.unlocked(|| strictness.with(self.tidy("read-tree")).options(&["--reset", "-i"]).value(&tree)).await?;
+        Ok(())
+    }
+
+    /// How strict git may be with the names of a commit or tree. This is asked before git reads it: where an index has such a name already, `read-tree` drops it with a word on
+    /// stderr and ends with success (Git for Windows 2.56), and the next commit would delete the file.
+    async fn names_in(&self, tree: &ObjectId) -> Result<Result<Strictness, Failure>, Failure> {
+        let tree = Revision::Object(tree.clone());
+        let listed = self.repository.command("ls-tree").options(&["-r", "-z", "--full-tree"]).value(&tree).done().await?;
+        Ok(Strictness::of(parse_tree(&listed.stdout)?.iter().map(|(file, entry)| (file, entry))))
     }
 
     /// The tree of what is staged in the user's index. It fails while files are in conflict.

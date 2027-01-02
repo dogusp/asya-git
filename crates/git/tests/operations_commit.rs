@@ -142,6 +142,10 @@ async fn a_name_that_windows_can_not_have_is_deleted_only_on_purpose() {
     // Without it the rest goes in, and it stays.
     commit(&repository, "Three", &["a"]).await.unwrap();
     assert_eq!(boat.git(&["ls-tree", "--name-only", "HEAD"]), "a\naux.c");
+    // What is read into the user's index has it too.
+    repository.reset(&second, &boat.id("HEAD"), asya_for_git_git::ResetKind::Mixed, &Control::default()).await.unwrap();
+    assert_eq!((boat.id("HEAD"), boat.git(&["ls-files"])), (second, "a\naux.c".to_owned()));
+    commit(&repository, "Three, again", &["a"]).await.unwrap();
     boat.git(&["rm", "-q", "--cached", "aux.c"]);
     commit(&repository, "Four", &["aux.c"]).await.unwrap();
     assert_eq!(boat.git(&["ls-tree", "--name-only", "HEAD"]), "a");
@@ -909,13 +913,16 @@ async fn a_commit_with_another_name_for_gits_own_folder_is_not_gone_on_from() {
     let entry = format!("100644,{},git~1/config", boat.git(&["rev-parse", "HEAD:a"]));
     boat.git(&[&loose[..], &["update-index", "--add", "--cacheinfo", &entry]].concat());
     boat.git(&[&loose[..], &["commit", "-q", "-m", "Two"]].concat());
-    // The user's index has no such name: git lets none in.
-    boat.git(&[&loose[..], &["update-index", "--force-remove", "git~1/config"]].concat());
     boat.write("a", "2\n");
     let (second, config) = (boat.id("HEAD"), fs::read(boat.git_dir().join("config")).unwrap());
     let repository = harbour.open(&boat).await;
-    let refused = commit(&repository, "Three", &["a"]).await.unwrap_err();
-    assert!(refused.details.contains("with the name git~1/config"), "{refused:?}");
-    assert_eq!((boat.id("HEAD"), read(&boat, "a").as_str()), (second, "2\n"));
-    assert_eq!(fs::read(boat.git_dir().join("config")).unwrap(), config);
+    for stands_in_the_index in [true, false] {
+        if !stands_in_the_index {
+            boat.git(&[&loose[..], &["update-index", "--force-remove", "git~1/config"]].concat());
+        }
+        let refused = commit(&repository, "Three", &["a"]).await.unwrap_err();
+        assert!(refused.details.contains("with the name git~1/config"), "{refused:?}");
+        assert_eq!((boat.id("HEAD"), read(&boat, "a")), (second.clone(), "2\n".to_owned()));
+        assert_eq!(fs::read(boat.git_dir().join("config")).unwrap(), config);
+    }
 }

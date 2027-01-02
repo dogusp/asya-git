@@ -765,7 +765,7 @@ impl Course<'_> {
         }
         // From here on nothing that fails may leave the record behind as if it had not been used, or take it away before all came back.
         if let Some((before, _)) = &record.index {
-            self.unlocked(|| self.tidy("read-tree").options(&["--reset", "-i"]).value(&Revision::Object(before.clone()))).await?;
+            self.read_into_index(before).await?;
             self.refresh().await;
         }
         for (key, value) in &record.settings {
