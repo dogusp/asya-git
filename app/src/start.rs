@@ -81,6 +81,8 @@ pub fn run() -> ExitCode {
         let _ = writeln!(io::stdout(), "{version}");
         return ExitCode::SUCCESS;
     }
+    // Before anything is started that could ask there.
+    let without_terminal = asya_for_git_system::tty::leave();
     // As long as there is only this thread.
     environment::keep_from_qt(qt::set_variable);
     // Before the folder is left that a path on the command line is meant from.
@@ -93,6 +95,9 @@ pub fn run() -> ExitCode {
         tracing::warn!(kind = ?error.kind(), "there is no log on the disk");
     }
     tracing::info!(version = env!("CARGO_PKG_VERSION"), system = std::env::consts::OS, "started");
+    if let Err(error) = without_terminal {
+        tracing::warn!(kind = ?error.kind(), "the terminal stays ours");
+    }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread().thread_name("asya-for-git").enable_all().build() {
         Ok(runtime) => runtime,

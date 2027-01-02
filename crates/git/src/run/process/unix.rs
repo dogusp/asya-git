@@ -1,11 +1,17 @@
-//! Linux and macOS: git in a session of its own.
+//! Linux and macOS: git in a process group of its own, so that a signal reaches the hooks, `ssh` and whatever else runs for git.
 //!
-//! A session has no terminal, so nothing git starts can ask for a password in the terminal the app was started from, or stop there. It is
-//! a process group too, so a signal reaches the hooks, `ssh` and whatever else runs for git.
+//! Nothing git starts may ask for a password in the terminal the app was started from, or stop there. On Linux the group is a session too, and a session has no terminal. On a Mac only
+//! `fork` makes a session with Rust's library, and there `fork` can stand still for ever in a program with several threads: it waits for a lock of `malloc` inside of `libSystem`, and every
+//! other thread waits for `fork` (seen at the start of the app on macOS 15, 2027-01-02). A group alone is made by `posix_spawn`, and the app lets go of its terminal itself when it starts
+//! (`tty` in `crates/system`).
 
 use std::{os::unix::fs::PermissionsExt as _, path::Path};
 
-use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
+#[cfg(target_os = "macos")]
+use process_wrap::tokio::ProcessGroup;
+#[cfg(not(target_os = "macos"))]
+use process_wrap::tokio::ProcessSession;
+use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process, test_kill_process_group};
 use tokio::process::Command;
@@ -15,6 +21,9 @@ const SIGTERM: i32 = 15;
 
 pub(crate) fn prepare(command: Command) -> CommandWrap {
     let mut command = CommandWrap::from(command);
+    #[cfg(target_os = "macos")]
+    command.wrap(ProcessGroup::leader());
+    #[cfg(not(target_os = "macos"))]
     command.wrap(ProcessSession);
     command
 }

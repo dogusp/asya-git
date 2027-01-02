@@ -32,6 +32,8 @@ mod here;
 // How a shell is asked is the same on every Unix, so it is tested on every one.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod shell;
+#[cfg(all(test, target_os = "macos"))]
+mod without_fork;
 
 static HAS_BEGUN: AtomicBool = AtomicBool::new(false);
 static PATH: OnceCell<Option<OsString>> = OnceCell::const_new();

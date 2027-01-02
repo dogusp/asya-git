@@ -93,13 +93,17 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
     "UNNotificationTrigger",
     "UNUserNotificationCenter",
 ] }
-# The user's shell, which is asked for its PATH, in a session of its own, so that it can be ended with all it started. MIT or Apache-2.0.
-process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-session"] }
+# The user's shell, which is asked for its PATH, in a group of its own, so that it can be ended with all it started. MIT or Apache-2.0.
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "process-session"] }
 tokio = { workspace = true, features = ["process"] }
 rustix = { workspace = true, features = ["fs"] }
 # The login keychain behind a safe interface; rustls has it already. MIT or Apache-2.0.
 core-foundation = "0.10.1"
 security-framework = "3.7.0"
+
+# That neither git nor the shell is started by `fork` on a Mac is tested here, where a test may listen for it.
+[target."cfg(target_os = \"macos\")".dev-dependencies]
+asya-for-git-git.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
@@ -108,11 +112,12 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 
 # How a shell is asked is tested on every Unix.
 [target.'cfg(unix)'.dev-dependencies]
-process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-session"] }
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "process-session"] }
 tokio = { workspace = true, features = ["process"] }
 
-# The workspace's lints, but `unsafe` is refused and not forbidden. Five small files allow it, each with its reason at the top:
-# `trash/windows.rs`, `single/windows_front.rs`, `single/windows_rights.rs`, `notify/macos.rs` and `appearance/macos.rs`. Nothing of them is
+# The workspace's lints, but `unsafe` is refused and not forbidden. Six small files allow it, each with its reason at the top:
+# `trash/windows.rs`, `single/windows_front.rs`, `single/windows_rights.rs`, `notify/macos.rs`, `appearance/macos.rs` and `tty/macos.rs`, and the
+# test `login/without_fork.rs`. Nothing of them is
 # in a build for Linux.
 [lints.rust]
 unsafe_code = "deny"

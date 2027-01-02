@@ -14,6 +14,7 @@
 //! | [`notify`] | notifications and the click on them |
 //! | [`appearance`] | dark or light, accent, contrast, motion |
 //! | [`single`] | one running program |
+//! | [`tty`] | letting go of the terminal the app was started from |
 
 pub mod appearance;
 pub mod command_line;
@@ -27,6 +28,7 @@ pub mod secrets;
 pub mod single;
 pub mod terminals;
 pub mod trash;
+pub mod tty;
 
 #[cfg(target_os = "linux")]
 mod linux;

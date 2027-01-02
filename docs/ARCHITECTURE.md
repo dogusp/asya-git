@@ -77,12 +77,16 @@ by checking them, so an unchecked string can't become an argument. `--` before p
 and credential helpers of Homebrew or nvm would not be found. On a Mac the app asks the user's shell, once in each start, as GitHub Desktop and VS Code do:
 
 - the shell of the account database, then `SHELL`, then zsh; as a login shell and an interactive one, since people write their `PATH` into the start files of either;
-- without input and without a terminal, in a session of its own; the answer stands between two marks, so what start files print does no harm. After 10 seconds the shell is ended,
+- without input and without a terminal, in a group of its own; the answer stands between two marks, so what start files print does no harm. After 10 seconds the shell is ended,
   with what it waits for; a job that a start file left in the background, in a group of its own, goes on;
 - not if the app was started from a terminal (`TERM` is set): then it has that `PATH` already;
 - the window doesn't wait. Whoever first needs `git` does. Without an answer the `PATH` stays as it is, and the log says why;
 - only `PATH` is taken. `GIT_DIR` or `SSH_AUTH_SOCK` of a start file would do harm. Our own `git` is started by its whole path and finds its parts by
   `GIT_EXEC_PATH`, which Git puts before `PATH`, so another Git in there changes nothing.
+
+**No `fork` on a Mac** (2027-01-02, `crates/system/src/tty.rs`). `fork` takes every lock of `malloc` first, and in a program with several threads it stood still there for ever at some starts
+on macOS 15, with every other thread behind it. So `git` and the shell are started by `posix_spawn`, in a group and not in a session of their own, since Rust's library makes a session only
+by `fork`. What the session was for, that nothing can ask in the terminal the app was started from, the app does itself: it lets go of that terminal when it starts. A test counts the forks.
 
 On Linux nobody is asked: display managers run `~/.profile` and systemd reads `environment.d` for the whole session, a Flatpak's `git` has that same one at the host, and an interactive
 shell at each start would hold up the first status. What stands only in `~/.bashrc` is not found then; the guide says where it belongs. On Windows `PATH` is in the registry.

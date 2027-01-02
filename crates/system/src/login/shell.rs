@@ -12,7 +12,11 @@ use std::{
     time::Duration,
 };
 
-use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
+#[cfg(target_os = "macos")]
+use process_wrap::tokio::ProcessGroup;
+#[cfg(not(target_os = "macos"))]
+use process_wrap::tokio::ProcessSession;
+use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
     process::Command,
@@ -53,7 +57,10 @@ pub(super) async fn ask(shell: &Path, home: &Path, patience: Duration) -> Result
     // What it complains about is about the terminal that is not there.
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut command = CommandWrap::from(command);
-    // Without a terminal of ours: an interactive shell would wait for its turn there.
+    // Without a terminal of ours: an interactive shell would wait for its turn there. On a Mac the app has let go of it ([`crate::tty`]), and a session would need `fork`.
+    #[cfg(target_os = "macos")]
+    command.wrap(ProcessGroup::leader());
+    #[cfg(not(target_os = "macos"))]
     command.wrap(ProcessSession);
     let mut shell = Shell { child: command.spawn().map_err(NoAnswer::NotStarted)?, has_ended: false };
     let pipe = shell.child.stdout().take();

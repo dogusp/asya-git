@@ -314,6 +314,7 @@ dependencies = [
 name = "asya-for-git-system"
 version = "1.0.0"
 dependencies = [
+ "asya-for-git-git",
  "block2",
  "core-foundation",
  "futures-util",
