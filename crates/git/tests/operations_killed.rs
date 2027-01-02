@@ -25,9 +25,9 @@ use std::{
     process::Command,
 };
 
-use asya_for_git_git::{Carry, CommitRequest, Control, Git, Gone, Install, MergeKind, Repository, ResetKind, Side, Switch, Takes};
+use asya_for_git_git::{Carry, CommitRequest, Control, Git, Gone, Install, MergeKind, Repository, ResetKind, Side, Step, Switch, Takes};
 use asya_for_git_model::{Failure, ObjectId, RefName};
-use common::{Boat, Harbour, State, branch, changes, chosen, look, object, open, path, read, request, status, trash};
+use common::{Boat, Harbour, State, branch, changes, chosen, look, object, open, path, read, request, status, text, trash};
 
 const FOLDER: &str = "KILLED_FOLDER";
 const WHAT: &str = "KILLED_WHAT";
@@ -60,18 +60,20 @@ enum What {
     HardReset,
     TakeBackReset,
     Merge,
+    SquashMerge,
     Solve,
     MarkSolved,
     TakeBackSolved,
     GiveUp,
     CherryPickElsewhere,
     Rebase,
+    Rewrite,
     Discard,
     DiscardLines,
     LeftOut,
 }
 
-const ALL: [What; 16] = [
+const ALL: [What; 18] = [
     What::Amend,
     What::ReplaceStash,
     What::SwitchWithStash,
@@ -79,12 +81,14 @@ const ALL: [What; 16] = [
     What::HardReset,
     What::TakeBackReset,
     What::Merge,
+    What::SquashMerge,
     What::Solve,
     What::MarkSolved,
     What::TakeBackSolved,
     What::GiveUp,
     What::CherryPickElsewhere,
     What::Rebase,
+    What::Rewrite,
     What::Discard,
     What::DiscardLines,
     What::LeftOut,
@@ -124,7 +128,7 @@ async fn prepare(harbour: &Harbour, what: What) -> Boat {
     boat.write("main", large("main"));
     boat.commit("Main");
     boat.git(&["checkout", "-q", "side"]);
-    let fits = [What::Merge, What::CherryPickElsewhere, What::Rebase].contains(&what);
+    let fits = [What::Merge, What::SquashMerge, What::CherryPickElsewhere, What::Rebase].contains(&what);
     let changed = if fits { "other" } else { "both" };
     boat.write(changed, large("changed in side"));
     boat.write("side", large("side"));
@@ -136,6 +140,13 @@ async fn prepare(harbour: &Harbour, what: What) -> Boat {
     let control = Control::default();
     match what {
         What::Rebase => return boat,
+        What::Rewrite => {
+            for name in ["second", "third"] {
+                boat.write(name, large(name));
+                boat.commit(name);
+            }
+            return boat;
+        }
         What::Solve | What::MarkSolved | What::TakeBackSolved | What::GiveUp => {
             repository.merge(&side(), &boat.id("side"), MergeKind::Merge, true, &control).await.unwrap();
             boat.write("both", half_solved());
@@ -158,7 +169,7 @@ async fn prepare(harbour: &Harbour, what: What) -> Boat {
         _ => {}
     }
     boat.write("work", format!("{}more\nand more\n", large("work")));
-    if what != What::Merge {
+    if ![What::Merge, What::SquashMerge].contains(&what) {
         // Git begins no merge with something in the index.
         boat.write("staged", large("only in the index"));
         boat.git(&["add", "staged"]);
@@ -201,10 +212,16 @@ async fn act(repository: &Repository, boat: &Boat, folder: &Path, what: What) ->
             repository.take_back(number, &control).await.map(|_| ())
         }
         What::Merge => repository.merge(&side(), &tip, MergeKind::Merge, true, &control).await.map(|_| ()),
+        What::SquashMerge => repository.merge(&side(), &tip, MergeKind::Squash, true, &control).await.map(|_| ()),
         What::Solve => repository.solve_with(&path("both"), Side::Theirs, &control).await.map(|_| ()),
         What::GiveUp => repository.give_up(&control).await.map(|_| ()),
         What::CherryPickElsewhere => repository.cherry_pick(&[head], Some((&branch("side"), carry)), &control).await.map(|_| ()),
         What::Rebase => repository.rebase(&object(&tip), &control).await.map(|_| ()),
+        What::Rewrite => {
+            // Another order, and two become one.
+            let steps = [Step::Pick(head.clone()), Step::Pick(boat.id("HEAD~2")), Step::Squash(boat.id("HEAD^"))];
+            repository.rewrite(Some(&boat.id("HEAD~3")), &head, &steps, Some(&text("Both")), &control).await.map(|_| ())
+        }
         What::Discard => {
             let files = changes(repository, &["work", "staged", "new"]).await;
             let done = repository.discard(&files, gone, &control).await?;
@@ -394,12 +411,14 @@ every! {
     a_hard_reset: HardReset,
     a_reset_that_is_taken_back: TakeBackReset,
     a_merge: Merge,
+    a_merge_into_one_commit: SquashMerge,
     a_solved_conflict: Solve,
     a_conflict_taken_as_it_stands: MarkSolved,
     a_solved_conflict_that_is_taken_back: TakeBackSolved,
     a_merge_that_is_given_up: GiveUp,
     commits_copied_to_another_branch: CherryPickElsewhere,
     a_rebase: Rebase,
+    commits_in_another_order_and_joined: Rewrite,
     discarded_files: Discard,
     discarded_lines: DiscardLines,
     a_commit_of_a_file_that_is_left_out: LeftOut,

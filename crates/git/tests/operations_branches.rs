@@ -88,6 +88,30 @@ async fn switching_loses_nothing() {
 }
 
 #[tokio::test]
+async fn a_stash_that_comes_back_into_conflict_is_kept() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.write("other", "1\n");
+    boat.commit("One");
+    let repository = harbour.open(&boat).await;
+    boat.write("a", "put aside\n");
+    boat.write("other", "put aside too\n");
+    boat.write("new", "new\n");
+    let stash = repository.stash(false, &Control::default()).await.unwrap();
+    boat.write("a", "committed since\n");
+    let head = boat.commit("Two");
+    let ended = repository.unstash(&stash, &Control::default()).await;
+    assert_eq!(kind(ended), FailureKind::Conflicts(vec![path("a")]));
+    // Both sides stand in the file, the rest is back, and all of it is still in the stash.
+    let both = read(&boat, "a");
+    assert!(both.contains("put aside\n") && both.contains("committed since\n"), "{both}");
+    assert_eq!((read(&boat, "other").as_str(), read(&boat, "new").as_str(), boat.id("HEAD")), ("put aside too\n", "new\n", head));
+    assert_eq!(repository.stashes().await.unwrap()[0].commit, stash);
+    assert_eq!(boat.git(&["show", &format!("{stash}:a")]), "put aside");
+}
+
+#[tokio::test]
 async fn there_is_one_stash_for_a_branch_and_others_are_left_alone() {
     let harbour = Harbour::new();
     let boat = harbour.init("a", &[]);
