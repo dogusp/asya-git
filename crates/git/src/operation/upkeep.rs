@@ -14,6 +14,7 @@ use crate::{
     ConfigKey, Git, Programs, Repository, Starts, bytes,
     failure::of_system,
     run::{Command, Words},
+    trust::HOOKS_OF_LFS,
 };
 
 /// The submodules that [`Repository::settled_submodules`] found at their commits.
@@ -159,12 +160,17 @@ impl Repository {
         Ok(answer.stdout.split(|&byte| byte == 0).filter_map(read).collect())
     }
 
-    /// Fetches the large files (Git LFS) of what is checked out.
+    /// Fetches the large files (Git LFS) of what is checked out, and puts them in the place of the notes that stand there.
     ///
     /// # Errors
     /// `LfsMissing` if Git LFS is not installed, and those of fetching.
     pub async fn pull_large_files(&self, control: &Control) -> Result<(), Failure> {
         let course = Course::begin(self, control).await?;
+        // Without its filter Git LFS only loads the contents, leaves the notes in the files and calls that a success. It looks at `clean` (commands/pull.go).
+        let is_set_up = self.setting(&ConfigKey::new("filter.lfs.clean").map_err(|_| bytes::Malformed("a key"))?).await?;
+        if is_set_up.is_none_or(|setting| setting.value.is_empty()) {
+            course.changing("lfs").options(&["install", "--local", "--skip-repo"]).done().await?;
+        }
         control.asks(course.command("lfs")).option("pull").reaches(false).done().await?;
         Ok(())
     }
@@ -175,10 +181,10 @@ impl Repository {
     /// # Errors
     /// If git or the system refuses to read them.
     pub async fn programs_with_lfs(&self) -> Result<Option<Programs>, Failure> {
-        const HOOKS: [&str; 4] = ["post-checkout", "post-commit", "post-merge", "pre-push"];
         // Only where it writes them: what a hook of Husky starts has the same name in another folder, and is the user's.
         let folder = self.folder_of_hooks().await?;
-        let is_hook = |starts: &Starts| matches!(starts, Starts::Hook { file, .. } if HOOKS.iter().any(|name| *file == folder.join(name)));
+        let is_hook =
+            |starts: &Starts| matches!(starts, Starts::Hook { file, .. } if HOOKS_OF_LFS.iter().any(|name| *file == folder.join(name)));
         let programs = self.programs().await?;
         Ok(if self.has_agreed_but_for(&programs, is_hook) { Some(programs) } else { None })
     }

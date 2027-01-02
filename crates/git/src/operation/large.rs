@@ -25,6 +25,7 @@ use crate::{
     bytes::{self, Malformed},
     failure::of_system,
     run::{Command, is_program},
+    trust::{HOOKS_OF_LFS, hook_of_lfs},
 };
 
 const ATTRIBUTES: &str = ".gitattributes";
@@ -34,18 +35,6 @@ const TO_LFS: &[u8] = b" filter=lfs diff=lfs merge=lfs -text";
 const LINE_MAX: usize = 2048;
 /// It sends the contents. The others only make files read-only that can be locked.
 const SENDS: &str = "pre-push";
-/// The `pre-push` that Git LFS writes (`hookBaseContent` in its `lfs/hook.go`, 3.7.1). Older versions write another sentence into it. Such a hook counts as one of the user's.
-const OWN_HOOK: &str = concat!(
-    "#!/bin/sh\n",
-    r#"command -v git-lfs >/dev/null 2>&1 || { printf >&2 "\n%s\n\n" "This repository is configured for Git LFS but 'git-lfs' was not found on your path. "#,
-    "If you no longer wish to use Git LFS, remove this hook by deleting the 'pre-push' file in the hooks directory (set by 'core.hookspath'; usually '.git/hooks').",
-    r#""; exit 2; }"#,
-    "\n",
-    r#"git lfs pre-push "$@""#,
-    "\n",
-);
-/// The hooks of Git LFS, in the order in which it makes them (`lfs/hook.go`). It stops at the first that is somebody else's.
-const HOOKS: [&str; 4] = [SENDS, "post-checkout", "post-commit", "post-merge"];
 
 /// What Git reads out of its index or a commit too, past every filter: a note in the place of one would be no good to it. The last one are the settings of Git LFS.
 const READ_BY_GIT: [&[u8]; 4] = [b".gitattributes", b".gitignore", b".gitmodules", b".lfsconfig"];
@@ -245,7 +234,7 @@ impl Sender {
     fn is_ready(&self) -> Result<(), Failure> {
         let folder = self.hook.parent().unwrap_or(&self.hook);
         // Git LFS takes a link to nothing or to an empty file for no hook, and would write where it leads.
-        for file in HOOKS.iter().map(|name| folder.join(name)).filter(|_| self.is_inside) {
+        for file in HOOKS_OF_LFS.iter().map(|name| folder.join(name)).filter(|_| self.is_inside) {
             let is_link = file.symlink_metadata().is_ok_and(|found| found.is_symlink());
             if is_link && !file.metadata().is_ok_and(|found| found.len() > 0) {
                 return Err(Failure::new(FailureKind::AccessDenied(file)));
@@ -263,7 +252,7 @@ impl Sender {
 
     /// Whether the hook is the very one that Git LFS writes, and runs.
     fn is_of_lfs(&self) -> bool {
-        is_program(&self.hook) && fs::read(&self.hook).is_ok_and(|text| text == OWN_HOOK.as_bytes())
+        is_program(&self.hook) && fs::read(&self.hook).is_ok_and(|text| text == hook_of_lfs(SENDS).as_bytes())
     }
 
     /// Whether the hook has the line that sends the contents, for the one who sets up Git LFS. A push does not rely on it. False if there is no hook, or an empty one, which
@@ -531,21 +520,21 @@ mod tests {
             fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         };
         assert!(!sender().is_of_lfs(), "there is none");
-        assert!(calls_lfs(OWN_HOOK.as_bytes()));
-        write(OWN_HOOK);
+        assert!(calls_lfs(hook_of_lfs(SENDS).as_bytes()));
+        write(&hook_of_lfs(SENDS));
         assert!(sender().is_of_lfs() && sender().sends().unwrap());
         for other in [
             "#!/bin/sh\nexit 0\ngit lfs pre-push \"$@\"\n",
             "#!/bin/sh\nwhile read -r line; do :; done\ngit lfs pre-push \"$@\"\n",
             "#!/bin/sh\ngit lfs pre-push --dry-run \"$@\"\n",
-            &OWN_HOOK.replace("exit 2", "exit 0"),
+            &hook_of_lfs(SENDS).replace("exit 2", "exit 0"),
         ] {
             write(other);
             assert!(!sender().is_of_lfs() && sender().sends().unwrap(), "{other}");
         }
         #[cfg(unix)]
         {
-            write(OWN_HOOK);
+            write(&hook_of_lfs(SENDS));
             fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
             assert!(!sender().is_of_lfs(), "Git passes over it");
         }

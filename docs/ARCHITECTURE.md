@@ -141,7 +141,7 @@ guessed. A fetch takes its locks only at its end, when it writes what it knows o
 | Merge, cherry-pick, revert | look ahead with `merge-tree`; a conflict is a state that is shown, continued or aborted |
 | Force push | `--force-with-lease=<ref>:<commit we saw>`, only after a question |
 | Stash | ours carry the branch in their message; one for each branch; those made elsewhere are never touched. Replacing one keeps the old by an undo ref |
-| Keep files in Git LFS | only the end of `.gitattributes` is written, by us and not by `git lfs track`, which goes through links, can't tie a name to its folder and touches committed files. Git is asked whether it counts; if not, or if a hook of the user's own does not send the contents, all of it is taken back. Hooks are only made in the repository's own folder |
+| Keep files in Git LFS | only the end of `.gitattributes` is written, by us and not by `git lfs track`, which goes through links, can't tie a name to its folder and touches committed files. Git is asked whether it counts; if not, or if a hook of the user's own does not send the contents, all of it is taken back. Hooks are only made in the repository's own folder. The very hooks that Git LFS writes are not asked about, as its filters are not: it makes them by itself with the first file |
 | Delete a worktree | says how many files are uncommitted, then the folder goes to the trash and `worktree prune` tidies |
 | Clone | into a new folder beside the wanted one, renamed when whole; cut off: only the folder we made is removed |
 

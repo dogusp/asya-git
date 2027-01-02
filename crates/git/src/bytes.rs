@@ -87,6 +87,11 @@ pub(crate) fn real(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The SHA-256 of a text, written as [`hash_of_file`] writes it.
+pub(crate) fn hash_of(content: &[u8]) -> String {
+    hex(&Sha256::digest(content))
+}
+
 /// The SHA-256 of a file as it stands on the disk.
 pub(crate) fn hash_of_file(file: &Path) -> io::Result<String> {
     let mut file = File::open(file)?;

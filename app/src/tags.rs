@@ -335,9 +335,10 @@ fn question(repo: &Repo, command: &Command, remote: &RemoteName, tags: &[TagName
 
 fn words_along(tags: usize, along: usize, remote: &RemoteName) -> (String, String) {
     let (these, stand) = if tags == 1 { ("the tag", "The tag stands") } else { ("the tags", "These tags stand") };
-    let (commits, are) = (commits(along), if along == 1 { "is" } else { "are" });
+    let commits = commits(along);
+    let (are, them) = if along == 1 { ("is", "it") } else { ("are", "them") };
     let text = format!(
-        "{stand} at work that is on no branch of {remote} yet: {commits} {are} sent too. Everybody who may read {remote} can see them then."
+        "{stand} at work that is on no branch of {remote} yet: {commits} {are} sent too. Everybody who may read {remote} can see {them} then."
     );
     (format!("Push {commits} with {these}?"), text)
 }

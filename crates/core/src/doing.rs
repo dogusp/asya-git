@@ -563,19 +563,17 @@ impl Repo {
             Command::Ignore(what) => git.ignore(what, control).await.and_then(|()| done()),
             Command::Set(key, value) => git.set_setting(key, value.as_deref(), control).await.and_then(|()| done()),
             Command::UpdateSubmodules => git.update_submodules(control).await.and_then(|()| done()),
-            Command::PullLargeFiles => git.pull_large_files(control).await.and_then(|()| done()),
+            Command::PullLargeFiles => {
+                git.pull_large_files(control).await?;
+                let mut done = Done::default();
+                self.agree_to_lfs(git, &mut done).await;
+                Ok(Outcome::Done(done))
+            }
             Command::BringContents(compared, file) => git.bring_contents(compared, file, control).await.and_then(|()| done()),
             Command::TrackLargeFiles { what, files } => {
                 let others = git.track_large_files(what, files, control).await?;
                 let mut done = kept_large(files, &others, &taken.files_by_lines());
-                match git.programs_with_lfs().await {
-                    Ok(Some(programs)) => {
-                        self.0.core.change_saved(self.0.id, |saved| saved.give_trust(programs.hash().to_owned(), Moment::now()));
-                    }
-                    Ok(None) => {}
-                    // All is done by now. The same question comes as for hooks that somebody else brought.
-                    Err(failure) => done.notes.push(note(LFS_NOT_READ, Some(failure))),
-                }
+                self.agree_to_lfs(git, &mut done).await;
                 Ok(Outcome::Done(done))
             }
             Command::RemoveLock(lock) => git.remove_lock(lock, control).await.and_then(|()| done()),
@@ -684,6 +682,18 @@ impl Repo {
 
     fn was_fetched(&self) {
         self.0.core.change_saved(self.0.id, |saved| saved.fetched = Some(Moment::now()));
+    }
+
+    /// Whoever wants Git LFS wants the hooks that it just made, too.
+    async fn agree_to_lfs(&self, git: &Repository, done: &mut Done) {
+        match git.programs_with_lfs().await {
+            Ok(Some(programs)) => {
+                self.0.core.change_saved(self.0.id, |saved| saved.give_trust(programs.hash().to_owned(), Moment::now()));
+            }
+            Ok(None) => {}
+            // All is done by now. The same question comes as for hooks that somebody else brought.
+            Err(failure) => done.notes.push(note(LFS_NOT_READ, Some(failure))),
+        }
     }
 
     /// Whether the user named a folder of this computer themselves, as long as there is one among the remotes.

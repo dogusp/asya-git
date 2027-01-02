@@ -830,6 +830,26 @@ fn is_git_lfs(value: &str) -> bool {
     .contains(&value)
 }
 
+/// The hooks of Git LFS, in the order in which it makes them (`lfs/hook.go`). It stops at the first that is somebody else's.
+pub(crate) const HOOKS_OF_LFS: [&str; 4] = ["pre-push", "post-checkout", "post-commit", "post-merge"];
+
+/// What Git LFS writes into the hook of this name (`hookBaseContent` in its `lfs/hook.go`, 3.7.1). Older versions write another sentence. Such a hook counts as one of the user's.
+pub(crate) fn hook_of_lfs(name: &str) -> String {
+    let missing = "This repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting the";
+    let place = "file in the hooks directory (set by 'core.hookspath'; usually '.git/hooks').";
+    format!(
+        "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || {{ printf >&2 \"\\n%s\\n\\n\" \"{missing} '{name}' {place}\"; exit 2; }}\ngit lfs {name} \"$@\"\n"
+    )
+}
+
+/// Whether this is such a hook, to the letter. It starts the user's own Git LFS, as the filters of [`is_git_lfs`] do, and nobody is asked about it: Git LFS makes these hooks by itself
+/// when it takes or brings the first file, so each clone that has large files would bring the question.
+fn is_hook_of_lfs(file: &Path, hash: &str) -> bool {
+    HOOKS_OF_LFS
+        .into_iter()
+        .any(|name| file.file_name().is_some_and(|own| own == name) && hash == bytes::hash_of(hook_of_lfs(name).as_bytes()))
+}
+
 /// Where git looks for the hooks.
 pub(crate) async fn folder_of_hooks(scene: &Scene) -> Result<PathBuf, Failure> {
     let folder = scene.command("rev-parse").options(&["--path-format=absolute", "--git-path", "hooks"]).done().await?;
@@ -854,7 +874,8 @@ async fn hooks(git: &Git, folder: PathBuf) -> Result<Vec<Piece>, Failure> {
         let exact = vec![content.clone().into_bytes()];
         Piece { program: Program { submodule: None, starts: Starts::Hook { file, content } }, exact }
     };
-    Ok(found.map_err(|error| of_system(&named, &error))?.into_iter().map(piece).collect())
+    let is_asked_about = |(file, content): &(PathBuf, Option<String>)| !content.as_ref().is_some_and(|hash| is_hook_of_lfs(file, hash));
+    Ok(found.map_err(|error| of_system(&named, &error))?.into_iter().filter(is_asked_about).map(piece).collect())
 }
 
 /// Without a hash it is a link that leads to nothing. `run/host.rs` has the same as a script.
@@ -1014,6 +1035,18 @@ mod tests {
             assert_eq!(meaning(key, value.as_bytes()), None, "{key}");
         }
         assert_eq!(meaning("filter.lfs.process", b"git-lfs filter-process\xff"), Some(Meaning::Starts));
+    }
+
+    #[test]
+    fn only_the_very_hooks_of_git_lfs_are_known() {
+        let known = |file: &str, text: &str| is_hook_of_lfs(Path::new(file), &bytes::hash_of(text.as_bytes()));
+        for name in HOOKS_OF_LFS {
+            let own = hook_of_lfs(name);
+            assert!(known(&format!("/a/.git/hooks/{name}"), &own));
+            assert!(!known("/a/.git/hooks/pre-commit", &own));
+            assert!(!known(&format!("/a/.git/hooks/{name}"), &format!("{own}x\n")));
+        }
+        assert!(!known("/a/.git/hooks/pre-push", &hook_of_lfs("post-merge")));
     }
 
     #[test]

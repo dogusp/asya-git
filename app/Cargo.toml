@@ -35,15 +35,16 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macr
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt", "registry", "std"] }
+# The `file://` addresses of what is dropped on the window or chosen in the desktop's dialog.
+url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM and SIGINT close the window as the user does.
 tokio = { workspace = true, features = ["signal"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The order of the window's buttons, which the settings portal knows, and the desktop's dialog for folders with its `file://` addresses.
+# The order of the window's buttons, which the settings portal knows, and the desktop's dialog for folders.
 futures-util.workspace = true
-url.workspace = true
 zbus = { workspace = true, features = ["proxy", "tokio"] }
 
 [dev-dependencies]

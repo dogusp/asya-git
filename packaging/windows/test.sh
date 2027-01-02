@@ -217,6 +217,7 @@ runs() { tasklist.exe /fi "imagename eq asya-for-git.exe" /nh | grep -c '^asya-f
 [[ $(runs) == 0 ]] || fail "one still runs"
 # Somebody reads what it says, as `$x = asya-for-git .` and `| more` do. That ends only when nobody holds the other end any more, so the app must not have it.
 # The limit is around the reading: the command itself ends at once either way.
+# shellcheck disable=SC2016 # the inner shell reads these
 silent() { timeout 20 bash -c 'said=$("$0" "$1" 2>&1) && [[ -z $said ]]' "$command" "$1"; }
 (cd "$kept" && silent trial) || fail "the prompt does not come back, or the command said something"
 for ((count = 0; count < 60; count++)); do

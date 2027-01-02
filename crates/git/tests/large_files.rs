@@ -130,11 +130,12 @@ async fn large_files_that_are_not_here_are_fetched_on_a_wish() {
     assert!(read(&clone, "a b.film").starts_with(NOTE));
     let named = [path("a b.film")];
     assert_eq!(harbour.open(&clone).await.kept_in_lfs(&named).await.unwrap(), [], "the attribute alone keeps nothing");
-    clone.git(&["lfs", "install", "--local"]);
     let repository = harbour.open(&clone).await;
     repository.pull_large_files(&folders()).await.unwrap();
     assert_eq!(fs::read(clone.root.join("a b.film")).unwrap(), film(1));
     assert_eq!(status(&repository).await.changes, []);
+    // From now on it is kept here too, or the next commit would have the film itself.
+    assert_eq!(repository.kept_in_lfs(&named).await.unwrap(), named);
 }
 
 #[tokio::test]
