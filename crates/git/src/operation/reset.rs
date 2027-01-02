@@ -68,8 +68,14 @@ impl Repository {
         if let Err(failure) = course.move_to(seen, &to, kind).await
             && course.at(None).await?.as_ref() == Some(seen)
         {
-            if let Some(away) = &kept.record.away {
-                course.give_back(away).await?;
+            if let Some(away) = &kept.record.away
+                && let Err(failure) = course.give_back(away).await
+            {
+                // As when a lock is in the way. A record of something that did not happen can't be taken back, but a stash can be brought back.
+                course.list_stash(away, status.head.branch()).await?;
+                course.forget(&kept).await?;
+                let details = format!("{}\nThe changes are kept in the stash {away}.", failure.details);
+                return Err(Failure { details, ..failure });
             }
             course.forget(&kept).await?;
             return Err(failure);

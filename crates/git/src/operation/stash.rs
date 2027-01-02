@@ -154,6 +154,13 @@ impl Course<'_> {
         self.finish(kept).await
     }
 
+    /// Puts one that was only made on the way into the list, as that of the branch if it has none.
+    pub(super) async fn list_stash(&self, stash: &ObjectId, branch: Option<&BranchName>) -> Result<(), Failure> {
+        let message = if self.stash_of(branch).await?.is_some() { message_for(None) } else { message_for(branch) };
+        self.tidy("stash").option("store").value(&Words("--message")).value(&Raw(&message)).value(stash).done().await?;
+        Ok(())
+    }
+
     /// Takes a stash out of the list. Somebody else has to hold it.
     pub(super) async fn take_out(&self, stash: &ObjectId, place: usize) -> Result<(), Failure> {
         // The places move when somebody makes another one, so it is looked at once more.

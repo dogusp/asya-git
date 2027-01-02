@@ -411,14 +411,19 @@ async fn what_was_meant_for_one_branch_is_not_done_to_another() {
     let yard = yard();
     let root = yard.boat("lamp", &[("a", "one\n")]);
     yard.git(&root, &["branch", "bow"]);
-    common::hook(&root, "post-checkout", &format!("while [ ! -e '{}' ]; do sleep 0.05; done", yard.path("go").display()));
+    common::hook(
+        &root,
+        "post-checkout",
+        &format!(": >'{}'; while [ ! -e '{}' ]; do sleep 0.05; done", yard.path("here").display(), yard.path("go").display()),
+    );
     fs::write(root.join("a"), "two\n").unwrap();
     let repo = yard.open(&root).await;
     let switching = tokio::spawn({
         let repo = repo.clone();
         async move { run(&repo, Command::Switch { to: Switch::Branch(branch("bow")), carry: Some(Carry::Bring) }).await }
     });
-    yard.until(|| repo.running().is_some()).await;
+    // It has its turn then. Before that a commit for `main` would rightly come first.
+    yard.until(|| yard.path("here").exists()).await;
     assert_eq!(repo.branch(), Some(branch("main")));
     // All of these are given while the window still shows `main`.
     let (one, two, three, ()) = tokio::join!(

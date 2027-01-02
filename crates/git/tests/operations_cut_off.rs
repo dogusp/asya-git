@@ -11,6 +11,8 @@ use asya_for_git_git::Gone;
 #[cfg(unix)]
 use asya_for_git_git::{Asking, Git, Install};
 use asya_for_git_git::{Carry, Control, MergeKind, ResetKind, Switch};
+#[cfg(unix)]
+use asya_for_git_model::StashOrigin;
 use asya_for_git_model::{Failure, FailureKind, RefName};
 #[cfg(target_os = "linux")]
 use common::trash;
@@ -58,7 +60,15 @@ async fn stopped_at_any_moment_it_is_done_or_not() {
             let (answer, ()) = tokio::join!(work, stop);
             let now = status(&repository).await;
             assert_eq!(now.operation, None, "{what} {delay}");
-            assert!(!boat.git_dir().join("index.lock").exists());
+            if let Some(lock) = repository.look_at_lock(&boat.git_dir().join("index.lock")) {
+                // The one gap that is git's own; the test below says what becomes of the work then. Any other lock has an owner or a content.
+                assert!(lock.path.metadata().unwrap().len() == 0 && !boat.git_dir().join("index~pid.lock").exists(), "{what} {delay}");
+                repository.remove_lock(&lock, &Control::default()).await.unwrap();
+                boat.git(&["reset", "-q", "--hard", main.as_str()]);
+                boat.git(&["stash", "clear"]);
+                boat.write("own", "work\n");
+                continue;
+            }
             if answer.is_ok() {
                 assert_ne!(boat.id("HEAD"), main);
                 boat.git(&["checkout", "-q", "-f", "main"]);
@@ -76,6 +86,74 @@ async fn stopped_at_any_moment_it_is_done_or_not() {
                 assert_eq!(repository.stashes().await.unwrap(), [], "{what} {delay}");
             }
         }
+    }
+}
+
+/// Is git until the command that changes the files. That one it stops at, until it is asked to end, and ends as git does when the wish comes right after it has made its lock.
+#[cfg(unix)]
+const ENDS_AT_ITS_LOCK: &str = r#"#!/bin/sh
+case "$*" in
+*"merge --progress"*|*"switch --no-guess"*|*"reset --keep"*) ;;
+*) exec 'GIT' "$@" ;;
+esac
+trap ': >.git/index.lock; trap - TERM; kill -TERM $$' TERM
+: >'FOLDER/waits'
+while :; do sleep 0.01; done
+"#;
+
+/// Git makes its lock, and only then it notes that the lock has to go when it is ended, and writes its number (`create_tempfile_mode` and `lock_file`). In between, the lock stays and nobody
+/// can tell whose it is, so we don't remove it either. The user does, and then all the work is there or comes back.
+#[cfg(unix)]
+#[tokio::test]
+async fn work_comes_back_when_git_was_ended_right_after_it_made_its_lock() {
+    for what in ["merge", "switch", "reset"] {
+        let harbour = Harbour::new();
+        let boat = harbour.init("a", &[]);
+        boat.write("x", "1\n");
+        boat.write("own", "1\n");
+        boat.commit("One");
+        boat.git(&["checkout", "-q", "-b", "side"]);
+        boat.write("x", "side\n");
+        let side = boat.commit("Side");
+        boat.git(&["checkout", "-q", "main"]);
+        boat.write("else", "main\n");
+        let main = boat.commit("Main");
+        boat.write("own", "work\n");
+
+        let (real, waits) = (harbour.git().await.program().display().to_string(), harbour.path("waits"));
+        let script = ENDS_AT_ITS_LOCK.replace("GIT'", &format!("{real}'")).replace("FOLDER", &harbour.path("").display().to_string());
+        std::fs::write(harbour.path("git"), script).unwrap();
+        common::can_run(&harbour.path("git"));
+        let git = Git::find(Install { program: Some(harbour.path("git")), ..harbour.install() }).await.unwrap();
+        let repository = common::open(&git, &boat.root).await;
+        let control = Control::default();
+        let stop = async {
+            while !waits.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            control.cancel.cancel();
+        };
+        let work = async {
+            let name = RefName::new("refs/heads/side").unwrap();
+            match what {
+                "merge" => repository.merge(&name, &side, MergeKind::Merge, true, &control).await.map(|_| ()),
+                "switch" => repository.switch(&Switch::Branch(branch("side")), Carry::Stash { replace: false }, &control).await.map(|_| ()),
+                _ => repository.reset(&side, &main, ResetKind::Hard, &control).await.map(|_| ()),
+            }
+        };
+        let (answer, ()) = tokio::join!(work, stop);
+        assert!(matches!(kind(answer), FailureKind::Cancelled | FailureKind::Locked(_)), "{what}");
+        assert_eq!(boat.id("HEAD"), main, "{what}");
+
+        let lock = repository.look_at_lock(&boat.git_dir().join("index.lock")).unwrap();
+        repository.remove_lock(&lock, &Control::default()).await.unwrap();
+        // With the real git again, as the next time.
+        let repository = harbour.open(&boat).await;
+        if let Some(stash) = repository.stashes().await.unwrap().first() {
+            assert_eq!(stash.origin, StashOrigin::Ours(branch("main")), "{what}");
+            repository.unstash(&stash.commit, &Control::default()).await.unwrap();
+        }
+        assert_eq!((boat.id("HEAD"), read(&boat, "own").as_str(), read(&boat, "x").as_str()), (main, "work\n", "1\n"), "{what}");
     }
 }
 
