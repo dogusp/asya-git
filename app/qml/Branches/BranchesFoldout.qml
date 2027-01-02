@@ -93,6 +93,15 @@ Foldout {
                  : items.filtered ? (foldout.pulls ? "No pull request is like this" : "No branch has this in its name")
                  : foldout.pulls ? "No pull request is open" : "No branches yet. The first commit makes one."
         delegate: ItemRow {}
+        // Commits from the history: the list opens by itself when they are held over its button. Without the mouse it is "Cherry-pick…" there.
+        dropKeys: foldout.pulls ? [] : ["commits"]
+        onDropped: (index, place, source) => {
+            const key = (view.itemAtIndex(index) as ItemRow)?.key ?? ""
+            const commits = (source as CommitBundle)?.ids ?? ""
+            foldout.close()
+            if (key !== "" && commits !== "")
+                items.cherryPick(key, commits)
+        }
         onOpened: foldout.act((pane.view.currentItem as ItemRow)?.key ?? "", "open")
         onTapped: foldout.act((pane.view.currentItem as ItemRow)?.key ?? "", "open")
         menu: foldout.pulls ? pullMenu : branchMenu
@@ -110,6 +119,8 @@ Foldout {
             property bool local: true
             property bool isDefault: false
             property bool elsewhere: false
+            property bool online: false
+            readonly property var service: Commands.entries["view-at-service"]
 
             title: "Branch"
             onAboutToShow: {
@@ -120,15 +131,30 @@ Foldout {
                 local = row?.has("local") ?? false
                 isDefault = row?.has("default") ?? false
                 elsewhere = row?.has("elsewhere") ?? false
+                online = row?.has("online") ?? false
             }
 
             MenuItem { objectName: "branchSwitch"; text: ofBranch.elsewhere ? "Go to its worktree" : "Switch to it"; enabled: !ofBranch.here; reason: "It is checked out already"; onTriggered: foldout.act(ofBranch.key, "open") }
             MenuItem { objectName: "branchFrom"; text: "New branch from here…"; onTriggered: foldout.want("new-branch", ofBranch.key) }
+            MenuItem {
+                objectName: "branchWorktree"
+                text: "Check out in a new worktree…"
+                enabled: !ofBranch.here && !ofBranch.elsewhere
+                reason: ofBranch.here ? "It is checked out here already" : "Another worktree has it checked out"
+                onTriggered: foldout.want("new-worktree", ofBranch.key)
+            }
             MenuSeparator {}
             MenuItem { text: "Merge"; subject: ofBranch.called; enabled: !ofBranch.here && Commands.entries["merge"].usable; reason: ofBranch.here ? "It is checked out" : Commands.entries["merge"].reason; onTriggered: foldout.want("merge", ofBranch.key) }
             MenuItem { text: "Rebase onto"; subject: ofBranch.called; enabled: !ofBranch.here && Commands.entries["rebase"].usable; reason: ofBranch.here ? "It is checked out" : Commands.entries["rebase"].reason; onTriggered: foldout.want("rebase", ofBranch.key) }
             MenuSeparator {}
             MenuItem { objectName: "branchChecks"; text: "Checks…"; onTriggered: foldout.act(ofBranch.key, "checks") }
+            MenuItem {
+                objectName: "branchBrowser"
+                text: "View in the browser"
+                enabled: ofBranch.online && ofBranch.service.usable
+                reason: ofBranch.service.usable ? "The remote does not have this branch" : ofBranch.service.reason
+                onTriggered: foldout.act(ofBranch.key, "browser")
+            }
             MenuItem { text: "Copy the name"; onTriggered: Shell.copy(ofBranch.called) }
             MenuItem { objectName: "branchRename"; text: "Rename…"; enabled: ofBranch.local; reason: "It is only at the remote"; onTriggered: foldout.want("rename-branch", ofBranch.key) }
             MenuItem {

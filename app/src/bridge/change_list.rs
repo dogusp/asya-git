@@ -53,13 +53,14 @@ pub mod qobject {
         #[qproperty(i32, tick, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, current, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, selected, READ, NOTIFY = shown_changed)]
-        #[qproperty(QString, path, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, folder, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, ending, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, total, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, hidden, READ, NOTIFY = shown_changed)]
         #[qproperty(i32, menu_count, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_ignore, READ, NOTIFY = shown_changed)]
+        #[qproperty(i32, menu_tick, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, can_keep_large, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, menu_can_open, READ, NOTIFY = shown_changed)]
         #[qproperty(bool, can_open, READ, NOTIFY = shown_changed)]
         type ChangeList = super::ChangeListRust;
@@ -78,7 +79,7 @@ pub mod qobject {
         #[qinvokable]
         fn choose_all(self: Pin<&mut ChangeList>);
 
-        /// The check box of one row.
+        /// The check box of one row. If it is one of those that are selected, it is for all of them, as the Space bar is.
         #[qinvokable]
         fn include(self: &ChangeList, row: i32, is_included: bool);
 
@@ -93,6 +94,18 @@ pub mod qobject {
         /// The menu opens: what it says and does is about the files that are selected now, whatever is selected later.
         #[qinvokable]
         fn menu_opens(self: Pin<&mut ChangeList>);
+
+        /// The files of the menu go into the commit, or stay out of it.
+        #[qinvokable]
+        fn include_those(self: &ChangeList, is_included: bool);
+
+        /// The paths of the files of the menu, one a line: whole, or as they are in the repository.
+        #[qinvokable]
+        fn paths(self: &ChangeList, is_whole: bool) -> QString;
+
+        /// Lets Git LFS keep them from now on: "files", or all with this "ending".
+        #[qinvokable]
+        fn keep_large(self: &ChangeList, what: &QString);
 
         /// Discards the changes of the files of the menu, after a question.
         #[qinvokable]
@@ -209,9 +222,8 @@ pub struct ChangeListRust {
     current: i32,
     /// How many are selected.
     selected: i32,
-    /// How many files the menu is about, and of the first one its path, folder and ending.
+    /// How many files the menu is about, and of the first one its folder and ending.
     menu_count: i32,
-    path: QString,
     folder: QString,
     ending: QString,
     /// How many files have changed, shown or not.
@@ -219,6 +231,10 @@ pub struct ChangeListRust {
     /// How many files go into the commit though the filter hides them.
     hidden: i32,
     can_ignore: bool,
+    /// Of the files of the menu, as `tick` has it.
+    menu_tick: i32,
+    /// Git LFS can keep them.
+    can_keep_large: bool,
     menu_can_open: bool,
     /// Of the selected one.
     can_open: bool,
@@ -462,15 +478,19 @@ impl qobject::ChangeList {
 
     fn include(&self, row: i32, is_included: bool) {
         if let (Some(repo), Some(row)) = (self.here(), self.row(row)) {
-            repo.choose(&[row.path], is_included);
+            repo.choose(&self.with_selected(row.path), is_included);
         }
+    }
+
+    /// This file, and if it is selected, all that are.
+    fn with_selected(&self, path: RepoPath) -> Vec<RepoPath> {
+        if self.marked.has(&path) { self.marked_paths() } else { vec![path] }
     }
 
     fn toggle(&self, row: i32) {
         let (Some(repo), Some(row)) = (self.here(), self.row(row)) else { return };
         let is_included = row.tick != Tick::All;
-        let paths = if self.marked.has(&row.path) { self.marked_paths() } else { vec![row.path] };
-        repo.choose(&paths, is_included);
+        repo.choose(&self.with_selected(row.path), is_included);
     }
 
     fn include_all(&self, is_included: bool) {
@@ -481,20 +501,43 @@ impl qobject::ChangeList {
 
     fn menu_opens(self: Pin<&mut Self>) {
         let rows = self.marked.places(&self.listed).into_iter().filter_map(|place| self.row(number(place))).collect();
-        self.take_menu(ForMenu::new(rows));
+        let mut menu = ForMenu::new(rows);
+        if let Some(repo) = self.here() {
+            let is_link = |path: &RepoPath| repo.path_of(path).is_some_and(|place| place.is_symlink());
+            menu.look_for_links(is_link);
+        }
+        self.take_menu(menu);
     }
 
     fn take_menu(mut self: Pin<&mut Self>, menu: ForMenu) {
         {
             let mut object = self.as_mut().rust_mut();
             object.menu_count = number(menu.paths.len());
-            object.path = QString::from(&menu.path);
             object.folder = QString::from(&menu.folder);
             object.ending = QString::from(&menu.ending);
             (object.can_ignore, object.menu_can_open) = (menu.can_ignore, menu.can_open);
+            object.menu_tick = menu.tick.map_or(0, box_state);
+            object.can_keep_large = menu.can_keep_large;
             object.menu = menu;
         }
         self.shown_changed();
+    }
+
+    fn include_those(&self, is_included: bool) {
+        if let Some(repo) = self.here() {
+            repo.choose(&self.menu.paths, is_included);
+        }
+    }
+
+    fn paths(&self, is_whole: bool) -> QString {
+        self.here().map(|repo| QString::from(&changing::lines_of_paths(&repo, &self.menu.paths, is_whole))).unwrap_or_default()
+    }
+
+    fn keep_large(&self, what: &QString) {
+        let what = if what.to_string() == "ending" { Ignore::Ending } else { Ignore::Files };
+        if let Some(repo) = self.here() {
+            changing::keep_large(repo, changing::ignored(&self.menu.paths, what), &self.menu.paths);
+        }
     }
 
     fn discard(&self) {

@@ -254,9 +254,12 @@ FocusScope {
         property int place: ListPane.On
         property real rowTop: 0
         property real rowHeight: 0
+        // Of the row that was under the pointer when it moved last: that one was meant.
+        property string seen
 
         function look(x: real, y: real) {
             const item = rows.itemAt(x + rows.contentX, y + rows.contentY)
+            seen = (item as ListRow)?.identity ?? ""
             index = item ? rows.indexAt(x + rows.contentX, y + rows.contentY) : -1
             if (!item)
                 return
@@ -268,6 +271,16 @@ FocusScope {
             place = !pane.dropsBetween ? ListPane.On : part < edge ? ListPane.Before : part >= 1 - edge ? ListPane.After : ListPane.On
         }
 
+        // Rows came or went under a resting pointer. What is there now was not meant, so nothing is marked until it moves.
+        function lookAgain() {
+            if (!containsDrag || index < 0)
+                return
+            const meant = seen
+            look(drag.x, drag.y)
+            if (seen !== meant)
+                index = -1
+        }
+
         anchors.fill: parent
         enabled: pane.dropKeys.length > 0
         keys: pane.dropKeys
@@ -275,12 +288,22 @@ FocusScope {
         onPositionChanged: (drag) => look(drag.x, drag.y)
         onExited: index = -1
         onDropped: (event) => {
+            const marked = index
+            const meant = seen
+            const part = place
+            look(event.x, event.y)
             const at = index
             index = -1
-            if (at < 0)
+            if (marked < 0 || at < 0 || seen !== meant || place !== part)
                 return
             event.accept()
             pane.dropped(at, place, event.source)
+        }
+
+        Connections {
+            target: rows
+
+            function onCountChanged() { Qt.callLater(drop.lookAgain) }
         }
 
         // Near an end the list goes on under what is dragged.

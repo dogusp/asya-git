@@ -26,7 +26,7 @@ use crate::{
         self, Choice, Chosen, Other, Told,
         rewriting::{self, Change},
     },
-    notices, open, pictures, shown,
+    notices, open, pictures, shown, tags,
 };
 
 #[cxx_qt::bridge]
@@ -78,6 +78,7 @@ pub mod qobject {
         #[qproperty(bool, rearrangeable, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, why_not_rewrite, READ, NOTIFY = shown_changed)]
         #[qproperty(QString, why_not_reset, READ, NOTIFY = shown_changed)]
+        #[qproperty(bool, has_remote, READ, NOTIFY = shown_changed)]
         type CommitList = super::CommitListRust;
 
         /// Something of it is another than before.
@@ -114,7 +115,7 @@ pub mod qobject {
         fn merge(self: &CommitList);
 
         /// What the menu of a row does: "copy-id", "revert", "cherry-pick", "cherry-pick-to", "check-out", "reword", "squash",
-        /// "reset", "at-service", "tag". It is about all chosen rows
+        /// "reset", "at-service", "tag", "branch", "undo". It is about all chosen rows
         /// where that makes sense. The row is known by its commit, since the list can be another one by then.
         #[qinvokable]
         fn act(self: &CommitList, what: &QString, commit: &QString);
@@ -138,6 +139,10 @@ pub mod qobject {
         /// Deletes a tag, after the question whether at the remote too.
         #[qinvokable]
         fn delete_tag(self: &CommitList, name: &QString);
+
+        /// Sends a tag to the remote.
+        #[qinvokable]
+        fn push_tag(self: &CommitList, name: &QString);
 
         /// A minute went by: "4 minutes ago" is another time now.
         #[qinvokable]
@@ -233,6 +238,8 @@ pub struct CommitListRust {
     /// Why commits can't be changed, and why the branch can't be reset. Empty if they can.
     why_not_rewrite: QString,
     why_not_reset: QString,
+    /// Without one no commit can have been pushed.
+    has_remote: bool,
     /// Whose history it is.
     spot: Option<open::Spot>,
     history: History,
@@ -653,6 +660,7 @@ impl qobject::CommitList {
             let possible = open::repo().as_ref().map(Repo::possible);
             let why_not = |action| QString::from(possible.as_ref().and_then(|possible| possible.why_not(action)).unwrap_or_default());
             (this.why_not_rewrite, this.why_not_reset) = (why_not(Action::RewriteCommits), why_not(Action::ResetToCommit));
+            this.has_remote = open::repo().is_some_and(|repo| !repo.remotes().is_empty());
             this.rearrangeable = !this.comparing && this.words.is_empty() && this.why_not_rewrite.is_empty();
             this.other = QString::from(this.compared.as_ref().map_or("", |other| other.name.as_str()));
             this.here = QString::from(&here);
@@ -900,6 +908,8 @@ impl qobject::CommitList {
                 }
             }
             "tag" => open::want("create-tag", id.as_str()),
+            "branch" => open::want("new-branch", id.as_str()),
+            "undo" => rewriting::undo(repo, id),
             "at-service" => {
                 desk::spawn(async move {
                     const TITLE: &str = "The page of the commit could not be opened.";
@@ -980,6 +990,12 @@ impl qobject::CommitList {
         }
     }
 
+    fn push_tag(&self, name: &QString) {
+        if let (Ok(name), Some(repo)) = (TagName::new(name.to_string()), open::repo()) {
+            tags::push_one(repo, name);
+        }
+    }
+
     fn tick(self: Pin<&mut Self>) {
         self.touched(0..usize::MAX, &["when", "spoken"]);
     }
@@ -1003,8 +1019,8 @@ impl cxx_qt::Initialize for qobject::CommitList {
                 object.as_mut().rust_mut().is_faceless = false;
                 object.read();
             }
-            // The name of what is checked out.
-            Event::Changed(id, Part::Status) if open::is_open(id) => object.tell(),
+            // The name of what is checked out, and whether there is a remote.
+            Event::Changed(id, Part::Status | Part::Settings) if open::is_open(id) => object.tell(),
             _ => {}
         });
         history::told().listen(self.qt_thread(), |object, told| {

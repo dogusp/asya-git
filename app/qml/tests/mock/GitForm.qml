@@ -17,7 +17,7 @@ QtObject {
 
     function begin(kind: string, start: string) {
         CheckedOut.note("begin " + kind + " " + start)
-        usualName = kind === "rename" ? "bow" : ""
+        usualName = kind === "rename" ? "bow" : kind === "worktree" ? start.split("/").pop() : ""
         usualFolder = kind === "move" ? start : ""
         known = kind === "fork" ? ["mara", "harbour"] : []
         ready = kind === "fork" || kind === "move"

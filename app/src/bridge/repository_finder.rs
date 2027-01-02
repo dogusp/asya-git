@@ -145,7 +145,7 @@ pub(super) fn told(failure: &Failure) -> String {
     if failure.kind == FailureKind::Unknown && !failure.details.is_empty() {
         crate::signing::sentence(failure)
     } else {
-        failure.to_string()
+        crate::asked::of_failure(failure)
     }
 }
 

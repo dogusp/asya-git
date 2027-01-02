@@ -45,6 +45,53 @@ TestCase {
         keyClick(Qt.Key_Return)
         compare(RemoteButton.calls, ["press", "press"])
     }
+    function test_new_tags_are_offered_like_commits() {
+        const bar = make(toolbarMaker)
+        verify(!bar.sync.strong)
+        RemoteButton.kind = "push-tags"
+        RemoteButton.action = "Push origin"
+        RemoteButton.below = "1 tag is only here"
+        RemoteButton.usable = true
+        verify(bar.sync.strong)
+        compare(bar.sync.caption, "1 tag is only here")
+    }
+
+    // --- Commits over the button of the branches ---
+
+    Component { id: bundleMaker; CommitBundle { onTaken: ids = "aaaaaaaa A longer bow" } }
+    property string wanted
+    Connections {
+        target: Repository
+
+        function onWanted(dialog, text) { testCase.wanted = dialog + " " + text }
+    }
+    function hold(bar) {
+        const bundle = createTemporaryObject(bundleMaker, testCase)
+        const over = bar.branch.mapToItem(testCase, bar.branch.width / 2, bar.branch.height / 2)
+        bundle.follow(Qt.point(over.x - 2, over.y))
+        bundle.follow(over)
+        tryVerify(() => findChild(bar, "branchDrop").containsDrag)
+        return bundle
+    }
+    function test_commits_held_over_the_branch_open_the_list() {
+        const bar = make(toolbarMaker)
+        const bundle = hold(bar)
+        tryVerify(() => Commands.ran.length === 1)
+        compare(Commands.ran, ["branches"])
+        bar.opened = bar.branch
+        let away = 0
+        bar.putAway.connect(() => ++away)
+        bundle.follow(Qt.point(testCase.width / 2, testCase.height - 20))
+        bundle.end()
+        compare([away, Commands.ran.length], [1, 1], "nobody took them, so the list goes again")
+    }
+    function test_commits_dropped_on_the_branch_ask_for_which() {
+        wanted = ""
+        const bundle = hold(make(toolbarMaker))
+        bundle.end()
+        compare([wanted, Commands.ran.length], ["cherry-pick aaaaaaaa A longer bow", 0])
+    }
+
     function test_what_runs_can_be_stopped() {
         Repository.shown = true
         RemoteButton.running = true

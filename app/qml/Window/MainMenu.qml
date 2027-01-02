@@ -20,6 +20,8 @@ MenuBar {
         Entry { command: "clone-repository" }
         MenuSeparator {}
         Entry { command: "settings" }
+        // Elsewhere the package brings it: `OFFERED` in src/terminal_command.rs.
+        Entry { command: "terminal-command"; visible: Session.system === "macos" }
         MenuSeparator {}
         Entry { command: "exit" }
     }
@@ -83,6 +85,7 @@ MenuBar {
         Entry { command: "new-worktree" }
         MenuSeparator {}
         Entry { command: "update-submodules" }
+        Entry { command: "get-large-files" }
         Entry { command: "bring-back" }
         Entry { command: "repository-settings" }
     }

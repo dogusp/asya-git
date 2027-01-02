@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use asya_for_git_core::{Ask, Carry, Command, Done, LockFile, Note, Outcome, Pull, Repo, Side, Switch};
+use asya_for_git_core::{Ask, Carry, Command, Done, Ignored, LockFile, Note, Outcome, Pull, Repo, Side, Switch};
 use asya_for_git_model::{Failure, FailureKind, RepoPath, RepositoryId, WayOut};
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +19,7 @@ use crate::{
     questions::{self, Question},
     running, shown, signing,
     system::TRASH,
+    tags,
 };
 
 /// What runs, in the order in which it was asked for, so that the toolbar can stop it.
@@ -71,9 +72,19 @@ pub(crate) fn run_each(
     desk::spawn(async move {
         let mut how = Ended::Done;
         for command in commands {
-            let answer = repo.run(command.clone(), stop.clone()).await;
+            let goes = tags::goes_to(&repo, &command).await;
+            let mut answer = repo.run(command.clone(), stop.clone()).await;
             how = how_it_ended(&command, &answer);
+            let mut behind = None;
+            if let Ok(Outcome::Done(done)) = &mut answer
+                && let Some(push) = tags::after(&repo, &command, goes).await
+            {
+                behind = go_along(&repo, push, done, stop.clone()).await;
+            }
             tell(&repo, &command, answer, stays);
+            if let Some((push, answer)) = behind {
+                tell(&repo, &push, answer, false);
+            }
             if how != Ended::Done {
                 break;
             }
@@ -86,6 +97,27 @@ pub(crate) fn run_each(
         drop(running);
     });
     Some(of_dialog)
+}
+
+/// Sends the new tags behind a branch that has arrived. Then one sentence tells of both. The branch is there whatever becomes of them, so what did not go
+/// well is given back, to be told for itself.
+async fn go_along(repo: &Repo, push: Command, done: &mut Done, stop: CancellationToken) -> Option<(Command, Result<Outcome, Failure>)> {
+    match repo.run(push.clone(), stop).await {
+        Ok(Outcome::Done(tagged)) => {
+            tags::after(repo, &push, None).await;
+            let number = if let Command::PushTags { tags, .. } = &push { tags.len() } else { 0 };
+            done.words = with_tags(&done.words, number);
+            done.notes.extend(tagged.notes);
+            None
+        }
+        other => Some((push, other)),
+    }
+}
+
+/// "Published bow with 1 new tag."
+fn with_tags(words: &str, number: usize) -> String {
+    let words = words.strip_suffix('.').unwrap_or(words);
+    format!("{} with {number} new {}.", if words.is_empty() { "Pushed" } else { words }, if number == 1 { "tag" } else { "tags" })
 }
 
 /// Something begins in this repository, and can be stopped by the toolbar and by whoever has the token.
@@ -122,7 +154,10 @@ fn tell(repo: &Repo, command: &Command, answer: Result<Outcome, Failure>, stays:
         Err(failure) => match even_unmerged(command, &failure) {
             Some(then) => questions::ask(unmerged(repo, then)),
             None if is_another_commit(command, &failure) => notices::trouble(not_done(command), committing::CHANGED),
-            None => notices::failed(not_done(command), &failure, &ways(repo, command, &failure, stays)),
+            None => {
+                let own = tags::way_out(repo, command, &failure.kind);
+                notices::failed_with(not_done(command), &failure, &ways(repo, command, &failure, stays), own);
+            }
         },
     }
 }
@@ -132,8 +167,13 @@ fn tell_done(repo: &Repo, command: &Command, done: Done) {
     let is_discarded = matches!(command, Command::Discard(_) | Command::DiscardForGood(_) | Command::DiscardLines { .. });
     // Where the discarded work is has to be said, above all when no question said it before. Notes tell that less went than was asked for.
     let is_told = if is_discarded { done.notes.is_empty() } else { done.undo.is_some() || done.kept.is_some() };
-    let own = if done.words.is_empty() && is_told { was_done(command) } else { String::new() };
-    let (words, warns) = sentences(if own.is_empty() { &done.words } else { &own }, &done.notes);
+    // Nothing on the screen shows that these are done.
+    let is_told = is_told || done.notes.is_empty() && matches!(command, Command::UpdateSubmodules | Command::PullLargeFiles);
+    // What the core says of it comes after that.
+    let is_lfs = matches!(command, Command::TrackLargeFiles { .. });
+    let own = if is_lfs || done.words.is_empty() && is_told { was_done(command) } else { String::new() };
+    let said = [own.as_str(), done.words.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let (words, warns) = sentences(&said, &done.notes);
     if !words.is_empty() {
         let mut banner = Banner::new(if warns { Kind::Warning } else { Kind::Done }, words);
         if let Some(number) = done.undo {
@@ -169,7 +209,7 @@ fn left_of(command: &Command) -> Command {
     }
 }
 
-/// What can be taken back and the core has no words for. A new commit stands under the box for the next one, with its own "Undo".
+/// What can be taken back or is seen nowhere, and the core has no words for. A new commit stands under the box for the next one, with its own "Undo".
 fn was_done(command: &Command) -> String {
     match command {
         Command::Commit(_, options) if options.amend.is_some() => "The last commit was changed.",
@@ -177,9 +217,28 @@ fn was_done(command: &Command) -> String {
         Command::Discard(_) | Command::DiscardLines { .. } => {
             return format!("The changes were discarded. What was in the files is in the {TRASH}.");
         }
+        Command::UpdateSubmodules => "The submodules are where they belong.",
+        Command::PullLargeFiles => "The large files are here.",
+        Command::TrackLargeFiles { what, .. } => {
+            return format!("Git LFS keeps {} from now on. Commit .gitattributes too: it says so to everybody.", kept_in_lfs(what));
+        }
         _ => "",
     }
     .to_owned()
+}
+
+/// "art/bow and all files with the ending .psd"
+fn kept_in_lfs(what: &[Ignored]) -> String {
+    let named = |what: &Ignored| match what {
+        Ignored::File(path) => shown::line(&path.to_string()),
+        Ignored::Folder(path) => format!("the files in {}", shown::line(&path.to_string())),
+        Ignored::Ending(ending) => format!("all files with the ending .{}", shown::line(ending)),
+    };
+    match what {
+        [one] => named(one),
+        [first @ .., last] if what.len() <= 3 => format!("{} and {}", first.iter().map(named).collect::<Vec<_>>().join(", "), named(last)),
+        _ => "the files you chose".to_owned(),
+    }
 }
 
 /// What the banner says, and whether something in it has to be looked after.
@@ -201,7 +260,7 @@ fn again(repo: &Repo, command: Command) -> Act {
     std::sync::Arc::new(move || run_in(repo.clone(), command.clone()))
 }
 
-/// What did not happen, and what became of the work.
+/// What did not happen, and what became of the work. Every command has a sentence of its own: a new one does not compile without.
 const fn not_done(command: &Command) -> &'static str {
     match command {
         Command::Commit(..) => committing::NOT_MADE,
@@ -220,7 +279,7 @@ const fn not_done(command: &Command) -> &'static str {
         Command::BringContents(..) => "What is missing of the file was not fetched.",
         Command::Push { .. } | Command::ForcePush { .. } => "The branch was not pushed. Your commits are still here.",
         Command::Publish(..) => "The branch was not published. Your commits are still here.",
-        Command::PushTags(..) => "The tags were not pushed.",
+        Command::PushTags { .. } => "The tags were not pushed.",
         Command::Merge { .. } => "The branch was not merged.",
         Command::Rebase(_) => "The branch was not rebased.",
         Command::CherryPick(..) => "The commits were not cherry-picked.",
@@ -235,8 +294,21 @@ const fn not_done(command: &Command) -> &'static str {
         Command::RemoveWorktree { .. } => "The worktree was not deleted.",
         Command::MoveWorktree { .. } => "The worktree was not moved.",
         Command::CreateTag { .. } => "The tag was not created.",
+        Command::DeleteTag(..) => "The tag was not deleted.",
         Command::RemoveLock(_) => "The lock was not removed.",
-        _ => "That did not work.",
+        Command::Unstage(_) => "The files were not taken out of the index.",
+        Command::LockWorktree(_, Some(_)) => "The worktree was not locked.",
+        Command::LockWorktree(_, None) => "The worktree was not unlocked.",
+        Command::PruneWorktrees => "The missing worktrees are still in the list.",
+        Command::AddRemote(..) => "The remote was not added.",
+        Command::ChangeRemote(..) => "The address of the remote was not changed.",
+        Command::RemoveRemote(_) => "The remote was not removed.",
+        Command::SolveWith(..) => "The file was not solved. It is as it was.",
+        Command::MarkSolved { .. } => "The files were not marked as solved. They are as they were.",
+        Command::Set(..) => "The setting was not saved.",
+        Command::UpdateSubmodules => "The submodules were not updated.",
+        Command::PullLargeFiles => "The large files were not fetched.",
+        Command::TrackLargeFiles { .. } => "Git LFS does not keep the files.",
     }
 }
 
@@ -247,6 +319,7 @@ fn without_hooks(command: &Command) -> Option<Command> {
             Some(Command::Commit(text.clone(), asya_for_git_core::CommitOptions { without_hooks: true, ..options.clone() }))
         }
         Command::Push { branch, .. } => Some(Command::Push { branch: branch.clone(), without_hooks: true }),
+        Command::PushTags { remote, tags, .. } => Some(Command::PushTags { remote: remote.clone(), tags: tags.clone(), hooks: false }),
         Command::GoOn { waiting, message, .. } => {
             Some(Command::GoOn { waiting: waiting.clone(), message: message.clone(), without_hooks: true })
         }
@@ -483,7 +556,7 @@ fn question(repo: &Repo, command: &Command, ask: Ask) -> Question {
         .leaving("Look again"),
         Ask::ChooseSide(left) => {
             let all = |side: Side| left.iter().map(|path| Command::SolveWith(path.clone(), side)).collect::<Vec<_>>();
-            Question::new("Which side?", "These submodules are not checked out here, so one side has to be taken.")
+            Question::new("Which side?", "Their contents can't be read from this disk, so one side has to be taken.")
                 .about(names(&left))
                 .way("That of this branch", runs(repo, all(Side::Ours)))
                 .way("That of the other one", runs(repo, all(Side::Theirs)))
@@ -510,7 +583,7 @@ fn solve(repo: &Repo, conflicts: &[RepoPath], why: Option<&Failure>) -> Question
 #[cfg(test)]
 mod tests {
     use asya_for_git_core::CommitOptions;
-    use asya_for_git_model::{BranchName, CommitText};
+    use asya_for_git_model::{BranchName, CommitText, RemoteName, TagName};
 
     use super::*;
 
@@ -534,13 +607,49 @@ mod tests {
     }
 
     #[test]
+    fn what_is_seen_nowhere_is_said() {
+        let (psd, bow) = (Ignored::Ending("psd".into()), Ignored::File(RepoPath::new("art/bow.psd").unwrap()));
+        let art = Ignored::Folder(RepoPath::new("art").unwrap());
+        let keep = Command::TrackLargeFiles { what: vec![psd.clone()], files: Vec::new() };
+        assert!(was_done(&keep).starts_with("Git LFS keeps all files with the ending .psd from now on. Commit .gitattributes"));
+        assert_eq!(kept_in_lfs(std::slice::from_ref(&bow)), "art/bow.psd");
+        assert_eq!(kept_in_lfs(&[bow, art.clone(), psd]), "art/bow.psd, the files in art and all files with the ending .psd");
+        assert_eq!(kept_in_lfs(&std::array::from_fn::<_, 4, _>(|_| art.clone())), "the files you chose");
+        assert!(!was_done(&Command::PullLargeFiles).is_empty() && !was_done(&Command::UpdateSubmodules).is_empty());
+    }
+
+    #[test]
+    fn a_missing_git_lfs_is_said_plainly() {
+        let missing = Failure::new(FailureKind::LfsMissing);
+        for command in [Command::PullLargeFiles, Command::TrackLargeFiles { what: Vec::new(), files: Vec::new() }] {
+            assert!(!not_done(&command).is_empty());
+        }
+        assert!(missing.to_string().contains("Git LFS") && missing.to_string().contains("not installed"), "{missing}");
+    }
+
+    #[test]
+    fn a_lock_that_stays_is_not_one_that_was_not_made() {
+        let lock = |reason: Option<&str>| not_done(&Command::LockWorktree("/boats/bow".into(), reason.map(str::to_owned)));
+        assert_eq!([lock(Some("")), lock(None)], ["The worktree was not locked.", "The worktree was not unlocked."]);
+    }
+
+    #[test]
     fn hooks_are_left_out_only_where_that_is_possible() {
         let commit = Command::Commit(CommitText::default(), CommitOptions { sign_off: true, ..CommitOptions::default() });
         let Some(Command::Commit(_, options)) = without_hooks(&commit) else { panic!("a commit has hooks") };
         assert!(options.without_hooks && options.sign_off, "what else was chosen stays");
         let push = Command::Push { branch: BranchName::new("main").unwrap(), without_hooks: false };
         assert!(matches!(without_hooks(&push), Some(Command::Push { without_hooks: true, .. })));
+        let tags = |hooks| Command::PushTags { remote: RemoteName::origin(), tags: vec![TagName::new("v1").unwrap()], hooks };
+        assert_eq!(without_hooks(&tags(true)), Some(tags(false)));
         assert_eq!(without_hooks(&Command::Fetch(None)), None);
+    }
+
+    #[test]
+    fn one_sentence_tells_of_the_branch_and_its_tags() {
+        assert_eq!(with_tags("Published bow.", 1), "Published bow with 1 new tag.");
+        assert_eq!(with_tags("Pushed to origin.", 2), "Pushed to origin with 2 new tags.");
+        assert_eq!(with_tags("", 1), "Pushed with 1 new tag.");
     }
 
     #[test]

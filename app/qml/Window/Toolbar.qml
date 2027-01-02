@@ -19,6 +19,8 @@ Item {
 
     // A button of the toolbar was pressed, by a key or not.
     signal used(bool byKeyboard)
+    // The open list goes. Its command would open it again if it is gone by the time it is heard.
+    signal putAway()
 
     component Part: ToolbarButton {
         id: part
@@ -97,16 +99,48 @@ Item {
             open: toolbar.opened === branchPart
             onUsed: (byKey) => toolbar.used(byKey)
 
-            // Commits from the history: the next question is to which branch they are cherry-picked.
+            // Commits from the history. Held here they open the list of branches, where they are dropped on one; dropped here, the question is which.
             DropArea {
                 id: picks
+
+                // What is over it or was, until it is let go.
+                property CommitBundle carried: null
+                // While something is pulled, Esc in the list ends that as well, or the list would open again at once.
+                readonly property bool listed: toolbar.opened === branchPart
+                onListedChanged: if (!listed) carried?.cancel()
 
                 objectName: "branchDrop"
                 anchors.fill: parent
                 keys: ["commits"]
+                onEntered: (drag) => carried = drag.source as CommitBundle
                 onDropped: (drop) => {
                     drop.accept()
-                    Repository.want("cherry-pick", (drop.source as CommitBundle)?.ids ?? "")
+                    const commits = (drop.source as CommitBundle)?.ids ?? ""
+                    putListAway()
+                    Repository.want("cherry-pick", commits)
+                }
+
+                // Only a drag can have opened it: nothing is pulled from under an open list.
+                function putListAway() {
+                    if (listed)
+                        toolbar.putAway()
+                }
+
+                Timer {
+                    interval: Theme.dragOpenPause
+                    running: picks.containsDrag && !picks.listed && branchPart.enabled
+                    onTriggered: {
+                        toolbar.used(false)
+                        Commands.run("branches")
+                    }
+                }
+                Connections {
+                    target: picks.carried
+
+                    function onEnded() {
+                        picks.carried = null
+                        picks.putListAway()
+                    }
                 }
 
                 Rectangle {
@@ -125,7 +159,7 @@ Item {
             width: Theme.toolbarSync - (syncMore.visible ? syncMore.width : 0)
             glyph: "sync"
             actionFirst: true
-            strong: RemoteButton.ahead > 0 || RemoteButton.behind > 0
+            strong: RemoteButton.ahead > 0 || RemoteButton.behind > 0 || RemoteButton.kind === "push-tags"
             enabled: RemoteButton.usable
             value: RemoteButton.action
             caption: RemoteButton.below

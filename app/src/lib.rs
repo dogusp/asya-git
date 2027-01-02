@@ -7,6 +7,7 @@
 //! | [`open`] | the core, and the repository that is open: where every screen begins |
 //! | [`doing`] | what changes the open repository, and how it ended |
 //! | [`questions`] | the dialog for what the user has to decide |
+//! | `asked` | the dialogs for what `ssh` and `git` ask while they run |
 //! | [`notices`] | the banner and the dialog for something that went wrong |
 //! | [`diff`] | the diff view: which file it shows, its rows, what is chosen, selected and found |
 //! | `history` | the tab "History": what is chosen, searching, comparing with a branch |
@@ -14,11 +15,13 @@
 //! | [`arrivals`], [`ending`] | what the app was started for, and what is waited for at its end |
 //! | [`running`] | what writes at the moment, which the window does not close over |
 //! | [`environment`] | what is kept from Qt, and belongs back into the programs the user starts |
+//! | [`terminal_command`] | the command for the terminal, where no package brings it |
 //! | [`pictures`] | pictures of people |
 //! | `bridge` | the objects QML sees |
 
 mod adding;
 pub mod arrivals;
+mod asked;
 pub mod asking;
 mod at_service;
 mod branching;
@@ -56,7 +59,9 @@ mod start;
 mod stashing;
 mod syncing;
 pub mod system;
+mod tags;
 mod telling;
+pub mod terminal_command;
 mod window;
 
 pub use start::run;

@@ -27,7 +27,7 @@ asya-for-git-system.workspace = true
 cxx.workspace = true
 cxx-qt.workspace = true
 cxx-qt-lib = { workspace = true, features = ["qt_gui", "qt_qml"] }
-# The application secret of an own Bitbucket Data Center on its way from the form.
+# The application secret of an own Bitbucket Data Center, and what SSH asks for, on their way from the field.
 secrecy.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }

@@ -82,6 +82,7 @@ commands! {
     AddRepository "add-repository" File "Add local repository…" "Ctrl+O" Nothing;
     CloneRepository "clone-repository" File "Clone repository…" "Ctrl+Shift+O" Nothing;
     Settings "settings" File "Settings…" "Ctrl+," Nothing;
+    TerminalCommand "terminal-command" File "Install the command asya-for-git…" "" Nothing;
     Exit "exit" File "Exit" "Ctrl+Q" Nothing;
 
     Undo "undo" Edit "Undo" "Ctrl+Z" Nothing;
@@ -119,6 +120,7 @@ commands! {
     CreateIssue "create-issue" Repository "Create issue in the browser" "Ctrl+I" Repository;
     NewWorktree "new-worktree" Repository "New worktree…" "Ctrl+Shift+W" Repository;
     UpdateSubmodules "update-submodules" Repository "Update submodules" "" Repository;
+    GetLargeFiles "get-large-files" Repository "Get large files" "" Repository;
     BringBack "bring-back" Repository "Bring something back…" "" Repository;
     RepositorySettings "repository-settings" Repository "Repository settings…" "" Repository;
 

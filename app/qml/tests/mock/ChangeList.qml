@@ -13,12 +13,13 @@ ListModel {
     property int tick: 2
     property int current: 0
     property int selected: 1
-    property string path: "src/bow.rs"
     property string folder: "src"
     property string ending: "rs"
     property int hidden: 0
     property int menuCount: 0
     property bool canIgnore: false
+    property int menuTick: 1
+    property bool canKeepLarge: true
     property bool menuCanOpen: true
     property bool canOpen: true
 
@@ -32,12 +33,17 @@ ListModel {
     function includeAll(isIncluded: bool) { note(["include all", isIncluded]) }
     function menuOpens() { menuCount = selected; note(["menu of", selected]) }
     function openSelected() { note(["open selected"]) }
+    function includeThose(isIncluded: bool) { note(["include those", isIncluded]) }
+    function paths(isWhole: bool): string { return nowhere ? "" : isWhole ? "/boats/lamp/src/bow.rs" : "src/bow.rs" }
+    function keepLarge(what: string) { note(["keep large", what]) }
     function discard() { note(["discard"]) }
     function ignore(what: string) { note(["ignore", what]) }
     function openOutside(program: string) { note(["open", program]) }
 
     // Of the stand-in only.
     property var calls: []
+    // No path can be copied.
+    property bool nowhere: false
     function note(words: var) { calls = [...calls, words.join(" ")] }
     function reset() {
         ready = true
@@ -47,8 +53,11 @@ ListModel {
         menuCount = 0
         hidden = 0
         canIgnore = false
+        menuTick = 1
+        canKeepLarge = true
         menuCanOpen = true
         canOpen = true
+        nowhere = false
         calls = []
     }
 

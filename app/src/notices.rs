@@ -10,7 +10,10 @@ use std::{
 
 use asya_for_git_model::{Failure, FailureKind, WayOut};
 
-use crate::desk::{self, News};
+use crate::{
+    asked,
+    desk::{self, News},
+};
 
 /// What a button does. It is called on Qt's thread and must not take long.
 pub type Act = Arc<dyn Fn() + Send + Sync>;
@@ -122,11 +125,21 @@ pub fn trouble(title: &str, text: &str) {
 /// Something the user asked for did not work: a dialog. `title` says what, "The branch was not pushed"; `ways` are those ways out that whoever
 /// calls can go. They are offered in the order of [`Failure::ways_out`]. What the user stopped themselves is not told.
 pub fn failed(title: &str, failure: &Failure, ways: &[(WayOut, Act)]) {
+    failed_with(title, failure, ways, None);
+}
+
+/// The same with a way out more that only whoever calls knows, whatever the failure: what its button says, and what it does.
+pub(crate) fn failed_with(title: &str, failure: &Failure, ways: &[(WayOut, Act)], own: Option<(&'static str, Act)>) {
     if failure.kind != FailureKind::Cancelled {
-        let trouble =
-            Trouble { title: title.to_owned(), text: failure.to_string(), details: failure.details.clone(), ways: offered(failure, ways) };
+        let trouble = trouble_of(title, failure, ways, own);
         change(|notices| notices.fail(trouble));
     }
+}
+
+fn trouble_of(title: &str, failure: &Failure, ways: &[(WayOut, Act)], own: Option<(&'static str, Act)>) -> Trouble {
+    let mut ways = offered(failure, ways);
+    ways.extend(own);
+    Trouble { title: title.to_owned(), text: asked::of_failure(failure), details: failure.details.clone(), ways }
 }
 
 /// Something nobody asked for did not work: at most a banner. Being offline is said by the toolbar alone.
@@ -134,7 +147,7 @@ pub fn failed_in_background(title: &str, failure: &Failure, ways: &[(WayOut, Act
     if matches!(failure.kind, FailureKind::Cancelled | FailureKind::Offline) {
         return;
     }
-    let mut banner = Banner::new(Kind::Warning, format!("{title} {failure}")).about("background");
+    let mut banner = Banner::new(Kind::Warning, format!("{title} {}", asked::of_failure(failure))).about("background");
     if let Some((words, act)) = offered(failure, ways).into_iter().next() {
         banner = banner.with_action(words, act);
     }
@@ -236,6 +249,14 @@ mod tests {
 
     fn trouble(text: &str) -> Trouble {
         Trouble { title: "The branch was not pushed.".into(), text: text.into(), details: String::new(), ways: Vec::new() }
+    }
+
+    #[test]
+    fn a_way_of_ones_own_comes_after_those_of_the_failure() {
+        let failure = Failure::new(FailureKind::BehindRemote);
+        let trouble = trouble_of("The tags were not pushed.", &failure, &[(WayOut::Pull, nothing())], Some(("Do not send it", nothing())));
+        let words: Vec<_> = trouble.ways.iter().map(|(words, _)| *words).collect();
+        assert_eq!(words, ["Pull", "Do not send it"]);
     }
 
     #[test]

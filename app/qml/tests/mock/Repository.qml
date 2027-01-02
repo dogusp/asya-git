@@ -27,6 +27,8 @@ QtObject {
     function remove(key: string, trash: bool) { calls = [...calls, "remove " + key + " " + trash] }
     function rename(key: string, name: string) { calls = [...calls, "rename " + key + " " + name] }
     function showOutside(key: string, program: string) { calls = [...calls, "show " + key + " " + program] }
+    function whyNoPage(key: string): string { return addressOf(key).length > 0 ? "" : "This repository is at no service" }
+    function showPage(key: string) { calls = [...calls, "page " + key] }
     function want(dialog: string, text: string) { wanted(dialog, text) }
     function endWelcome() { calls = [...calls, "end welcome"] }
     function setSeen(isSeen: bool) { calls = [...calls, "seen " + isSeen] }

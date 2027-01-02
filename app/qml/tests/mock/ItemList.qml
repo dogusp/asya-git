@@ -22,6 +22,7 @@ ListModel {
     function runFailedAgain() { CheckedOut.note("run failed again") }
     function filter(text: string) { filtered = text.length > 0; fill(text) }
     function act(key: string, verb: string) { CheckedOut.note(verb + " " + key) }
+    function cherryPick(key: string, commits: string) { CheckedOut.note("pick " + key + " " + commits) }
     function save(key: string, folder: string) {
         CheckedOut.note("save " + key + " " + folder)
         if (folder === "/slow")
@@ -42,7 +43,7 @@ ListModel {
     property string of: ""
     property var places: []
     readonly property var all: ({
-        "branches": [["refs/heads/trunk", "Default branch", "trunk", "local default", true], ["refs/heads/bow", "Recent branches", "bow", "local", false], ["refs/remotes/origin/sail", "Other branches", "origin/sail", "remote", false]],
+        "branches": [["refs/heads/trunk", "Default branch", "trunk", "local default", true], ["refs/heads/bow", "Recent branches", "bow", "local online", false], ["refs/remotes/origin/sail", "Other branches", "origin/sail", "remote online", false]],
         "pulls": [["7", "", "A longer bow", "", false]],
         "worktrees": [["/boats/lamp", "Main worktree", "lamp", "main here", true], ["/boats/bow", "Linked worktrees", "bow", "", false], ["/boats/gone", "Linked worktrees", "gone", "missing", false]],
         "conflicts": [["hull.txt", "", "hull.txt", "lines", false], ["keel.png", "", "keel.png", "", false], ["mast.txt", "", "mast.txt", "staged", false]],

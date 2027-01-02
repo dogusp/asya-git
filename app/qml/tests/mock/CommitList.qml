@@ -23,6 +23,7 @@ ListModel {
     property bool rearrangeable: true
     property string whyNotRewrite: ""
     property string whyNotReset: ""
+    property bool hasRemote: true
 
     signal placed(int top, int current, bool follows)
 
@@ -43,6 +44,7 @@ ListModel {
     function squashOnto(row: int) { ask("onto", row) }
     function chosenCommits(): string { return "aaaaaaaa A longer <b>bow</b>" }
     function deleteTag(name: string) { ask("delete", name) }
+    function pushTag(name: string) { ask("push tag", name) }
     function tick() { ask("tick") }
 
     // Of the stand-in only.

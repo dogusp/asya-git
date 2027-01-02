@@ -19,5 +19,6 @@ The first version, for Linux, Windows and macOS.
   the way it does in your terminal.
 - **Nothing gets lost:** discarded files go to the trash, and "Bring something back" shows the last operations and what was kept of them.
 - **Your own Git setup** is used: hooks, signing, LFS, SSH keys and credential helpers.
+- **From anywhere:** drop a folder on the window, or type `asya-for-git <folder>` in a terminal.
 - Light and dark, all of it by keyboard and with a screen reader.
 - Packages: Flatpak, AppImage, `.deb`, `.rpm`, Windows installer, macOS disk image.

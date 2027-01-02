@@ -117,6 +117,17 @@ TestCase {
         verify(part(dialog, "gitUsual").visible)
     }
 
+    function test_git_is_chosen_with_the_dialog_of_the_system() {
+        const dialog = open(settingsMaker, "git")
+        const choose = part(dialog, "gitChoose")
+        verify(choose.visible)
+        compare(choose.Accessible.name, "Choose the Git program")
+        choose.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        compare([part(dialog, "gitProgram").text, part(dialog, "gitProgram").problem], ["/boats/git", ""])
+        verify(part(dialog, "gitUsual").visible, "it was tried and is used")
+    }
+
     function test_accounts_come_and_go() {
         Accounts.signIn("mara", "git.example")
         const dialog = open(settingsMaker, "accounts")

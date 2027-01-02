@@ -17,7 +17,7 @@ FocusScope {
     property string glyph
     property string keys
     property bool mono: false
-    // The passphrase of the user's own SSH key, or the application secret of an own Bitbucket Data Center; nothing else (DESIGN §5).
+    // What SSH asks for, or the application secret of an own Bitbucket Data Center; nothing else (DESIGN §5, app/tests/typed_fields.rs).
     property bool secret: false
     property bool readOnly: false
     property bool searches: false
@@ -130,7 +130,8 @@ FocusScope {
 
         Accessible.role: Accessible.EditableText
         Accessible.name: field.name
-        Accessible.description: [field.problem, field.note, Theme.shownKeys(field.keys)].filter(part => part.length > 0).join(". ")
+        // Qt gives no name of a hidden field away, and without one nobody would know what to type.
+        Accessible.description: [field.secret ? field.name : "", field.problem, field.note, Theme.shownKeys(field.keys)].filter(part => part.length > 0).join(". ")
         Accessible.passwordEdit: field.secret
         Accessible.readOnly: field.readOnly
         Accessible.searchEdit: field.searches

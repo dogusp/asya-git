@@ -10,6 +10,7 @@ use cxx_qt_lib::{QString, QVariant};
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    branch_choices::ids,
     repository_finder::told,
     values::{list_model, text},
 };
@@ -85,6 +86,10 @@ pub mod qobject {
         /// Does with a row what its menu says; "open" is what a click does.
         #[qinvokable]
         fn act(self: &ItemList, key: &QString, verb: &QString);
+
+        /// Cherry-picks commits to the branch they were dropped on: one a line, its id first, the oldest first.
+        #[qinvokable]
+        fn cherry_pick(self: &ItemList, key: &QString, commits: &QString);
 
         /// Writes a file that was kept into this folder, under a name that is free there.
         #[qinvokable]
@@ -312,6 +317,14 @@ impl qobject::ItemList {
         let Some(repo) = self.repo.clone().filter(open::is_here) else { return };
         if let Some(item) = items::find(&self.rows, &key.to_string()) {
             items::act(repo, item, &verb.to_string());
+        }
+    }
+
+    fn cherry_pick(&self, key: &QString, commits: &QString) {
+        let Some(repo) = self.repo.clone().filter(open::is_here) else { return };
+        let Some(commits) = ids(&commits.to_string()).filter(|commits| !commits.is_empty()) else { return };
+        if let Some(item) = items::find(&self.rows, &key.to_string()) {
+            items::cherry_pick(repo, item, commits);
         }
     }
 

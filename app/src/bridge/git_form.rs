@@ -219,7 +219,11 @@ impl qobject::GitForm {
                     object.usual_name = object.old.as_ref().map(|name| QString::from(&name.to_string())).unwrap_or_default();
                     object.about = QString::from("Only here: at the remote the branch keeps the name it has.");
                 }
-                Kind::Worktree => object.about = QString::from("A branch that is there, or the name of a new one."),
+                Kind::Worktree => {
+                    object.about = QString::from("A branch that is there, or the name of a new one.");
+                    let name = branching::name_for_worktree(&repo, &start).map(|name| QString::from(&name.to_string()));
+                    object.usual_name = name.unwrap_or_default();
+                }
                 Kind::Move => {
                     object.folder = PathBuf::from(&start);
                     object.usual_folder = QString::from(&start);
@@ -304,7 +308,8 @@ impl qobject::GitForm {
                 Kind::Worktree => branching::named(&typed, &[], None).map_err(ToOwned::to_owned).and_then(|name| {
                     let folder = branching::worktree_folder(&branching::main_folder(&repo), &name.to_string());
                     object.usual_folder = QString::from(&folder.display().to_string());
-                    branching::checkout(&repo, &name).map(|(checkout, words)| (words, Wanted::Worktree(checkout)))
+                    let chosen = if let Some(Revision::Ref(chosen)) = &object.from { Some(chosen) } else { None };
+                    branching::checkout(&repo, &name, chosen).map(|(checkout, words)| (words, Wanted::Worktree(checkout)))
                 }),
                 Kind::Move | Kind::Lock | Kind::Fork => return,
             };

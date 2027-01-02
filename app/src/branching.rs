@@ -228,11 +228,18 @@ pub(crate) fn worktree_folder(main: &Path, branch: &str) -> PathBuf {
 
 /// What a new worktree checks out for this name: the branch if there is one, and a new one otherwise, which begins at a branch of this name at a
 /// remote or at what is checked out. With a sentence that says so.
-pub(crate) fn checkout(repo: &Repo, name: &BranchName) -> Result<(Checkout, String), String> {
-    checkout_of(&rows(repo), &repo.remotes().into_iter().map(|remote| remote.name).collect::<Vec<_>>(), name)
+///
+/// `chosen` is the branch it was asked for at: of two remotes with a branch of this name it is that one's.
+pub(crate) fn checkout(repo: &Repo, name: &BranchName, chosen: Option<&RefName>) -> Result<(Checkout, String), String> {
+    checkout_of(&rows(repo), &repo.remotes().into_iter().map(|remote| remote.name).collect::<Vec<_>>(), name, chosen)
 }
 
-fn checkout_of(rows: &[BranchRow], remotes: &[RemoteName], name: &BranchName) -> Result<(Checkout, String), String> {
+fn checkout_of(
+    rows: &[BranchRow],
+    remotes: &[RemoteName],
+    name: &BranchName,
+    chosen: Option<&RefName>,
+) -> Result<(Checkout, String), String> {
     if let Some(row) = rows.iter().find(|row| row.local.as_ref() == Some(name)) {
         return if row.is_current {
             Err("It is checked out here already, and a branch can be in one worktree at a time.".into())
@@ -244,14 +251,25 @@ fn checkout_of(rows: &[BranchRow], remotes: &[RemoteName], name: &BranchName) ->
     }
     let taken: Vec<_> = rows.iter().filter_map(|row| row.local.as_ref()).map(ToString::to_string).collect();
     let name = named(&name.to_string(), &taken, None)?;
-    let at_remote =
-        rows.iter().find(|row| row.local.is_none() && remotes.iter().any(|remote| row.reference.branch_at(remote).as_ref() == Some(&name)));
+    let is_at_remote =
+        |row: &&BranchRow| row.local.is_none() && remotes.iter().any(|remote| row.reference.branch_at(remote).as_ref() == Some(&name));
+    let at_remote = rows.iter().filter(is_at_remote).find(|row| chosen == Some(&row.reference)).or_else(|| rows.iter().find(is_at_remote));
     let (from, begins) = match at_remote {
         Some(row) => (Revision::Ref(row.reference.clone()), row.name.clone()),
         None => (Revision::Head, "what is checked out now".to_owned()),
     };
     let words = format!("A new branch {name}, from {begins}.");
     Ok((Checkout::New { name, from }, words))
+}
+
+/// The name under which a worktree can have this branch: that here, or of one that is only at a remote the one it has there. It is made then.
+pub(crate) fn name_for_worktree(repo: &Repo, reference: &str) -> Option<BranchName> {
+    let row = row(repo, reference)?;
+    name_of_row(&row, &repo.remotes().into_iter().map(|remote| remote.name).collect::<Vec<_>>())
+}
+
+fn name_of_row(row: &BranchRow, remotes: &[RemoteName]) -> Option<BranchName> {
+    row.local.clone().or_else(|| remotes.iter().find_map(|remote| row.reference.branch_at(remote)))
 }
 
 /// How two branches come together.
@@ -438,13 +456,34 @@ mod tests {
             }
         };
         let rows = [row("refs/heads/bow", None), row("refs/heads/mast", Some("/boats/mast")), row("refs/remotes/origin/sail", None)];
-        let made = |name: &str| checkout_of(&rows, &[RemoteName::origin()], &branch(name)).map(|(checkout, _)| checkout);
+        let made = |name: &str| checkout_of(&rows, &[RemoteName::origin()], &branch(name), None).map(|(checkout, _)| checkout);
         assert_eq!(made("bow"), Ok(Checkout::Branch(branch("bow"))));
         assert!(made("mast").unwrap_err().contains("The worktree mast"));
         let sail = RefName::new("refs/remotes/origin/sail").unwrap();
         assert_eq!(made("sail"), Ok(Checkout::New { name: branch("sail"), from: Revision::Ref(sail) }));
         assert_eq!(made("keel"), Ok(Checkout::New { name: branch("keel"), from: Revision::Head }));
         assert!(made("Bow").is_err(), "the same in other letters");
+        let name = |row| name_of_row(row, &[RemoteName::origin()]);
+        assert_eq!([name(&rows[0]), name(&rows[2])], [Some(branch("bow")), Some(branch("sail"))]);
+        assert_eq!(name_of_row(&rows[2], &[]), None);
+
+        // Two remotes have a branch of this name.
+        let rows = [row("refs/remotes/origin/sail", None), row("refs/remotes/fork/sail", None), row("refs/remotes/fork/mast", None)];
+        let remotes = [RemoteName::origin(), RemoteName::new("fork").unwrap()];
+        let from = |name: &str, chosen: Option<&str>| {
+            let chosen = chosen.map(|name| RefName::new(name).unwrap());
+            match checkout_of(&rows, &remotes, &branch(name), chosen.as_ref()) {
+                Ok((Checkout::New { from: Revision::Ref(from), .. }, words)) => (from.to_string(), words),
+                Ok((Checkout::New { from, .. }, words)) => (format!("{from:?}"), words),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (of_fork, words) = from("sail", Some("refs/remotes/fork/sail"));
+        assert_eq!((of_fork.as_str(), words.as_str()), ("refs/remotes/fork/sail", "A new branch sail, from fork/sail."));
+        assert_eq!(from("sail", Some("refs/remotes/origin/sail")).0, "refs/remotes/origin/sail");
+        assert_eq!(from("sail", None).0, "refs/remotes/origin/sail");
+        assert_eq!(from("mast", Some("refs/remotes/fork/sail")).0, "refs/remotes/fork/mast", "another name was typed");
+        assert!(from("keel", Some("refs/remotes/fork/sail")).1.ends_with("from what is checked out now."));
     }
 
     #[test]

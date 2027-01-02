@@ -9,19 +9,19 @@ use std::{
     },
 };
 
-use asya_for_git_core::{Action, Carry, Command, CommitRow, ConfigKey, History, HistoryOf, Repo, ResetKind, Step};
+use asya_for_git_core::{Action, Carry, Command, CommitRow, ConfigKey, History, HistoryOf, LastCommit, Pushed, Repo, ResetKind, Step};
 use asya_for_git_model::{
-    BranchName, Commit, CommitText, Failure, FailureKind, ObjectId, Person, RemoteName, RepoPath, Revision, Status, TagName, Tracking,
+    BranchName, Commit, CommitText, Failure, FailureKind, ObjectId, Person, RepoPath, Revision, Status, TagName, Tracking,
 };
 
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    desk,
+    committing, desk,
     doing::{self, Ended},
     notices, open,
     questions::{self, Question},
-    shown,
+    shown, tags,
 };
 
 /// So many commits are looked through at once.
@@ -447,11 +447,30 @@ pub(crate) fn cherry_pick_to(repo: Repo, commits: Vec<ObjectId>, branch: BranchN
     );
 }
 
+/// Undoes this commit if it is still the newest and nobody else has it, after the question of the box for the next commit.
+pub(crate) fn undo(repo: Repo, commit: ObjectId) {
+    const TITLE: &str = "The commit was not undone.";
+    desk::spawn(async move {
+        match repo.last_commit().await {
+            Ok(Some(last)) if can_undo(&last, &commit) => {
+                if open::is_here(&repo) {
+                    committing::undo(repo, &last.commit);
+                }
+            }
+            Ok(_) => notices::trouble(TITLE, "It is not the newest one any more, or it is at the remote by now."),
+            Err(failure) => notices::failed(TITLE, &failure, &[]),
+        }
+    });
+}
+
+fn can_undo(last: &LastCommit, commit: &ObjectId) -> bool {
+    last.commit.id == *commit && last.pushed != Pushed::Yes
+}
+
 /// Deletes a tag, and if the user wants it, the one at the remote as well.
 pub(crate) fn delete_tag(repo: Repo, tag: TagName) {
-    let remotes = repo.remotes();
-    let usual = remotes.iter().find(|remote| remote.name == RemoteName::origin()).or(remotes.first());
-    let Some(remote) = usual.map(|remote| remote.name.clone()) else {
+    // One that was never sent is only here.
+    let Some(remote) = tags::remote(&repo).filter(|_| !tags::waiting(&repo).contains(&tag)) else {
         doing::run_in(repo, Command::DeleteTag(tag, None));
         return;
     };
@@ -547,6 +566,13 @@ mod tests {
             tags: Vec::new(),
         };
         CommitRow { commit, is_not_pushed }
+    }
+
+    #[test]
+    fn only_the_newest_commit_is_undone_and_only_while_nobody_has_it() {
+        let last = |pushed| LastCommit { commit: row(false, true).commit, pushed };
+        assert!(can_undo(&last(Pushed::No), &id(1)) && can_undo(&last(Pushed::NoRemote), &id(1)));
+        assert!(!can_undo(&last(Pushed::Yes), &id(1)) && !can_undo(&last(Pushed::No), &id(2)));
     }
 
     #[test]

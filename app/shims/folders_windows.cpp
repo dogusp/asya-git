@@ -20,8 +20,8 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// The folder, or an empty text if the user chose none.
-HRESULT choose(HWND owner, const std::wstring& title, const std::wstring& start, QString& chosen)
+// The path, or an empty text if the user chose none.
+HRESULT choose(HWND owner, bool isProgram, const std::wstring& title, const std::wstring& start, QString& chosen)
 {
     ComPtr<IFileOpenDialog> dialog;
     HRESULT result = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
@@ -30,9 +30,13 @@ HRESULT choose(HWND owner, const std::wstring& title, const std::wstring& start,
     FILEOPENDIALOGOPTIONS options = 0;
     result = dialog->GetOptions(&options);
     if (SUCCEEDED(result))
-        result = dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+        result = dialog->SetOptions(options | (isProgram ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
     if (FAILED(result))
         return result;
+    if (isProgram) {
+        const COMDLG_FILTERSPEC programs = { L"Programs", L"*.exe" };
+        dialog->SetFileTypes(1, &programs);
+    }
     dialog->SetTitle(title.c_str());
     ComPtr<IShellItem> folder;
     if (SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&folder))))
@@ -56,18 +60,18 @@ HRESULT choose(HWND owner, const std::wstring& title, const std::wstring& start,
 
 } // namespace
 
-bool askForFolder(int number, const QString& title, const QString& start)
+bool askForPath(int number, bool isProgram, const QString& title, const QString& start)
 {
     QWindow* window = mainWindow();
     const HWND owner = window == nullptr ? nullptr : reinterpret_cast<HWND>(window->winId());
-    std::thread([number, owner, title = title.toStdWString(), start = QDir::toNativeSeparators(start).toStdWString()] {
+    std::thread([number, isProgram, owner, title = title.toStdWString(), start = QDir::toNativeSeparators(start).toStdWString()] {
         QString chosen;
         HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         if (SUCCEEDED(result)) {
-            result = choose(owner, title, start, chosen);
+            result = choose(owner, isProgram, title, start, chosen);
             CoUninitialize();
         }
-        folderAnswered(number, chosen, FAILED(result));
+        pathAnswered(number, chosen, FAILED(result));
     }).detach();
     return true;
 }

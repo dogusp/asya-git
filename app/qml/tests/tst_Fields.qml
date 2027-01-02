@@ -89,7 +89,8 @@ TestCase {
     }
 
     function test_a_passphrase_is_hidden() {
-        const field = make(fieldMaker, { secret: true, text: "secret" })
+        const field = make(fieldMaker, { secret: true, text: "secret", label: "Passphrase" })
+        compare(field.input.Accessible.description, "Passphrase")
         compare(field.input.echoMode, TextInput.Password)
         verify(field.input.Accessible.passwordEdit)
         verify(field.input.displayText !== "secret")

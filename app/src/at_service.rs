@@ -1,7 +1,10 @@
 //! The pages of the open repository at its service, and the pull request of the branch that is checked out (docs/DESIGN.md §3, §4). Each opens in the
 //! user's browser.
 
-use std::sync::{Mutex, PoisonError};
+use std::{
+    future::Future,
+    sync::{Mutex, PoisonError},
+};
 
 use asya_for_git_core::{Action, BranchRow, Place, RemoteButton, Repo};
 use asya_for_git_model::{BranchName, Failure, FailureKind, ObjectId, PullRequest, RepositoryId, ServiceKind};
@@ -119,9 +122,25 @@ const NOT_OPENED: &str = "The page could not be opened.";
 
 fn show(wanted: Wanted) {
     let Some(repo) = open::repo() else { return };
+    open_found(async move { address(&repo, wanted).await });
+}
+
+/// The page of a branch, by the name it has there.
+pub(crate) fn show_branch(repo: Repo, branch: BranchName) {
+    open_found(async move { repo.page(Place::Branch(&branch)).await });
+}
+
+/// The page of a repository of the list, which need not be open.
+pub(crate) fn show_repository(id: RepositoryId) {
+    let Some(core) = open::core() else { return };
+    open_found(async move { core.page_of(id).await });
+}
+
+/// Opens the page that the service names.
+fn open_found(page: impl Future<Output = Result<Option<String>, Failure>> + Send + 'static) {
     notices::action_begins();
     desk::spawn(async move {
-        match address(&repo, wanted).await {
+        match page.await {
             Ok(Some(page)) => open_page(&page, None).await,
             Ok(None) => notices::trouble(NOT_OPENED, "The service has no such page."),
             Err(failure) => notices::failed(NOT_OPENED, &failure, &[]),

@@ -168,7 +168,7 @@ fn cell(row: &BranchChoice, role: &str) -> QVariant {
 }
 
 /// The ids at the beginning of each line. None if one of them is none.
-fn ids(text: &str) -> Option<Vec<ObjectId>> {
+pub(super) fn ids(text: &str) -> Option<Vec<ObjectId>> {
     text.lines().map(|line| ObjectId::parse(line.split(' ').next()?).ok()).collect()
 }
 

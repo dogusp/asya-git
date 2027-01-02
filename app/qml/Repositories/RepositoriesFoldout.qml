@@ -105,12 +105,17 @@ Foldout {
             // Of the row it was opened on, which can move or go while it is open.
             property string key
             property bool missing: false
+            // The one the window shows.
+            property bool isOpen: false
+            property string whyNoPage
 
             title: "Repository"
             onAboutToShow: {
                 const row = foldout.rowAt(pane.menuIndex)
                 key = row?.key ?? ""
                 missing = row?.missing ?? false
+                isOpen = row?.opened ?? false
+                whyNoPage = Repository.whyNoPage(key)
             }
 
             MenuItem { text: rowMenu.missing ? "Find the folder…" : "Open"; onTriggered: foldout.openRow({ key: rowMenu.key, missing: rowMenu.missing }) }
@@ -118,6 +123,7 @@ Foldout {
             MenuItem { text: "Open in the editor"; enabled: !rowMenu.missing; reason: "Its folder is missing"; onTriggered: Repository.showOutside(rowMenu.key, "editor") }
             MenuItem { text: "Open in the terminal"; enabled: !rowMenu.missing; reason: "Its folder is missing"; onTriggered: Repository.showOutside(rowMenu.key, "terminal") }
             MenuItem { text: Session.system === "macos" ? "Show in Finder" : Session.system === "windows" ? "Show in Explorer" : "Show in the file manager"; enabled: !rowMenu.missing; reason: "Its folder is missing"; onTriggered: Repository.showOutside(rowMenu.key, "files") }
+            MenuItem { objectName: "repositoryBrowser"; text: "View in the browser"; enabled: rowMenu.whyNoPage.length === 0; reason: rowMenu.whyNoPage; onTriggered: Repository.showPage(rowMenu.key) }
             MenuSeparator {}
             MenuItem { text: "Copy the name"; onTriggered: Shell.copy(Repository.nameOf(rowMenu.key)) }
             MenuItem { text: "Copy the path"; onTriggered: Shell.copy(Repository.folderOf(rowMenu.key)) }
@@ -127,6 +133,19 @@ Foldout {
                     const key = rowMenu.key
                     foldout.close()
                     Repository.want("rename-repository", key)
+                }
+            }
+            MenuItem {
+                objectName: "repositorySettings"
+                text: "Settings…"
+                enabled: rowMenu.isOpen && !rowMenu.missing
+                reason: rowMenu.missing ? "Its folder is missing" : "Open it first"
+                onTriggered: {
+                    // They are those of the open one, and that can be another one by now.
+                    const isOpen = rowMenu.key === Repository.key
+                    foldout.close()
+                    if (isOpen)
+                        Commands.run("repository-settings")
                 }
             }
             MenuSeparator {}

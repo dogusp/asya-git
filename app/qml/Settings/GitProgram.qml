@@ -19,6 +19,17 @@ FocusScope {
         onTaken: setting.taken()
     }
 
+    FolderPicker {
+        id: picker
+
+        onPicked: (path) => {
+            line.text = path
+            line.touched = true
+            line.input.forceActiveFocus(Qt.OtherFocusReason)
+            setting.git.choose(path)
+        }
+    }
+
     implicitWidth: Theme.fieldWidth
     implicitHeight: parts.implicitHeight
 
@@ -53,6 +64,16 @@ FocusScope {
                 enabled: !setting.git.busy && line.text.trim().length > 0
                 reason: setting.git.busy ? "It is being tried…" : "Type where it is"
                 onClicked: setting.git.choose(line.text)
+            }
+            Button {
+                objectName: "gitChoose"
+                text: "Choose…"
+                // In a Flatpak the system would hand over another path than the one at which Git runs.
+                visible: picker.available && picker.hasPrograms && !picker.failed
+                enabled: !picker.picking && !setting.git.busy
+                reason: picker.picking ? "The dialog is open already" : "It is being tried…"
+                onClicked: picker.pickProgram("Choose the Git program", line.text.trim().length > 0 ? line.text : setting.git.program)
+                Accessible.name: "Choose the Git program"
             }
             Button {
                 objectName: "gitUsual"

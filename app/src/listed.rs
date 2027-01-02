@@ -95,6 +95,11 @@ pub(crate) fn address(id: RepositoryId) -> String {
     row.and_then(|row| row.remote).map(|remote| remote.to_string()).unwrap_or_default()
 }
 
+/// Why it has no page at a service. Empty if it can have one.
+pub(crate) fn why_no_page(id: RepositoryId) -> &'static str {
+    open::core().and_then(|core| core.why_no_page(id)).unwrap_or_default()
+}
+
 /// Removes it from the list, after a question if the settings want one.
 pub(crate) fn remove_asking(id: RepositoryId) {
     if desk::settings().prompts.remove_repository {

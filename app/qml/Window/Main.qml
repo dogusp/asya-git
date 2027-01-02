@@ -111,6 +111,15 @@ Window {
             body.titleBar.toggleLarge()
         }
     }
+    // SSH or Git waits for an answer. Nobody sees its dialog in a window that lies under others, so the desktop marks the window until it is used.
+    Connections {
+        target: Asked
+
+        function onShownChanged() {
+            if (Asked.number.length > 0 && !window.active)
+                window.alert(0)
+        }
+    }
     Connections {
         target: Theme
 
@@ -149,6 +158,9 @@ Window {
         dialogs: ({
             "about": aboutDialog,
             "add-repository": addDialog,
+            "asked-host": askedHostDialog,
+            "asked-secret": askedSecretDialog,
+            "asked-text": askedTextDialog,
             "cherry-pick": cherryPickDialog,
             "bring-back": bringBackDialog,
             "checks": checksDialog,
@@ -212,6 +224,9 @@ Window {
     Component { id: settingsDialog; SettingsDialog {} }
     Component { id: repositorySettingsDialog; RepositorySettingsDialog {} }
     Component { id: addDialog; AddDialog {} }
+    Component { id: askedHostDialog; AskedHostDialog {} }
+    Component { id: askedSecretDialog; AskedSecretDialog {} }
+    Component { id: askedTextDialog; AskedTextDialog {} }
     Component { id: cherryPickDialog; CherryPickDialog {} }
     Component { id: commitMessageDialog; CommitMessageDialog {} }
     Component { id: cloneDialog; CloneDialog {} }

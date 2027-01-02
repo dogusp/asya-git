@@ -22,6 +22,7 @@ TestCase {
         Notices.reset()
         Repository.reset()
         Shell.reset()
+        CheckedOut.reset()
     }
 
     Component {
@@ -103,6 +104,96 @@ TestCase {
             plain.close()
         }
         Repository.reset()
+    }
+
+    // --- Dropping folders ---
+
+    // As much of Qt's DragEvent as is used. QtTest can't drag anything into a window.
+    function dragOf(list, actions) {
+        return {
+            supportedActions: actions ?? Qt.CopyAction | Qt.MoveAction | Qt.LinkAction,
+            accepted: true,
+            chosen: Qt.IgnoreAction,
+            getDataAsString(format) { return format === "text/uri-list" ? list : "" },
+            accept(action) { this.accepted = true; this.chosen = action }
+        }
+    }
+
+    function test_a_folder_that_hangs_over_the_window_is_taken_when_it_is_dropped() {
+        const body = make(bodyMaker)
+        const area = findChild(body, "folderDrop")
+        const hint = findChild(body, "dropHint")
+        const said = spyOn(findChild(body, "announcer"), "said")
+        compare(area.keys.join(), "text/uri-list")
+        verify(area.enabled && !hint.visible)
+        const drag = dragOf("file:///boats/lamp\r\n")
+        area.look(drag)
+        verify(drag.accepted && hint.visible)
+        compare(drag.chosen, Qt.CopyAction, "a move would delete it where it comes from")
+        compare(findChild(body, "dropTitle").text, "Drop to open the repository")
+        compare(said.count, 1)
+        verify(said.signalArguments[0][0].startsWith("Drop to open the repository"))
+        // Some systems give the list only once.
+        const drop = dragOf("")
+        area.take(drop)
+        verify(drop.accepted && !hint.visible)
+        compare(Shell.dropped, ["file:///boats/lamp\r\n"])
+        area.take(dragOf("file:///boats/lamp"))
+        compare(Shell.dropped.length, 1, "nothing hung there")
+    }
+    function test_several_are_dropped_together() {
+        const body = make(bodyMaker)
+        const area = findChild(body, "folderDrop")
+        const drag = dragOf("file:///boats/lamp\r\nfile:///boats/oar\r\n", Qt.LinkAction)
+        area.look(drag)
+        compare(drag.chosen, Qt.LinkAction)
+        compare(findChild(body, "dropTitle").text, "Drop to add these to your repositories")
+        area.exited()
+        verify(!findChild(body, "dropHint").visible)
+        compare(Shell.dropped, [])
+    }
+    function test_a_folder_of_another_computer_is_answered_with_words() {
+        const body = make(bodyMaker)
+        const area = findChild(body, "folderDrop")
+        const drag = dragOf("file://nas/boats/lamp\r\n")
+        area.look(drag)
+        verify(drag.accepted && findChild(body, "dropHint").visible)
+        compare(findChild(body, "dropTitle").text, "This is on another computer")
+        compare(findChild(body, "dropText").text, "Choose it with File, Add local repository.")
+        area.take(dragOf(""))
+        compare(Shell.dropped, ["file://nas/boats/lamp\r\n"], "the line under the toolbar says it again")
+        verify(!area.elsewhere && !findChild(body, "dropHint").visible)
+    }
+    function test_nothing_else_is_taken_data() {
+        return [
+            { tag: "an address", list: "https://example.org/lamp.git\r\n", actions: Qt.CopyAction },
+            { tag: "nothing", list: "", actions: Qt.CopyAction },
+            { tag: "only to move", list: "file:///boats/lamp", actions: Qt.MoveAction }
+        ]
+    }
+    function test_nothing_else_is_taken(row) {
+        const body = make(bodyMaker)
+        const area = findChild(body, "folderDrop")
+        const drag = dragOf(row.list, row.actions)
+        area.look(drag)
+        verify(!drag.accepted && !findChild(body, "dropHint").visible)
+        area.take(dragOf(row.list, row.actions))
+        compare(Shell.dropped, [])
+    }
+    function test_a_foldout_makes_room_and_a_dialog_does_not() {
+        const body = make(bodyMaker)
+        const area = findChild(body, "folderDrop")
+        body.run("branches")
+        verify(body.foldoutPlace.current)
+        area.look(dragOf("file:///boats/lamp"))
+        tryVerify(() => !body.foldoutPlace.current)
+        verify(findChild(body, "dropHint").visible)
+        body.run("new-branch")
+        verify(!area.enabled && !findChild(body, "dropHint").visible)
+        body.dialogPlace.current.close()
+        tryVerify(() => area.enabled)
+        Notices.fail({ title: "The branch was not pushed.", text: "The server can't be reached." })
+        tryVerify(() => !area.enabled)
     }
 
     // --- Title bar ---
@@ -202,6 +293,20 @@ TestCase {
         compare([entry.action.text, entry.action.shortcut], ["new-repository a && b", "Ctrl+N"])
         entry.action.trigger()
         compare(Commands.ran, ["new-repository"], "once, not by the entry as well")
+    }
+    function test_only_a_mac_offers_the_command_for_the_terminal() {
+        for (const [system, offered] of [["linux", false], ["windows", false], ["macos", true]]) {
+            Session.system = system
+            const body = make(bodyMaker)
+            const bar = findChild(body, "mainMenu")
+            bar.menuAt(0).open()
+            tryCompare(bar.menuAt(0), "opened", true)
+            // Of what is in a closed menu nothing is visible.
+            verify(findEntry(bar, "settings").visible, system)
+            compare(findEntry(bar, "terminal-command").visible, offered, system)
+            bar.menuAt(0).close()
+            body.destroy()
+        }
     }
     function findEntry(bar, command) {
         for (let menu = 0; menu < bar.count; ++menu) {
@@ -466,6 +571,125 @@ TestCase {
         verify(isIn(focused(), body.toolbar))
         keyClick(Qt.Key_F6)
         verify(isIn(focused(), body.foldoutPlace.part))
+    }
+
+    // --- Commits that are pulled from the history ---
+
+    Component { id: branchesMaker; BranchesFoldout {} }
+    Component {
+        id: historyMaker
+
+        WindowBody {
+            width: testCase.width
+            height: testCase.height
+            foldouts: ({ "branches": branchesMaker })
+            sidebar: Component { HistoryPane {} }
+        }
+    }
+    function moveOver(item, x, y) {
+        waitForPolish(testCase.Window.window)
+        const at = item.mapToItem(testCase, x, y)
+        mouseMove(testCase, at.x - 2, at.y)
+        mouseMove(testCase, at.x, at.y)
+    }
+    function release(item, x, y) {
+        const at = item.mapToItem(testCase, x, y)
+        mouseRelease(testCase, at.x, at.y)
+        const bundle = findChild(testCase.Window.contentItem, "pulledCommits")
+        tryVerify(() => !bundle?.held)
+        wait(0)
+    }
+    // The third commit, held by the mouse.
+    function pullCommit(body) {
+        const history = findChild(body, "commitList")
+        tryVerify(() => history.view.itemAtIndex(2)?.width > 0)
+        const from = history.view.itemAtIndex(2).mapToItem(testCase, 60, 20)
+        mousePress(testCase, from.x, from.y)
+        for (const by of [10, 20, 30])
+            mouseMove(testCase, from.x + by, from.y)
+        verify(findChild(testCase.Window.contentItem, "pulledCommits").held)
+        return history
+    }
+    // It opens the list, as Commands answers in the app.
+    function openByPulling(body) {
+        moveOver(body.toolbar.branch, 100, 20)
+        tryCompare(Commands, "ran", ["branches"])
+        Commands.asked("branches")
+        const foldout = body.foldoutPlace.current
+        tryVerify(() => foldout.opened)
+        waitForPolish(testCase.Window.window)
+        return foldout
+    }
+    // Where commits went in the history itself.
+    function rearranged(history) { return history.model.asked.filter(what => what.startsWith("before") || what.startsWith("onto")) }
+    function picks() { return CheckedOut.calls.filter(what => what.startsWith("pick")) }
+
+    function test_commits_go_through_the_list_onto_a_branch() {
+        const body = make(historyMaker)
+        const history = pullCommit(body)
+        const foldout = openByPulling(body)
+        const list = findChild(foldout.contentItem, "branchList")
+        const bow = list.view.itemAtIndex(1)
+        moveOver(bow, 60, bow.height / 2)
+        tryVerify(() => findChild(list, "dropMark").visible)
+        release(bow, 60, bow.height / 2)
+        compare(picks(), ["pick refs/heads/bow aaaaaaaa A longer <b>bow</b>"])
+        compare(rearranged(history), [])
+        tryCompare(body.foldoutPlace, "current", null)
+    }
+    function test_commits_that_miss_the_list_change_no_history_data() {
+        return [{ tag: "over the history" }, { tag: "over the filter" }, { tag: "over the pull requests" }]
+    }
+    function test_commits_that_miss_the_list_change_no_history(data) {
+        const body = make(historyMaker)
+        const history = pullCommit(body)
+        const foldout = openByPulling(body)
+        let over = history.view.itemAtIndex(1)
+        if (data.tag === "over the filter")
+            over = findChild(foldout.contentItem, "branchFilter")
+        if (data.tag === "over the pull requests") {
+            foldout.showTab(true)
+            over = findChild(foldout.contentItem, "branchList")
+        }
+        moveOver(over, 60, over.height / 2)
+        wait(0)
+        verify(!findChild(history, "dropMark").visible, "nothing is marked that takes nothing")
+        release(over, 60, over.height / 2)
+        compare([rearranged(history), picks()], [[], []])
+        tryCompare(body.foldoutPlace, "current", null)
+    }
+    function test_commits_over_a_dialog_change_no_history() {
+        const body = make(historyMaker)
+        const history = pullCommit(body)
+        const dialog = body.dialogPlace.open(plainMaker, {}, false)
+        tryVerify(() => dialog.opened)
+        const row = history.view.itemAtIndex(1)
+        moveOver(row, 60, 20)
+        release(row, 60, 20)
+        compare(rearranged(history), [])
+        dialog.close()
+    }
+    function test_esc_in_the_list_ends_the_pull() {
+        const body = make(historyMaker)
+        const history = pullCommit(body)
+        openByPulling(body)
+        keyClick(Qt.Key_Escape)
+        tryCompare(body.foldoutPlace, "current", null)
+        verify(!findChild(testCase.Window.contentItem, "pulledCommits").held)
+        moveOver(body.toolbar.branch, 110, 20)
+        wait(2 * Theme.dragOpenPause)
+        compare(Commands.ran, ["branches"], "it does not open again")
+        release(body.toolbar.branch, 110, 20)
+        compare([rearranged(history), picks()], [[], []])
+    }
+    function test_the_list_goes_with_the_history_the_commits_came_from() {
+        const body = make(historyMaker)
+        pullCommit(body)
+        openByPulling(body)
+        body.sidebar = null
+        tryCompare(body.foldoutPlace, "current", null)
+        mouseRelease(testCase, width / 2, height / 2)
+        compare(picks(), [])
     }
 
     // --- News ---

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtTest
 import AsyaForGit
 
@@ -109,6 +110,40 @@ TestCase {
         keyClick("r")
         keyClick(Qt.Key_Return)
         compare(Repository.calls, ["remove asking 2"])
+    }
+
+    function menuOf(row) {
+        const foldout = open(foldoutMaker)
+        const list = part(foldout, "repositoryList")
+        list.view.forceActiveFocus(Qt.TabFocusReason)
+        list.goTo(row, ListPane.Only)
+        keyClick(Qt.Key_Menu)
+        const find = (name) => findChild(list, name) ?? findChild(testCase.Window.window.contentItem, name)
+        tryVerify(() => find("repositoryBrowser")?.visible)
+        return find
+    }
+    function test_a_repository_is_shown_in_the_browser() {
+        menuOf(1)("repositoryBrowser").click()
+        compare(Repository.calls, ["page 1"])
+    }
+    function test_the_open_one_has_its_settings() {
+        Repository.key = "1"
+        menuOf(1)("repositorySettings").click()
+        compare(Commands.ran, ["repository-settings"])
+    }
+    function test_settings_are_not_those_of_another_one() {
+        Repository.key = "1"
+        const entry = menuOf(1)("repositorySettings")
+        // Another one was opened while the menu was open.
+        Repository.key = "2"
+        entry.click()
+        compare(Commands.ran, [])
+    }
+    function test_what_a_row_can_not_do_says_why() {
+        const find = menuOf(2)
+        verify(!find("repositoryBrowser").enabled && !find("repositorySettings").enabled)
+        compare([find("repositoryBrowser").reason, find("repositorySettings").reason], ["This repository is at no service", "Open it first"])
+        keyClick(Qt.Key_Escape)
     }
 
     // --- Add and create ---

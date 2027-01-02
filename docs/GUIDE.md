@@ -31,8 +31,23 @@ Settings, Accounts. Signing in happens **only in your browser**:
 - **GitHub** shows a code of eight characters, which is copied when you open the browser. Paste it only on the page that opens, and give it to nobody who asks for it.
 - **GitLab and Bitbucket** ask you in the browser whether you allow it. Then you can go back to the app.
 
-The app never asks for a password, an API token or an app password. If something does, it is not this app. The sign-in is kept in the password store of
+The app never asks for your password at a service, an API token or an app password. If something does, it is not this app. The sign-in is kept in the password store of
 your system. If there is none, or it is locked, the sign-in lasts until you close the app, and the app says so.
+
+### With an SSH key
+
+Remotes that begin with `git@` or `ssh://` use the SSH keys of your computer, as in a terminal. What SSH wants to know, it asks in a window:
+
+- **"Connect to this server?"** Your computer does not know the server yet. Compare the fingerprint with the one the server's owner publishes;
+  [GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints), GitLab and Bitbucket have a page for it. Connect only if it is the same.
+- **"Unlock your SSH key"** is for the passphrase you gave the key. "Remember it" keeps it in the password store of your system.
+- A security key has to be touched or needs its PIN, and a server of your own can ask for your password there. GitHub, GitLab and Bitbucket never ask for a password or token this way.
+  At a server where you are signed in, the app passes no password on either: use a key there, or the address that begins with `https`.
+
+Such a window takes keys and clicks only after a moment without any, so that nothing you typed elsewhere ends up in it.
+
+If you close a window that asks something, the answer is no: SSH goes on without it, mostly the push, pull or clone then ends, and your work stays as it is. "Touch your security key" and
+what SSH only has to say have nothing to answer: closing them hides them, and SSH goes on waiting. To stop it, stop the push, pull or clone.
 
 ### A server of your own
 
@@ -63,14 +78,29 @@ permission on the service's own page.
 | --- | --- | --- |
 | one from the internet | File, Clone repository, `Ctrl+Shift+O` | Choose from your repositories or type an address. `owner/name` means GitHub. |
 | a new one | File, New repository, `Ctrl+N` | It begins with a first commit. |
-| one that is on this computer | File, Add local repository, `Ctrl+O` | Nothing in the folder is changed. |
+| one that is on this computer | File, Add local repository, `Ctrl+O` | Nothing in the folder is changed. You can also drop its folder, or a file in it, on the window. |
 
 Clones go to the folder `Git` in your home folder unless you choose another.
+
+Several folders that you drop together all go into the list, and the first one opens. A folder on another computer, `\\nas\boats`, can't be dropped: choose it with File, Add local
+repository. One on a network drive with a letter of its own can.
 
 **"Do you trust this repository?"** A repository can name programs that Git would start: hooks, filters and others. They are listed before any of them runs.
 Your yes counts for exactly these. If one of them changes, you are asked again. Cancel if you don't know where the repository comes from.
 
 **To publish** a repository that is only here, press "Publish repository" in the toolbar. It becomes private unless you choose otherwise.
+
+### From the terminal
+
+`asya-for-git` brings the window to the front, `asya-for-git <folder>` opens a repository, and `asya-for-git https://…` offers to clone one. The terminal is free again at once.
+
+| System | The command |
+| --- | --- |
+| `.deb`, `.rpm` | is there |
+| Flatpak | `flatpak run io.github.dogusp.asya-for-git <folder>` |
+| AppImage | the file itself, with the folder after it |
+| Windows | is there in every terminal that you open after the installation. The installer adds its folder to your `PATH`, and uninstalling takes it out again. If your `PATH` would then be longer than the 2047 letters that Windows' own dialog takes, it is left alone: make room and add `%LOCALAPPDATA%\Programs\asya-for-git\bin` yourself. |
+| macOS | choose "Install the command asya-for-git…" in the menu File once. If it needs an administrator, the app gives you the line for the terminal instead. |
 
 ## Changes and commits
 
@@ -126,8 +156,24 @@ Merge (`Ctrl+Shift+M`), squash and merge (`Ctrl+Shift+H`) and rebase (`Ctrl+Shif
 
 In "History" (`Ctrl+2`), right click a commit to change its message, squash, revert, cherry-pick, tag or reset. `Alt+Up` and `Alt+Down` move it.
 
+A new tag goes to the remote with your next push of a branch that has its commit. While there is nothing else to send, the button for the remote offers the tags that are only here; if
+commits come along that this remote does not have yet, you are asked first. One that was made in the terminal or long ago is sent with "Push the tag" in the menu of its commit.
+
 The last button of the toolbar always names the next step with the remote: fetch, pull, push or publish. After you changed commits that were pushed it says "Force push". That replaces
 commits at the remote; you see which ones first, and it is refused if somebody pushed since. It is not offered over commits of other people that you pulled and then undid here.
+
+## Large files
+
+Services refuse files over about 100 MB, and every version of a large file stays in the history. [Git LFS](https://git-lfs.com) keeps such files beside it. Right click a changed
+file and choose "Keep this file in Git LFS", or all files with its ending, and commit `.gitattributes` with it. This counts from the next commit on: what was committed before stays as it is.
+Other files with that ending that are in the repository already are not changed either, and you are told how many there are. Each goes to Git LFS when you change and commit it the next
+time; until then Git may show one as changed after something only touched it.
+
+Git LFS keeps files whole: if you had chosen only some lines of a file, choose it again. If you have a `pre-push` hook of your own, add the line `git lfs pre-push "$@"` to it first; until
+then the app changes nothing, because the contents would never reach the server. With Husky that is the file `.husky/pre-push`. If your hooks are in a folder outside of `.git`
+(`core.hooksPath`), make a `pre-push` with this line there, and make it executable. Each push from the app sends the contents of large files first, whatever your hooks do; the line is for pushes from the terminal.
+
+"Get large files" in the menu "Repository" fetches those that are missing here. On Linux install the package `git-lfs`; on Windows and macOS it comes with the app.
 
 ## Worktrees
 
@@ -216,6 +262,7 @@ The message says what happened and what became of your work. "Details" has Git's
 | The remote has commits that are not here | Pull first, then push. |
 | The key of an SSH server has changed | Ask whoever runs the server. The app does not accept the new key for you, since somebody could stand in between. |
 | Another program is working in the repository | Wait until it is done. If it crashed, the app shows how old its lock is and can remove it. |
+| A hook, `gpg` or another program is not found, but in a terminal it is | On Linux the app has the `PATH` of your session. What stands only in `~/.bashrc`, as nvm writes it, is not in it: put the line into `~/.profile` or a file in `~/.config/environment.d`, then sign out and in. On a Mac the app asks your shell for its `PATH`, and the log says when that failed; quit the app and start it again after a change. On Windows, start the app again after you changed `PATH`. |
 | The folder of a repository is missing | Find it again, clone it again, or take it from the list. |
 
 To report a problem, use Help, Report a problem. Help, Show logs opens the folder of the log, which by default names none of your files, branches or addresses. The

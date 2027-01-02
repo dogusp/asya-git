@@ -27,7 +27,7 @@ use asya_for_git_store::State as SavedState;
 use asya_for_git_system::single::Request;
 
 use crate::{
-    arrivals,
+    arrivals, asked,
     commands::{CommandId, State},
     desk::{self, News},
     ending, environment,
@@ -377,8 +377,9 @@ fn did_not_open(turn: u64, id: RepositoryId, worktree: Option<PathBuf>, failure:
 }
 
 /// The commands that need nothing but an open repository. What else there is to be asked is decided in `possible.rs`, and for "Find" in `diff`.
-pub(crate) const WITH_ONE: [CommandId; 11] = [
+pub(crate) const WITH_ONE: [CommandId; 12] = [
     CommandId::UpdateSubmodules,
+    CommandId::GetLargeFiles,
     CommandId::BringBack,
     CommandId::RepositorySettings,
     CommandId::Worktrees,
@@ -542,6 +543,9 @@ fn arrived(request: Request) {
 }
 
 /// What the core tells that belongs to no screen. It is said on the core's own threads, which wait, so the rest happens on another.
+///
+/// Every event is named, without a wildcard: a new one has to be given to somebody before this compiles. Nobody would miss one that is heard nowhere,
+/// and the core can be waiting for its answer.
 fn heard(event: &Event) {
     match event {
         Event::TrustNeeded(id) => {
@@ -570,11 +574,25 @@ fn heard(event: &Event) {
             let (id, failure) = (*id, failure.clone());
             desk::spawn(async move {
                 if id.is_none_or(is_open) {
-                    notices::failed_in_background("Something in the background did not work.", &failure, &[]);
+                    if matches!(failure.kind, FailureKind::HostChanged(_)) {
+                        asked::changed_in_background(&failure);
+                    } else {
+                        notices::failed_in_background("Something in the background did not work.", &failure, &[]);
+                    }
                 }
             });
         }
-        _ => {}
+        // In the order in which they are told: the end of a question never overtakes it.
+        Event::Asked { number, repository, about } => asked::ask(*number, *repository, about),
+        Event::AskedNoMore(number) => asked::no_more(*number),
+        // Heard by the objects of the screens, in `initialize` of each in `bridge/`:
+        // - `List`: the list of repositories, the open repository for its name, the remote button;
+        // - `Accounts`: the accounts, and every screen that shows something of a service;
+        // - `Changed`: every screen of a repository, each for its part;
+        // - `Running`: the remote button and the commit box;
+        // - `Cloning`: the cloner, which has the number.
+        // And `News` by `telling.rs`, which has the notifications. It also hears the two about questions.
+        Event::List | Event::Accounts | Event::Changed(..) | Event::Running(_) | Event::Cloning(..) | Event::News(_) => {}
     }
 }
 

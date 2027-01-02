@@ -1,7 +1,8 @@
 import QtQuick
 import AsyaForGit
 
-// A new worktree: a branch in a folder of its own, beside the others. With `moves` the one in the folder `start` gets another folder.
+// A new worktree: a branch in a folder of its own, beside the others. `start` is the branch it begins with, or nothing. With `moves` the one in the
+// folder `start` gets another folder.
 Dialog {
     id: dialog
 
@@ -18,6 +19,9 @@ Dialog {
     problem: form.problem
     Component.onCompleted: {
         form.begin(moves ? "move" : "worktree", start)
+        branch.text = form.usualName
+        if (branch.text.length > 0)
+            form.check(branch.text)
         folder.text = form.usualFolder
     }
 

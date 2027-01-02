@@ -277,6 +277,8 @@ QtObject {
     readonly property int toolbarArrow: scaledTarget(38)
     readonly property int dropLine: 2
     readonly property int dropScrollPause: 80
+    // How long something is held over a button until what it opens comes.
+    readonly property int dragOpenPause: 300
     // How long letters typed in a list belong to one word.
     readonly property int typingPause: 1000
     readonly property int titleCircle: scaledTarget(24)

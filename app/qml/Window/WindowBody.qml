@@ -74,6 +74,120 @@ FocusScope {
             commandAsked(command)
     }
 
+    // Takes folders and files of this computer that are dropped on the window, wherever, and says so while they hang over it. Nothing else is taken: no
+    // text and no address of a browser. Commits that are dragged inside the window have other keys, so their targets never meet this one.
+    //
+    // In a Flatpak Qt asks the portal for the files (`application/vnd.portal.filetransfer`) and gives them here as it does everywhere else.
+    component FolderDrop: DropArea {
+        id: area
+
+        property int corner: 0
+        // What hangs over the window, and how many of it can be opened. It is kept, because some systems give it only once.
+        property string list: ""
+        property int count: 0
+        // All of it is on another computer. It is taken only to say so: the words go on after the drop.
+        property bool elsewhere: false
+        readonly property bool held: count > 0 || elsewhere
+
+        // Something came over the window that it has words for.
+        signal arrived()
+        // For a screen reader.
+        signal said(string text)
+
+        readonly property string title: elsewhere ? "This is on another computer"
+            : count > 1 ? "Drop to add these to your repositories" : "Drop to open the repository"
+        readonly property string hint: elsewhere ? "Choose it with File, Add local repository."
+            : count > 1 ? "The first one opens." : "It goes into your list and stays where it is."
+
+        // Never as a move: then whoever it comes from would delete it.
+        function action(drag: var): int {
+            return drag.supportedActions & Qt.CopyAction ? Qt.CopyAction : drag.supportedActions & Qt.LinkAction ? Qt.LinkAction : Qt.IgnoreAction
+        }
+        function answer(drag: var) {
+            if (held)
+                drag.accept(action(drag))
+            else
+                drag.accepted = false
+        }
+        function look(drag: var) {
+            forget()
+            if (action(drag) !== Qt.IgnoreAction) {
+                list = drag.getDataAsString("text/uri-list")
+                count = Shell.countDropped(list)
+                elsewhere = Shell.isDroppedFromElsewhere(list)
+            }
+            answer(drag)
+            if (!held)
+                return
+            arrived()
+            said(title + ". " + hint)
+        }
+        function take(drop: var) {
+            const taken = held ? list : ""
+            answer(drop)
+            forget()
+            if (taken.length > 0)
+                Shell.openDropped(taken)
+        }
+        function forget() {
+            list = ""
+            count = 0
+            elsewhere = false
+        }
+
+        keys: ["text/uri-list"]
+        onEntered: (drag) => look(drag)
+        onPositionChanged: (drag) => answer(drag)
+        onDropped: (drop) => take(drop)
+        onExited: forget()
+        // A dialog came up while it hung there.
+        onEnabledChanged: if (!enabled) forget()
+
+        Rectangle {
+            objectName: "dropHint"
+            anchors.fill: parent
+            visible: area.held
+            color: Theme.scrim
+            radius: area.corner
+            border.width: Theme.dropLine
+            border.color: Theme.accent
+
+            FloatingSurface {
+                large: true
+                anchors.centerIn: parent
+                width: Math.min(words.implicitWidth + 2 * Theme.space32, parent.width - 2 * Theme.dialogMargin)
+                height: words.implicitHeight + 2 * Theme.space24
+
+                Column {
+                    id: words
+
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width - 2 * Theme.space24)
+                    spacing: Theme.space8
+
+                    Icon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        glyph: "folder"
+                        size: Theme.iconToolbar
+                        color: Theme.accent
+                    }
+                    Label {
+                        objectName: "dropTitle"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        textStyle: Label.Heading
+                        text: area.title
+                    }
+                    Label {
+                        objectName: "dropText"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        tone: Label.Muted
+                        text: area.hint
+                    }
+                }
+            }
+        }
+    }
+
     focus: true
     // Alt alone goes to the menus, wherever the keyboard is.
     Keys.onPressed: (event) => {
@@ -154,6 +268,7 @@ FocusScope {
         height: visible ? implicitHeight : 0
         opened: foldoutsHere.button
         onUsed: (byKey) => body.byKeyboard = byKey
+        onPutAway: foldoutsHere.current?.close()
     }
     BannerPlace {
         id: banner
@@ -213,8 +328,25 @@ FocusScope {
             body.closeRequested()
         }
     }
-    FailureDialog { objectName: "failureDialog" }
-    QuestionDialog { objectName: "questionDialog" }
+    FailureDialog {
+        id: failure
+
+        objectName: "failureDialog"
+    }
+    QuestionDialog {
+        id: question
+
+        objectName: "questionDialog"
+    }
+    // Under a dialog nothing can be used, and nothing can be dropped.
+    FolderDrop {
+        objectName: "folderDrop"
+        anchors.fill: parent
+        corner: body.corner
+        enabled: !dialogsHere.current && !closing.visible && !failure.visible && !question.visible
+        onArrived: foldoutsHere.current?.close()
+        onSaid: (text) => announcer.say(text, false)
+    }
 
     CommandShortcuts {
         objectName: "commandShortcuts"

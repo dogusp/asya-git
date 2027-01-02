@@ -125,6 +125,61 @@ TestCase {
         verify(first.length === 1 && first[0].endsWith("cccccccc"), first)
     }
 
+    function entryOf(pane, row, name) {
+        mouseClick(pane.list.view.itemAtIndex(row), 20, 20, Qt.RightButton)
+        const find = () => findChild(pane, name) ?? findChild(testCase.Window.window.contentItem, name)
+        tryVerify(() => find()?.visible)
+        asked(pane)
+        return find()
+    }
+    function test_a_branch_begins_at_the_commit_of_the_menu() {
+        const pane = make(paneMaker)
+        const entry = entryOf(pane, 2, "menuBranch")
+        verify(entry.enabled)
+        entry.click()
+        compare(asked(pane), ["act branch cccccccc"])
+    }
+    function test_only_the_newest_commit_is_undone_data() {
+        return [
+            { tag: "not pushed", notPushed: true, hasRemote: true, usable: true },
+            { tag: "pushed", notPushed: false, hasRemote: true, usable: false },
+            { tag: "no remote", notPushed: false, hasRemote: false, usable: true }
+        ]
+    }
+    function test_only_the_newest_commit_is_undone(data) {
+        const pane = make(paneMaker)
+        pane.model.setProperty(0, "notPushed", data.notPushed)
+        pane.model.hasRemote = data.hasRemote
+        const entry = entryOf(pane, 0, "menuUndo")
+        compare(entry.enabled, data.usable)
+        if (data.usable) {
+            entry.click()
+            compare(asked(pane), ["act undo aaaaaaaa"])
+        } else {
+            compare(entry.reason, "It is at the remote already. It can be reverted")
+            keyClick(Qt.Key_Escape)
+        }
+    }
+    function test_an_older_commit_is_not_undone() {
+        const pane = make(paneMaker)
+        entryOf(pane, 1, "menuBranch")
+        const undo = findChild(pane, "menuUndo") ?? findChild(testCase.Window.window.contentItem, "menuUndo")
+        verify(!undo.visible)
+        keyClick(Qt.Key_Escape)
+    }
+    function test_a_tag_is_pushed_from_its_commit() {
+        const pane = make(paneMaker)
+        const entry = entryOf(pane, 2, "menuPushTag")
+        verify(entry.enabled && entry.subject.startsWith("v1."))
+        pane.model.hasRemote = false
+        verify(!entry.enabled)
+        compare(entry.reason, "This repository has no remote")
+        pane.model.hasRemote = true
+        const name = entry.subject
+        entry.click()
+        compare(asked(pane), ["push tag " + name])
+    }
+
     function test_commits_are_moved_by_keys() {
         const pane = make(paneMaker)
         mouseClick(pane.list.view.itemAtIndex(1))

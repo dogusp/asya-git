@@ -13,7 +13,8 @@ use asya_for_git_model::{
 };
 
 use crate::{
-    branching, desk, doing,
+    asked, at_service, branching, changing, desk, doing,
+    history::rewriting,
     kept::{self, OfOperation},
     notices,
     open::{self, Spot},
@@ -114,7 +115,7 @@ pub(crate) struct Item {
     pub(crate) is_current: bool,
     pub(crate) ahead: u32,
     pub(crate) behind: u32,
-    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "missing", "locked", "main", "here", "lines", "staged", "page", "again", "failed", "back", "commit", "save".
+    /// What its menu depends on, one word each: "local", "remote", "elsewhere", "default", "online", "missing", "locked", "main", "here", "lines", "staged", "page", "again", "failed", "back", "commit", "save".
     pub(crate) traits: Vec<&'static str>,
     pub(crate) thing: Thing,
 }
@@ -187,13 +188,22 @@ fn folder_name(folder: &Path) -> String {
     folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned()
 }
 
-fn of_branches(BranchList { default, recent, other }: BranchList) -> Vec<Item> {
-    let rows = |group: &'static str, rows: Vec<BranchRow>| rows.into_iter().map(move |row| of_branch(group, row));
+/// `service` is the remote whose service has pages.
+fn of_branches(BranchList { default, recent, other }: BranchList, service: Option<&RemoteName>) -> Vec<Item> {
+    let rows = |group: &'static str, rows: Vec<BranchRow>| rows.into_iter().map(move |row| of_branch(group, row, service));
     let default = rows(DEFAULT, default.into_iter().collect());
     default.chain(rows("Recent branches", recent)).chain(rows("Other branches", other)).collect()
 }
 
-fn of_branch(group: &'static str, row: BranchRow) -> Item {
+/// What the branch is called at this remote. None if it is not there.
+fn name_at(row: &BranchRow, remote: &RemoteName) -> Option<BranchName> {
+    match &row.local {
+        Some(_) => row.upstream.as_ref().filter(|up| up.exists && up.remote == *remote).map(|up| up.branch.clone()),
+        None => row.reference.branch_at(remote),
+    }
+}
+
+fn of_branch(group: &'static str, row: BranchRow, service: Option<&RemoteName>) -> Item {
     let age = std::time::SystemTime::now().duration_since(row.committed).unwrap_or_default();
     let mut notes = vec![doing::ago(age)];
     notes.extend(row.elsewhere.as_deref().map(|folder| format!("in the worktree {}", shown::line(&folder_name(folder)))));
@@ -204,6 +214,7 @@ fn of_branch(group: &'static str, row: BranchRow) -> Item {
     let mut traits = vec![if row.local.is_some() { "local" } else { "remote" }];
     traits.extend(row.elsewhere.is_some().then_some("elsewhere"));
     traits.extend((group == DEFAULT).then_some("default"));
+    traits.extend(service.is_some_and(|remote| name_at(&row, remote).is_some()).then_some("online"));
     let glyph = match (row.is_current, &row.local) {
         (true, _) => "check",
         (false, Some(_)) => "branch",
@@ -408,10 +419,15 @@ async fn tip_of(repo: &Repo, upstream: &Upstream) -> Result<Option<ObjectId>, Fa
     Ok(repo.history(&of).await?.id(0).cloned())
 }
 
+/// The remote that its service goes by.
+fn service(repo: &Repo) -> Option<RemoteName> {
+    repo.remote().map(|remote| remote.name)
+}
+
 /// What is known without asking anybody, so that a foldout is not empty for a moment.
 pub(crate) fn known(of: Of, repo: &Repo) -> Option<Vec<Item>> {
     match of {
-        Of::Branches => repo.known_branches().map(|branches| of_branches(branches.matching(""))),
+        Of::Branches => repo.known_branches().map(|branches| of_branches(branches.matching(""), service(repo).as_ref())),
         Of::Conflicts => Some(conflicts(repo)),
         Of::Pulls | Of::Worktrees | Of::Checks | Of::Operations | Of::Kept => None,
     }
@@ -421,7 +437,7 @@ pub(crate) fn known(of: Of, repo: &Repo) -> Option<Vec<Item>> {
 /// for what is checked out. For what was kept it is the number of the operation.
 pub(crate) async fn read(of: Of, repo: Repo, subject: String) -> Result<(Vec<Item>, bool), Failure> {
     match of {
-        Of::Branches => Ok((of_branches(repo.all_branches().await?.matching("")), false)),
+        Of::Branches => Ok((of_branches(repo.all_branches().await?.matching(""), service(&repo).as_ref()), false)),
         Of::Conflicts => Ok((conflicts(&repo), false)),
         Of::Operations => Ok((kept::operations(&repo).await?, false)),
         Of::Kept => kept::contents(&repo, &subject).await,
@@ -539,7 +555,33 @@ fn act_on_branch(repo: Repo, row: &BranchRow, verb: &str) {
         },
         "delete" => delete(repo, row.clone()),
         "checks" => open::want("checks", row.reference.to_string()),
+        "browser" => {
+            if let Some(name) = service(&repo).and_then(|remote| name_at(row, &remote)) {
+                at_service::show_branch(repo, name);
+            }
+        }
         _ => {}
+    }
+}
+
+/// Cherry-picks commits, the oldest first, to the branch they were dropped on.
+pub(crate) fn cherry_pick(repo: Repo, item: &Item, commits: Vec<ObjectId>) {
+    let Thing::Branch(row) = &item.thing else { return };
+    notices::action_begins();
+    match picks_to(row) {
+        Ok(branch) => rewriting::cherry_pick_to(repo, commits, branch),
+        Err(why) => notices::trouble("The commits were not cherry-picked.", &why),
+    }
+}
+
+/// The branch here that can get copies of commits, or why this one can't.
+fn picks_to(row: &BranchRow) -> Result<BranchName, String> {
+    let name = &row.name;
+    match &row.local {
+        _ if row.is_current => Err(format!("{name} is checked out. Drop them on another branch.")),
+        _ if row.elsewhere.is_some() => Err(format!("{name} is checked out in another worktree.")),
+        Some(branch) => Ok(branch.clone()),
+        None => Err(format!("{name} is only at the remote. Switch to it once, and then it can get them.")),
     }
 }
 
@@ -589,7 +631,8 @@ fn delete_commands(name: &BranchName, leave: Option<&BranchName>, at_remote: Opt
 
 fn delete_words(leave: Option<&BranchName>, unknown: Option<&(RemoteName, Failure)>) -> String {
     let leaves = leave.map(|default| format!("You go to {default} first, and open changes come along."));
-    let stays = unknown.map(|(remote, failure)| format!("At {remote} it stays, as it could not be looked at there: {failure}"));
+    let stays = unknown
+        .map(|(remote, failure)| format!("At {remote} it stays, as it could not be looked at there: {}", asked::of_failure(failure)));
     leaves.into_iter().chain(["Right afterwards that can be taken back.".to_owned()]).chain(stays).collect::<Vec<_>>().join(" ")
 }
 
@@ -718,7 +761,8 @@ fn act_on_conflict(repo: Repo, change: &Change, verb: &str) {
         "theirs" => doing::run_in(repo, Command::SolveWith(path, Side::Theirs)),
         "solved" => doing::run_in(repo, Command::MarkSolved { files: vec![path], anyway: false }),
         "open" => {
-            let (Some(core), Some(file)) = (open::core(), repo.path_of(&path)) else { return };
+            let Some(core) = open::core() else { return };
+            let Some(file) = repo.path_of(&path) else { return notices::trouble(changing::NOT_OPENED, &changing::no_place(&path)) };
             desk::spawn(async move {
                 if let Err(failure) = core.open_in_editor(&file, None).await {
                     notices::failed("The editor could not be opened.", &failure, &[]);
@@ -769,9 +813,9 @@ mod tests {
         let bow = BranchName::new("bow").unwrap();
         let upstream = Upstream { remote: RemoteName::origin(), branch: bow, exists: true, ahead: 2, behind: 1 };
         let row = BranchRow { is_current: true, has_stash: true, upstream: Some(upstream.clone()), ..branch("refs/heads/bow") };
-        let item = of_branch("Recent branches", row);
+        let item = of_branch("Recent branches", row, None);
         assert_eq!(item.spoken(), "bow, checked out now, 2 commits to push, 1 commit to pull, just now · changes put aside");
-        let gone = of_branch("", BranchRow { upstream: Some(Upstream { exists: false, ..upstream }), ..branch("refs/heads/bow") });
+        let gone = of_branch("", BranchRow { upstream: Some(Upstream { exists: false, ..upstream }), ..branch("refs/heads/bow") }, None);
         assert_eq!((gone.ahead, gone.note.as_str()), (0, "just now · deleted at the remote"));
     }
 
@@ -782,7 +826,7 @@ mod tests {
             recent: vec![branch("refs/heads/bow")],
             other: vec![branch("refs/heads/mast"), branch("refs/remotes/origin/sail")],
         };
-        let all = of_branches(list);
+        let all = of_branches(list, None);
         let groups: Vec<_> = all.iter().map(|item| item.group).collect();
         assert_eq!(groups, ["Default branch", "Recent branches", "Other branches", "Other branches"]);
         assert_eq!(all[3].traits, ["remote"]);
@@ -791,6 +835,41 @@ mod tests {
         assert_eq!(find(&all, "refs/heads/bow").map(|item| item.name.as_str()), Some("bow"));
         let twice = [all[1].clone(), all[1].clone()];
         assert_eq!(find(&twice, "refs/heads/bow"), None, "nobody knows which one is meant");
+    }
+
+    #[test]
+    fn a_branch_has_a_page_only_where_it_is() {
+        let origin = RemoteName::origin();
+        let there = |row: BranchRow| of_branch("", row, Some(&origin)).traits.contains(&"online");
+        let follows = |remote: &str, exists| {
+            let upstream = Upstream {
+                remote: RemoteName::new(remote).unwrap(),
+                branch: BranchName::new("sam/bow").unwrap(),
+                exists,
+                ahead: 0,
+                behind: 0,
+            };
+            BranchRow { upstream: Some(upstream), ..branch("refs/heads/bow") }
+        };
+        assert!(there(follows("origin", true)) && there(branch("refs/remotes/origin/bow")));
+        assert_eq!(
+            name_at(&follows("origin", true), &origin).map(|name| name.to_string()).as_deref(),
+            Some("sam/bow"),
+            "as it is called there"
+        );
+        for elsewhere in [follows("origin", false), follows("fork", true), branch("refs/heads/bow"), branch("refs/remotes/fork/bow")] {
+            assert!(!there(elsewhere));
+        }
+    }
+
+    #[test]
+    fn commits_dropped_on_a_branch_go_there_or_it_says_why_not() {
+        let bow = || branch("refs/heads/bow");
+        assert_eq!(picks_to(&bow()).map(|name| name.to_string()), Ok("bow".to_owned()));
+        let why = |row: BranchRow| picks_to(&row).unwrap_err();
+        assert!(why(BranchRow { is_current: true, ..bow() }).contains("is checked out."));
+        assert!(why(BranchRow { elsewhere: Some("/boats/bow".into()), ..bow() }).contains("another worktree"));
+        assert!(why(branch("refs/remotes/origin/bow")).contains("only at the remote"));
     }
 
     #[test]

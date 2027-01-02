@@ -126,6 +126,7 @@ the scrim closes it. The worktree part is always there unless the setting hides 
 | nothing to send or get | Fetch origin | Last fetched 4 minutes ago |
 | behind | Pull origin, with ↓ and the count | Last fetched… |
 | ahead | Push origin, with ↑ and the count | Last fetched… |
+| only tags made here | Push origin | 1 tag is only here, or with the commits that it takes along: 1 tag and 3 commits are only here |
 | both | Pull origin, with both counts | Last fetched… |
 | rewritten, and nothing at the remote is lost but the user's own commits | Force push origin | Last fetched… |
 | branch not there | Publish branch | Publish this branch to GitHub |
@@ -134,7 +135,19 @@ the scrim closes it. The worktree part is always there unless the setting hides 
 | running | Pushing to origin… | progress as a bar and in words |
 | merge or rebase going on | Merging…, disabled | Finish it or give it up first |
 
+A fetch that the app starts by itself shows nothing here and disables nothing: the user did not ask for it, and whatever they press goes first. Only the time below changes once it is through.
+If the service told that it takes no forced push to this branch, that stands below in place of the time.
 An arrow beside it holds the other choices (fetch, force push).
+
+**New tags go along with the next push** (2027-01-02), as in GitHub Desktop: who tags a version wants others to have it, and Git's own push leaves tags out without a word. Git does
+not know which tags a remote has, so the app remembers those made in it until they were sent or deleted. Older ones and those made in the terminal are never sent by themselves, as they
+may be private: "Push the tag" in the menu of their commit does it. For the same reason a tag goes only while it is the very one that was made here: made again in the terminal under its
+name it is forgotten. One that is deleted and taken back waits again. One sentence tells of both: "Published bow with 1 new tag." If the branch went through and a tag did not, that is
+said for itself, and after a refusal "Do not send it" keeps the tag here, or the button would offer it for ever. A push without hooks leaves them out for its tags too.
+A tag takes its commits along, and those can be of a branch that is private. So behind a branch only those tags go that stand in its history, as with `git push --follow-tags`. The
+others wait for a push of their own branch; the button offers them while nothing else is to be sent, says how many commits come along that this remote does not have, and asks
+before it sends them; the answer counts only for what was asked. A commit that only another remote has is not public: one remote may be a company's own. "Push the tag" asks the same. While
+it is not known yet where the branch goes, no tag goes along.
 
 **Changes** (1, 2, 4). Tabs "Changes" and "History". Filter with options (new, changed, deleted, chosen), "Include all", files with check box, path (folder muted) and state. A half
 check box: some lines. Then "Stashed changes" when there are any, the commit box, and for the last commit not pushed yet "Undo".
@@ -162,11 +175,30 @@ files and diff. Several chosen: their joint diff with "3 commits chosen". Compar
 - While a merge or the like waits, the commit button says "Go on with the merge" and "Give it up…" stands under it. As long as a file has a conflict it says "Solve conflicts…" and opens
   their dialog, so the way there is found after a restart too.
 - Ignoring is only offered for files Git doesn't know yet.
+- A click on the box of one of several selected files counts for all of them, as Space does. The menu includes them or leaves them out, and copies all their paths, one a line.
+- **Git LFS** is set up where the file is: "Keep in Git LFS" in its menu, for the file or for its ending, written as the file has it. It changes `.gitattributes` and
+  commits nothing; the banner says that this file goes into the commit too, and how many other files of the repository match but stay as they are. Several files are one step with one
+  banner, done whole or not at all. A file of which only lines were chosen is out of the commit then, and the banner says so. An attribute that counts more, or a `pre-push` of the user
+  that does not call Git LFS or may not run, is told as the reason, and nothing was changed. If hooks are looked for outside of the repository's own folder (`core.hooksPath`), none is
+  written there: the user hears which folder it is and which line belongs there. Links and submodules are not offered it. Every push sends the contents first, with hooks or without, unless the `pre-push` is the
+  very one that Git LFS writes: what another hook does with that line can't be told by reading it, and the server would have notes of files that it never saw. If they can't be sent, the push ends there. "Get large files" (menu Repository) fetches what is missing. Without Git LFS both say that it is missing. The
+  question before a commit with a file over the 100 MB of GitHub offers it too, and no longer asks about files that Git LFS keeps already.
 - Leaving out hooks and the empty commit count for one commit; sign-off stays on until the repository or worktree changes.
 - While amending, what is typed isn't kept over a restart; the draft of the next commit comes back afterwards.
 
 - Alt+Up and Alt+Down move a commit one place. Dropping between rows reorders, dropping onto a row squashes; squashing from the menu joins into the oldest commit. Reset offers
   "Keep the changes" first.
+- "New branch from this commit…" and, for the newest commit while it is not at the remote, "Undo this commit…", which asks like the "Undo" under the commit box. One that was pushed
+  can be reverted instead, and the menu says so.
+- Commits that are held over the branch in the toolbar open its list, as in GitHub Desktop, after a short pause so that it does not flash by; dropped on a branch there they are
+  cherry-picked to it. Dropped on the button itself, a dialog asks for the branch. By keyboard it is "Cherry-pick…" in the menu. Beside the list, or under a dialog, they fall on nothing.
+  If the rows move under a resting pointer, a drop does nothing until it moves: only what the user saw there is meant. Esc ends it and closes the list.
+
+**Dropping a folder on the window** (2027-01-02) opens its repository, wherever it is dropped; a file stands for the folder it lies in. While it hangs there, a scrim with a line in the
+accent covers the window, and a card in the middle says "Drop to open the repository"; for several "Drop to add these to your repositories. The first one opens." A screen reader hears the
+same. What is on another computer is not opened: the card says "This is on another computer. Choose it with File, Add local repository.", and after the drop the line under the toolbar says it again.
+An open foldout closes, since the scrim would lie under it. Under a dialog nothing can be dropped. Text and addresses are not taken: nobody drags those to a Git client on purpose, and "Clone
+repository" has a field for them. By keyboard it is "Add local repository".
 
 ## 4. Foldouts
 
@@ -189,6 +221,13 @@ While a foldout is open the toolbar still works: one click goes to the next one.
 - A branch at the remote is offered for deletion only if it has the same name as the local one: `bow` that follows `origin/main` must never offer to delete `main`.
 - A lock's reason is optional.
 
+**What the menus of the rows have** (2027-01-02):
+- A branch: its page in the browser, if the remote has it, and "Check out in a new worktree…", which begins with its name. One that is only at the remote gets a branch here for it.
+- A repository: its page in the browser, open or not, and "Settings…" for the open one. The settings read and change what Git says of a repository, and one that is not open was not
+  asked about its programs yet, so it has to be opened first.
+- The account of a repository is not in that menu: it is a page of its settings, which shows all accounts and says what is used by itself.
+- Worktrees are not in it either: the toolbar has a part for them that is always there, and GitHub Desktop has them in this menu because it has no such part.
+
 ## 5. Dialogs
 
 One at a time, in the window, over the scrim. Title, content, buttons right with the wanted one last; on macOS the same. `Enter` presses it unless it deletes: then the focus starts on
@@ -210,17 +249,32 @@ The others, in the same form:
 | Discard | the files (the first ten, then "and 12 more"); "They go to the trash"; no trash: says that they are gone for good |
 | Tag | name, message; which ones exist |
 | Reset, undo, amend a pushed commit | what changes, that others may have it, and that it can be taken back |
-| Force push | how many commits at origin are replaced, by whom |
+| Force push | how many commits at origin are replaced, by whom; before that, if the rules of the branch will most likely refuse it, or if the service does not show all of them. In the first case it is asked even if the question was switched off |
 | Commit failed, hook output | which hook, its output as it runs, "Commit without hooks" |
-| Unknown SSH host | host, kind of key, fingerprint to compare; Cancel has the focus. A changed key: no way to accept it here, and why |
-| SSH key passphrase | which key; "Remember it" keeps it in the credential store |
+| Unknown SSH host | host, kind of key, fingerprint to compare and to copy; Cancel has the focus. A changed key is never asked about: the message says that there is no way to accept it here, why, and what to do |
+| SSH key passphrase | which key; hidden; "Remember it", off by default, keeps it in the credential store, and is there only if the key is known for certain |
+| What else SSH asks | the PIN of a security key; to touch it; the user's password at a server; a yes; a server's own question, in a frame so that its words are not taken for ours |
 | No rights to push | fork and go on there |
 | Sign in again | who, where, and that nothing here was lost |
 | Git is missing or old | what is needed, how to get it on this system, "Look again" |
 | About, shortcuts, new version | |
 
-**No dialog has a field for a token, password or key of a user at a service.** Two secrets can be typed: the passphrase of the user's own SSH key, and for an own Bitbucket
-Data Center the application secret its administrator hands out, beside the application id.
+**No dialog has a field for a token, password or key of a user at a service.** Secrets are typed in two places only: what SSH asks for (the passphrase of the user's own key, a PIN,
+the password at a server of their own), and for an own Bitbucket Data Center the application secret its administrator hands out, beside the application id. Where a server
+can have written the question, a warning says that GitHub, GitLab and Bitbucket never ask for a password or token that way. `app/tests/typed_fields.rs` reads all QML for it.
+
+**Decided while the questions of SSH were written** (2027-01-02):
+- One at a time, in the order they came, over whatever is open; a clone's dialog stays under it. Closing one in any way says no.
+- It goes by itself when nobody waits for it any more: the operation ended, or the key was touched.
+- It can open under the user's hands. So it takes no key, no click and no Esc until nothing came for half a second; what came before was meant for something else. Then the keyboard
+  starts in the field for a passphrase or PIN, which stay on this computer, and on Cancel for everything that can go to a server.
+- A password over SSH is never asked for at the public services, nor at the server of an account: that is declined, and the failure says so.
+- A password names the server first. The user's name there stands on a line of its own and is cut, as it comes from the address of a remote and can be made to look like a server.
+- A server that no remote names, and a name with letters outside ASCII, get a hint; the second with its plain form (`xn--…`).
+- Words of `ssh` about a changed key can be written by a server. The server is named, with the way to take its old key out, only if no other server can have said it.
+- The notification says "Git waits for your answer." and no key, user or server: a locked screen shows it too.
+- One for a repository that is not open names it in the first line.
+- While the window is not active, a notification calls, unless notifications are switched off, and the desktop marks the window.
 
 **Decided while these were written** (2027-01-01):
 - Clone: `owner/name` typed as an address means GitHub. Submodules come along. Esc stops a clone that runs.
@@ -254,6 +308,18 @@ Repository settings: remote, ignored files, name and email here, account, fork.
 
 The view options of the diff are on the Appearance page, the warning about long summaries on Prompts (2027-01-01).
 
+"Choose…" beside the Git program opens the system's dialog; what is chosen is tried at once, as if it had been typed (2027-01-02). In a Flatpak the button is not there: Git runs at the
+host, and the dialog would hand over the path of a copy inside the sandbox. The path can be typed.
+
+**Left out on purpose** (2027-01-02):
+- **Checking the spelling.** Qt has no checker. Each system has another one, Linux none that is always there, and a dictionary for every language people write in would have to be shipped
+  and kept up to date. A wrong one that underlines half of a message is worse than none.
+- **Pushing right after every commit.** A commit can be undone and amended freely only until it was pushed, and the app's safety lives from that moment in between. "Push origin" is one press
+  or `Ctrl+P` away.
+- **A choice of title bar.** There is one, which holds the menus and follows the system: its buttons, their side and order, and what a double click does. The bar of the system would
+  take a second row and say nothing new.
+- **Number formats.** Numbers here are short counts, line numbers and sizes, which every region reads alike. Dates, which differ, have their setting.
+
 ## 7. First start
 
 Welcome (8): the three services, or "Continue without signing in". Then name and email for commits, filled from Git if it knows them. Then "Let's get started" (10).
@@ -266,6 +332,7 @@ The welcome comes once and ends with name and email or "Not now".
 - A banner for what just ended, with the way back: "Merged longer-bow into main. **Undo**". It stays until the next action or its ×; screen readers hear it.
 - An error says what happened, what became of the work, and what to do; Git's text is under "Details", which can be copied.
 - Offline: the button says "Offline · last fetched yesterday"; nothing pops up. What runs in the background never shows a dialog.
+- A warning about rules names the branch as the remote calls it. That there may be more rules than the service shows is said only beside those it did show.
 
 **Decided while suggestions and news were written** (2027-01-01):
 - After a discard the banner says that the work is in the trash; its button says "Bring back what was staged", since that is all it can do.
@@ -279,10 +346,10 @@ GitHub Desktop's, with `Cmd` for `Ctrl` on macOS and its usual places there.
 
 | Menu | Entries |
 | --- | --- |
-| File | New repository `Ctrl+N` · Add local repository `Ctrl+O` · Clone repository `Ctrl+Shift+O` · Settings `Ctrl+,` · Exit `Ctrl+Q` |
+| File | New repository `Ctrl+N` · Add local repository `Ctrl+O` · Clone repository `Ctrl+Shift+O` · Settings `Ctrl+,` · Install the command asya-for-git (macOS only) · Exit `Ctrl+Q` |
 | Edit | Undo · Redo · Cut · Copy · Paste · Select all · Find `Ctrl+F` |
 | View | Changes `Ctrl+1` · History `Ctrl+2` · Repositories `Ctrl+T` · Worktrees `Ctrl+Alt+W` · Branches `Ctrl+B` · Go to summary `Ctrl+G` · Stashed changes `Ctrl+H` · Filter changes `Ctrl+L` · Full screen `F11` · Text size `Ctrl+0` `Ctrl++` `Ctrl+-` · Pane wider `Ctrl+9`, narrower `Ctrl+8` |
-| Repository | Push `Ctrl+P` · Pull `Ctrl+Shift+P` · Fetch `Ctrl+Shift+T` · Remove `Ctrl+Backspace` · View at the service `Ctrl+Shift+G` · Terminal ``Ctrl+` `` · Show in folder `Ctrl+Shift+F` · Editor `Ctrl+Shift+A` · Other editor `Ctrl+Shift+Alt+A` · Create issue `Ctrl+I` · New worktree `Ctrl+Shift+W` · Update submodules · Bring something back · Settings |
+| Repository | Push `Ctrl+P` · Pull `Ctrl+Shift+P` · Fetch `Ctrl+Shift+T` · Remove `Ctrl+Backspace` · View at the service `Ctrl+Shift+G` · Terminal ``Ctrl+` `` · Show in folder `Ctrl+Shift+F` · Editor `Ctrl+Shift+A` · Other editor `Ctrl+Shift+Alt+A` · Create issue `Ctrl+I` · New worktree `Ctrl+Shift+W` · Update submodules · Get large files · Bring something back · Settings |
 | Branch | New `Ctrl+Shift+N` · Rename `Ctrl+Shift+R` · Delete `Ctrl+Shift+D` · Discard all `Ctrl+Shift+Backspace` · Stash all `Ctrl+Shift+S` · Update from default `Ctrl+Shift+U` · Compare `Ctrl+Shift+B` · Merge `Ctrl+Shift+M` · Squash and merge `Ctrl+Shift+H` · Rebase `Ctrl+Shift+E` · Compare at the service `Ctrl+Shift+C` · Branch at the service `Ctrl+Alt+B` · Preview pull request `Ctrl+Alt+P` · Create or view pull request `Ctrl+R` |
 | Help | Guide · Shortcuts `F1` · Report a problem · Show logs · About |
 

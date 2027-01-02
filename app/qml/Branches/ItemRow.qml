@@ -18,6 +18,7 @@ ListRow {
 
     function has(word: string): bool { return traits.split(" ").includes(word) }
 
+    identity: key
     implicitHeight: Math.max(Theme.rowWorktree, words.implicitHeight + Theme.space12)
 
     Icon {

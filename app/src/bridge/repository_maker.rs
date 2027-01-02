@@ -11,7 +11,7 @@ use cxx_qt_lib::{QString, QStringList};
 use super::{repository_finder::told, values::texts};
 use crate::{
     adding::{self, Form, IGNORES, LICENCES},
-    asking,
+    asked, asking,
     notices::{self, Banner, Kind},
     open,
 };
@@ -201,7 +201,7 @@ impl qobject::RepositoryMaker {
             if let Ok(Added { id, note }) = answer {
                 open::open(id);
                 if let Some(note) = note {
-                    let why = note.failure.as_ref().map(|failure| format!(" {failure}")).unwrap_or_default();
+                    let why = note.failure.as_ref().map(|failure| format!(" {}", asked::of_failure(failure))).unwrap_or_default();
                     notices::show(Banner::new(Kind::Warning, format!("{}{why}", note.text)));
                 }
                 object.finished();

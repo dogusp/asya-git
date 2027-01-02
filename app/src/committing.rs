@@ -10,7 +10,7 @@ use asya_for_git_model::{
 use asya_for_git_store::Draft;
 
 use crate::{
-    branching,
+    branching, changing,
     doing::{self, files},
     listed,
     notices::{self, Act, Banner, Kind},
@@ -339,8 +339,8 @@ pub(crate) fn button(known: &Known, typed: &Typed) -> Button {
 }
 
 /// What the user should know before the commit, each a sentence.
-/// `says_length`: the user wants to hear of a long summary.
-pub(crate) fn warnings(typed: &Typed, branch: Option<&str>, rules: Option<&Rules>, has_identity: bool, says_length: bool) -> Vec<String> {
+/// `ruled`: what the branch is called at the remote, and what was told of its rules. `says_length`: the user wants to hear of a long summary.
+pub(crate) fn warnings(typed: &Typed, ruled: Option<(&str, &Rules)>, has_identity: bool, says_length: bool) -> Vec<String> {
     let mut all = Vec::new();
     let length = typed.summary.chars().count();
     if says_length && length > LONG {
@@ -349,7 +349,8 @@ pub(crate) fn warnings(typed: &Typed, branch: Option<&str>, rules: Option<&Rules
     if [&typed.summary, &typed.description].into_iter().any(|text| text.chars().any(|c| is_hidden(c) && !matches!(c, '\n' | '\t'))) {
         all.push("The message has characters in it that can't be seen.".into());
     }
-    if let (Some(rules), Some(branch)) = (rules, branch) {
+    if let Some((branch, rules)) = ruled {
+        let before = all.len();
         if rules.protected || rules.needs_pull_request {
             all.push(format!("{branch} is protected, so these commits can't be pushed to it. Make a branch for them."));
         }
@@ -357,6 +358,10 @@ pub(crate) fn warnings(typed: &Typed, branch: Option<&str>, rules: Option<&Rules
             all.push(format!("{branch} takes only signed commits."));
         }
         all.extend(rules.others.iter().map(|rule| format!("A rule of {branch}: {rule}")));
+        // Where nothing at all was told this would stand at every commit, and say nothing that helps.
+        if rules.is_partial && all.len() > before {
+            all.push(format!("{branch} may have more rules. The service does not show you all of them."));
+        }
     }
     if !has_identity {
         all.push("Git does not know your name and email yet. Every commit needs them.".into());
@@ -433,7 +438,7 @@ pub(crate) fn question_of_hidden(hidden: usize, go_on: impl Fn() + Send + Sync +
         .with_never_again(|settings| settings.prompts.commit_hidden_files = false)
 }
 
-/// The chosen files that the service would refuse for their size. It looks at the disk: not on Qt's thread.
+/// The chosen files that are over what the service takes, those that Git LFS keeps too. It looks at the disk: not on Qt's thread.
 pub(crate) fn too_large(repo: &Repo, known: &Known) -> Vec<RepoPath> {
     if repo.account().is_none_or(|account| account.service != ServiceKind::GitHub) {
         return Vec::new();
@@ -445,10 +450,19 @@ pub(crate) fn too_large(repo: &Repo, known: &Known) -> Vec<RepoPath> {
     known.changes.iter().flat_map(|changes| chosen(changes)).filter(is_large).map(|change| change.path).collect()
 }
 
-pub(crate) fn question_of_large(large: &[RepoPath], go_on: impl Fn() + Send + Sync + 'static) -> Question {
-    let text = "GitHub refuses files over 100 MB, so a push with them would fail. If Git LFS keeps them, all is well.";
+/// Without those that Git LFS keeps: the service gets only a note of them. If nobody can tell, it is asked about them.
+pub(crate) async fn without_kept(repo: &Repo, mut large: Vec<RepoPath>) -> Vec<RepoPath> {
+    let kept = repo.kept_in_lfs(&large).await.unwrap_or_default();
+    large.retain(|path| !kept.contains(path));
+    large
+}
+
+pub(crate) fn question_of_large(repo: &Repo, large: &[RepoPath], go_on: impl Fn() + Send + Sync + 'static) -> Question {
+    let text = "GitHub refuses files over 100 MB, so a push with them would fail. Git LFS can keep them beside the repository.";
+    let (words, keep) = changing::way_into_lfs(repo, large);
     Question::new(format!("Commit {} over 100 MB?", files(large.len())), text)
         .about(large.iter().map(ToString::to_string))
+        .way(words, keep)
         .way("Commit anyway", go_on)
 }
 
@@ -725,20 +739,18 @@ mod tests {
 
     #[test]
     fn it_warns_of_what_comes_to_light_later() {
-        assert!(warnings(&typed(&"a".repeat(72)), None, None, true, true).is_empty());
-        assert_eq!(warnings(&typed(&"a".repeat(73)), None, None, true, true).len(), 1);
-        assert!(warnings(&typed(&"a".repeat(73)), None, None, true, false).is_empty(), "the setting is off");
-        assert_eq!(warnings(&typed("bow\u{202e}"), None, None, false, true).len(), 2);
-        let rules = Rules {
-            protected: true,
-            needs_pull_request: false,
-            needs_signature: false,
-            no_force_push: false,
-            others: vec!["names in small letters".into()],
-            is_partial: false,
-        };
-        let told = warnings(&typed(""), Some("main"), Some(&rules), true, true);
+        assert!(warnings(&typed(&"a".repeat(72)), None, true, true).is_empty());
+        assert_eq!(warnings(&typed(&"a".repeat(73)), None, true, true).len(), 1);
+        assert!(warnings(&typed(&"a".repeat(73)), None, true, false).is_empty(), "the setting is off");
+        assert_eq!(warnings(&typed("bow\u{202e}"), None, false, true).len(), 2);
+        let of = |rules: &Rules| warnings(&typed(""), Some(("main", rules)), true, true);
+        let rules = Rules { protected: true, others: vec!["names in small letters".into()], ..Rules::default() };
+        let told = of(&rules);
         assert!(told.len() == 2 && told[0].starts_with("main is protected"), "{told:?}");
+        let told = of(&Rules { is_partial: true, ..rules });
+        assert!(told.len() == 3 && told[2].starts_with("main may have more rules"), "{told:?}");
+        // A forced push is no matter of a commit, and that rules are kept back alone is none either.
+        assert!(of(&Rules { is_partial: true, no_force_push: true, ..Rules::default() }).is_empty());
     }
 
     #[test]

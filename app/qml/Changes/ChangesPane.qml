@@ -9,7 +9,14 @@ FocusScope {
     id: pane
 
     readonly property bool clean: ChangeList.ready && ChangeList.clean
+    readonly property string whyNotLarge: "Git LFS keeps only files that are there, and no submodules"
 
+    // Nothing is copied over what is there if no path could be: that is told.
+    function copyPaths(whole: bool) {
+        const lines = ChangeList.paths(whole)
+        if (lines.length > 0)
+            Shell.copy(lines)
+    }
     function focusFilter() {
         search.input.forceActiveFocus(Qt.ShortcutFocusReason)
         search.selectAll()
@@ -164,6 +171,21 @@ FocusScope {
             }
             MenuSeparator {}
             MenuItem {
+                objectName: "menuInclude"
+                text: ChangeList.menuCount > 1 ? "Include these files" : "Include this file"
+                enabled: ChangeList.menuCount > 0 && ChangeList.menuTick !== CheckBox.On
+                reason: ChangeList.menuCount > 1 ? "All of them are included" : "It is included"
+                onTriggered: ChangeList.includeThose(true)
+            }
+            MenuItem {
+                objectName: "menuExclude"
+                text: ChangeList.menuCount > 1 ? "Leave these files out" : "Leave this file out"
+                enabled: ChangeList.menuCount > 0 && ChangeList.menuTick !== CheckBox.Off
+                reason: ChangeList.menuCount > 1 ? "None of them is included" : "It is not included"
+                onTriggered: ChangeList.includeThose(false)
+            }
+            MenuSeparator {}
+            MenuItem {
                 objectName: "menuIgnore"
                 text: ChangeList.menuCount > 1 ? "Ignore these files" : "Ignore this file"
                 enabled: ChangeList.canIgnore
@@ -181,12 +203,27 @@ FocusScope {
                 text: "Ignore all files with the ending"
                 subject: ChangeList.ending.length > 0 ? "." + ChangeList.ending : ""
                 enabled: ChangeList.canIgnore && ChangeList.menuCount === 1 && ChangeList.ending.length > 0
-                reason: ChangeList.canIgnore ? "Its name has no ending" : "Git knows it already, so ignoring it would change nothing"
+                reason: ChangeList.canIgnore ? "Its name has no ending, or one that can't be shown" : "Git knows it already, so ignoring it would change nothing"
                 onTriggered: ChangeList.ignore("ending")
             }
+            MenuItem {
+                objectName: "menuKeepLarge"
+                text: ChangeList.menuCount > 1 ? "Keep these files in Git LFS" : "Keep this file in Git LFS"
+                enabled: ChangeList.canKeepLarge
+                reason: pane.whyNotLarge
+                onTriggered: ChangeList.keepLarge("files")
+            }
+            MenuItem {
+                objectName: "menuKeepEnding"
+                text: "Keep in Git LFS all files with the ending"
+                subject: ChangeList.ending.length > 0 ? "." + ChangeList.ending : ""
+                enabled: ChangeList.canKeepLarge && ChangeList.menuCount === 1 && ChangeList.ending.length > 0
+                reason: !ChangeList.canKeepLarge ? pane.whyNotLarge : ChangeList.menuCount > 1 ? "Choose one file" : "Its name has no ending, or one that can't be shown"
+                onTriggered: ChangeList.keepLarge("ending")
+            }
             MenuSeparator {}
-            MenuItem { text: "Copy the path"; enabled: ChangeList.menuCount === 1; reason: "Choose one file"; onTriggered: Shell.copy(Repository.folder + "/" + ChangeList.path) }
-            MenuItem { text: "Copy the path in the repository"; enabled: ChangeList.menuCount === 1; reason: "Choose one file"; onTriggered: Shell.copy(ChangeList.path) }
+            MenuItem { objectName: "menuCopyPath"; text: ChangeList.menuCount > 1 ? "Copy the paths" : "Copy the path"; enabled: ChangeList.menuCount > 0; onTriggered: pane.copyPaths(true) }
+            MenuItem { objectName: "menuCopyInside"; text: ChangeList.menuCount > 1 ? "Copy the paths in the repository" : "Copy the path in the repository"; enabled: ChangeList.menuCount > 0; onTriggered: pane.copyPaths(false) }
             MenuSeparator {}
             MenuItem {
                 text: "Open in the editor"

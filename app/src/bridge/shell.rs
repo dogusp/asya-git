@@ -1,5 +1,5 @@
-//! `Shell`: the few things that belong to no screen: the clipboard, what a screen reader is to say, the end of the app, and why it could not
-//! start.
+//! `Shell`: the few things that belong to no screen: the clipboard, what is dropped on the window, what a screen reader is to say, the end of the app,
+//! and why it could not start.
 
 use core::pin::Pin;
 use std::sync::OnceLock;
@@ -9,6 +9,7 @@ use cxx_qt_lib::{QString, QStringList};
 
 use super::values::texts;
 use crate::{
+    arrivals,
     desk::{self, News},
     running,
 };
@@ -48,6 +49,18 @@ pub mod qobject {
         /// Puts a text into the clipboard.
         #[qinvokable]
         fn copy(self: &Shell, text: &QString);
+
+        /// How many folders and files of this computer hang over the window. `list` is their `text/uri-list`.
+        #[qinvokable]
+        fn count_dropped(self: &Shell, list: &QString) -> i32;
+
+        /// Whether all that hangs there is on another computer, so that it can't be opened by dropping it.
+        #[qinvokable]
+        fn is_dropped_from_elsewhere(self: &Shell, list: &QString) -> bool;
+
+        /// Opens them, and says what it did not open.
+        #[qinvokable]
+        fn open_dropped(self: &Shell, list: &QString);
 
         /// Whether the window may close now: nothing writes. `running` says what does.
         #[qinvokable]
@@ -121,6 +134,18 @@ impl qobject::Shell {
 
     fn copy(&self, text: &QString) {
         qobject::copy_text(text);
+    }
+
+    fn count_dropped(&self, list: &QString) -> i32 {
+        i32::try_from(arrivals::count_dropped(&list.to_string())).unwrap_or(i32::MAX)
+    }
+
+    fn is_dropped_from_elsewhere(&self, list: &QString) -> bool {
+        arrivals::is_dropped_from_elsewhere(&list.to_string())
+    }
+
+    fn open_dropped(&self, list: &QString) {
+        arrivals::open_dropped(&list.to_string());
     }
 }
 

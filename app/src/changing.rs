@@ -8,7 +8,7 @@ use std::{
 };
 
 use asya_for_git_core::{ChangeRow, Command, DiffView, Ignored, Repo, Tick};
-use asya_for_git_model::{ChangeKind, DiffContent, LineKind, RepoPath};
+use asya_for_git_model::{ChangeKind, DiffContent, LineKind, RepoPath, is_hidden};
 
 use crate::{
     commands::{CommandId, Handler, Table},
@@ -19,6 +19,10 @@ use crate::{
     rows, shown,
     system::TRASH,
 };
+
+/// What stands over the reason.
+pub(crate) const NOT_OPENED: &str = "The file could not be opened.";
+const NOT_SHOWN: &str = "The file could not be shown.";
 
 /// So many letters of a line are enough to know it again.
 const LINE_SAID: usize = 120;
@@ -182,11 +186,14 @@ impl Selected {
 pub(crate) struct ForMenu {
     pub(crate) paths: Vec<RepoPath>,
     /// Of the first one.
-    pub(crate) path: String,
     pub(crate) folder: String,
     pub(crate) ending: String,
     /// What Git knows stays known to it, whatever is ignored.
     pub(crate) can_ignore: bool,
+    /// Git LFS can keep them: they are there, and files of this repository.
+    pub(crate) can_keep_large: bool,
+    /// How many of them go into the commit, as one box would show it.
+    pub(crate) tick: Option<Tick>,
     pub(crate) can_open: bool,
 }
 
@@ -194,14 +201,26 @@ impl ForMenu {
     pub(crate) fn new(rows: Vec<ChangeRow>) -> Self {
         let first = rows.first();
         Self {
-            path: first.map(|change| change.path.to_string()).unwrap_or_default(),
             folder: first.and_then(|change| folder(&change.path)).map(|folder| folder.to_string()).unwrap_or_default(),
-            ending: first.and_then(|change| change.path.extension()).map(|ending| shown::line(&ending)).unwrap_or_default(),
+            ending: first.and_then(|change| ending(&change.path)).unwrap_or_default(),
             can_ignore: !rows.is_empty() && rows.iter().all(|change| change.is_untracked),
+            can_keep_large: !rows.is_empty() && rows.iter().all(|change| can_open(change) && change.submodule.is_none()),
+            tick: joint_tick(&rows),
             can_open: matches!(rows.as_slice(), [one] if can_open(one)),
             paths: rows.into_iter().map(|change| change.path).collect(),
         }
     }
+
+    /// Git LFS keeps only files. The list does not tell links from them, the disk does.
+    pub(crate) fn look_for_links(&mut self, is_link: impl Fn(&RepoPath) -> bool) {
+        self.can_keep_large &= !self.paths.iter().any(is_link);
+    }
+}
+
+/// What one box for all of these shows. None for none.
+fn joint_tick(rows: &[ChangeRow]) -> Option<Tick> {
+    let first = rows.first()?.tick;
+    Some(if rows.iter().all(|change| change.tick == first) { first } else { Tick::Some })
 }
 
 pub(crate) fn can_open(change: &ChangeRow) -> bool {
@@ -261,7 +280,19 @@ pub(crate) fn folder(path: &RepoPath) -> Option<RepoPath> {
     RepoPath::new(&bytes[..end]).ok()
 }
 
-/// What of these files is ignored from now on.
+/// What stands after the last dot of the name, as it is written: for Git `.PSD` is another ending than `.psd`. Every sign can be in it, a space and those of
+/// a pattern too: the engine writes them so that they stand for themselves. None for `.gitignore`, for a name without a dot, for a sentence that goes on after
+/// one, and for what can't be shown as it is.
+pub(crate) fn ending(path: &RepoPath) -> Option<String> {
+    let bytes = path.as_bytes();
+    let name = &bytes[bytes.iter().rposition(|byte| *byte == b'/').map_or(0, |slash| slash + 1)..];
+    let dot = name.iter().rposition(|byte| *byte == b'.').filter(|dot| *dot > 0)?;
+    let ending = std::str::from_utf8(&name[dot + 1..]).ok()?;
+    let is_shown = !ending.is_empty() && !ending.starts_with(' ') && !ending.chars().any(is_hidden);
+    is_shown.then(|| ending.to_owned())
+}
+
+/// What of these files is ignored from now on, or kept in Git LFS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ignore {
     Files,
@@ -273,8 +304,112 @@ pub(crate) fn ignored(paths: &[RepoPath], what: Ignore) -> Vec<Ignored> {
     match what {
         Ignore::Files => paths.iter().cloned().map(Ignored::File).collect(),
         Ignore::Folder => paths.first().and_then(folder).map(Ignored::Folder).into_iter().collect(),
-        Ignore::Ending => paths.first().and_then(RepoPath::extension).map(Ignored::Ending).into_iter().collect(),
+        Ignore::Ending => paths.first().and_then(ending).map(Ignored::Ending).into_iter().collect(),
     }
+}
+
+/// Lets Git LFS keep these from now on. `paths` are those that the user looks at.
+pub(crate) fn keep_large(repo: Repo, what: Vec<Ignored>, paths: &[RepoPath]) {
+    if !what.is_empty() {
+        let files = meant(&what, paths);
+        doing::run_in(repo, Command::TrackLargeFiles { what, files });
+    }
+}
+
+/// Those of these files that this is about. Of several files only the first one's ending is chosen.
+fn meant(what: &[Ignored], paths: &[RepoPath]) -> Vec<RepoPath> {
+    let is_meant = |path: &&RepoPath| {
+        what.iter().any(|what| match what {
+            Ignored::File(file) => file == *path,
+            Ignored::Folder(_) => false,
+            Ignored::Ending(wanted) => ending(path).as_ref() == Some(wanted),
+        })
+    };
+    paths.iter().filter(is_meant).cloned().collect()
+}
+
+/// The way out of files that are too large for the service: the words of its button, and what it does. They are not committed then: what Git LFS keeps
+/// is written in `.gitattributes`, which the user sees in the list and commits with them.
+pub(crate) fn way_into_lfs(repo: &Repo, large: &[RepoPath]) -> (String, impl Fn() + Send + Sync + 'static) {
+    let (repo, kinds, large) = (repo.clone(), large_kinds(large), large.to_vec());
+    (words_of_large(&kinds), move || keep_large(repo.clone(), kinds.clone(), &large))
+}
+
+/// What Git LFS has to keep so that none of these files is too large for the service: each ending once, and a file without one by its name.
+fn large_kinds(paths: &[RepoPath]) -> Vec<Ignored> {
+    let mut kinds = Vec::new();
+    for path in paths {
+        let kind = ending(path).map_or_else(|| Ignored::File(path.clone()), Ignored::Ending);
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
+}
+
+fn words_of_large(kinds: &[Ignored]) -> String {
+    match kinds {
+        [Ignored::Ending(ending)] => format!("Keep .{ending} files in Git LFS"),
+        [_] => "Keep it in Git LFS".to_owned(),
+        _ => "Keep files like these in Git LFS".to_owned(),
+    }
+}
+
+/// Why [`Repo::path_of`] knows no place for a file.
+pub(crate) fn no_place(path: &RepoPath) -> String {
+    format!(
+        "This system can't have a file with the name {}, or a folder on the way to it is a link that leads elsewhere. So it has no place on this computer.",
+        shown::line(&path.to_string())
+    )
+}
+
+/// The paths of files, one a line: in the repository, or whole as the system writes them. One that has no place on this computer or is no text is left out, and
+/// that is said.
+pub(crate) fn lines_of_paths(repo: &Repo, paths: &[RepoPath], is_whole: bool) -> String {
+    let line = |path: &RepoPath| {
+        if is_whole {
+            text_of(path, repo.path_of(path).ok_or_else(|| no_place(path))?.to_str())
+        } else {
+            text_of(path, str::from_utf8(path.as_bytes()).ok())
+        }
+    };
+    let (lines, trouble) = copied(paths.iter().map(line).collect());
+    if let Some((title, text)) = trouble {
+        notices::trouble(title, &text);
+    }
+    lines
+}
+
+/// The path as text, or why it can't be copied as one line: another name in its place would be a wrong one.
+fn text_of(path: &RepoPath, text: Option<&str>) -> Result<String, String> {
+    let text = text.filter(|text| !text.contains(char::is_control));
+    text.map(str::to_owned).ok_or_else(|| format!("The name {} can't be written as one line of text.", shown::line(&path.to_string())))
+}
+
+/// The lines, and what is said of those that were left out.
+fn copied(all: Vec<Result<String, String>>) -> (String, Option<(&'static str, String)>) {
+    let count = all.len();
+    let (mut lines, mut reasons) = (Vec::new(), Vec::new());
+    for one in all {
+        match one {
+            Ok(line) => lines.push(line),
+            Err(reason) => reasons.push(reason),
+        }
+    }
+    let title = match (count, lines.len()) {
+        (1, _) => "The path was not copied.",
+        (_, 0) => "The paths were not copied.",
+        _ => "Not every path was copied.",
+    };
+    let trouble = match (count, reasons.as_slice()) {
+        (_, []) => None,
+        (1, [reason]) => Some((title, reason.clone())),
+        (_, [first, ..]) => {
+            let left = reasons.len();
+            Some((title, format!("{left} of {count} {} left out. {first}", if left == 1 { "was" } else { "were" })))
+        }
+    };
+    (lines.join("\n"), trouble)
 }
 
 /// Discards the changes of these files, after the question if the settings want it. Whole repositories among them are always asked about, by name.
@@ -412,19 +547,22 @@ pub(crate) enum Outside {
 }
 
 pub(crate) fn open_outside(repo: &Repo, path: &RepoPath, program: Outside) {
-    let (Some(core), Some(path)) = (open::core(), repo.path_of(path)) else { return };
+    let Some(core) = open::core() else { return };
+    let Some(path) = repo.path_of(path) else {
+        return notices::trouble(if program == Outside::Folder { NOT_SHOWN } else { NOT_OPENED }, &no_place(path));
+    };
     desk::spawn(async move {
         let path: PathBuf = path;
         let (answer, title) = match program {
             Outside::Editor => (core.open_in_editor(&path, None).await, "The editor could not be opened."),
-            Outside::Folder => (core.show_in_folder(&path, None).await, "The file could not be shown."),
+            Outside::Folder => (core.show_in_folder(&path, None).await, NOT_SHOWN),
             Outside::Usual => {
                 let answer = core.open_file(&path, None).await;
                 if matches!(answer, Ok(false)) {
                     let text = "It is a program, and opening it would run it. Its folder is shown instead.";
                     notices::trouble("The file was not opened.", text);
                 }
-                (answer.map(|_| ()), "The file could not be opened.")
+                (answer.map(|_| ()), NOT_OPENED)
             }
         };
         if let Err(failure) = answer {
@@ -456,6 +594,12 @@ mod tests {
 
     fn paths(names: &[&str]) -> Vec<RepoPath> {
         names.iter().map(|name| RepoPath::new(*name).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_file_without_a_place_is_named_as_it_can_be_read() {
+        let text = no_place(&paths(&["sails/bow\u{202e}txt. "])[0]);
+        assert!(text.contains("sails/bow\\u{202e}txt. ,") && !text.contains('\u{202e}'), "{text}");
     }
 
     fn list(names: &[&str]) -> Listed {
@@ -523,13 +667,74 @@ mod tests {
         selected.keep(&list(&["hull.rs"]));
         assert_eq!(selected.only().unwrap().to_string(), "hull.rs");
         assert_eq!(menu.paths, [new.path.clone()]);
-        assert_eq!((menu.path.as_str(), menu.folder.as_str(), menu.ending.as_str()), ("src/bow.rs", "src", "rs"));
-        assert!(menu.can_ignore && menu.can_open);
+        assert_eq!((menu.folder.as_str(), menu.ending.as_str()), ("src", "rs"));
+        assert!(menu.can_ignore && menu.can_open && menu.can_keep_large);
         let both = ForMenu::new(vec![new.clone(), change("", "hull.rs")]);
-        assert!(!both.can_ignore && !both.can_open && both.paths.len() == 2);
+        assert!(!both.can_ignore && !both.can_open && both.can_keep_large && both.paths.len() == 2);
         new.kind = ChangeKind::Deleted;
-        assert!(!ForMenu::new(vec![new]).can_open);
+        let gone = ForMenu::new(vec![new]);
+        assert!(!gone.can_open && !gone.can_keep_large);
         assert!(ForMenu::new(Vec::new()) == ForMenu::default(), "for none nothing can be done");
+        let mut linked = both.clone();
+        linked.look_for_links(|_| false);
+        assert_eq!(linked, both);
+        linked.look_for_links(|path| path.to_string() == "hull.rs");
+        assert!(!linked.can_keep_large && linked.paths == both.paths);
+    }
+
+    #[test]
+    fn the_menu_says_whether_its_files_are_included() {
+        let with = |ticks: &[Tick]| ForMenu::new(ticks.iter().map(|tick| ChangeRow { tick: *tick, ..change("", "bow.rs") }).collect()).tick;
+        assert_eq!([with(&[]), with(&[Tick::All, Tick::All])], [None, Some(Tick::All)]);
+        assert_eq!(with(&[Tick::Nothing, Tick::Nothing]), Some(Tick::Nothing));
+        assert_eq!([with(&[Tick::All, Tick::Nothing]), with(&[Tick::Some])], [Some(Tick::Some), Some(Tick::Some)]);
+    }
+
+    #[test]
+    fn an_ending_is_taken_as_it_is_written_and_never_as_a_pattern() {
+        let of = |path: &str| ending(&RepoPath::new(path).unwrap());
+        assert_eq!(of("art/Bow.PSD").as_deref(), Some("PSD"));
+        assert_eq!(of("a.tar.gz").as_deref(), Some("gz"));
+        assert_eq!(of("gemi.\u{15f}").as_deref(), Some("\u{15f}"));
+        for none in [".gitignore", "LICENSE", "a.b/c", "bow.", "Mr. Bow", "bow.\u{202e}gpj", "bow.a\nb"] {
+            assert_eq!(of(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn what_can_not_be_copied_is_counted() {
+        let ok = |text: &str| Ok(text.to_owned());
+        let no = |text: &str| Err(text.to_owned());
+        assert_eq!(copied(vec![ok("/a"), ok("/b")]), ("/a\n/b".to_owned(), None));
+        assert_eq!(copied(vec![no("No place.")]), (String::new(), Some(("The path was not copied.", "No place.".to_owned()))));
+        let (lines, trouble) = copied(vec![ok("/a"), no("No place."), no("No text.")]);
+        assert_eq!((lines.as_str(), trouble), ("/a", Some(("Not every path was copied.", "2 of 3 were left out. No place.".to_owned()))));
+        assert_eq!(copied(vec![no("No place."), no("No text.")]).1.unwrap().0, "The paths were not copied.");
+    }
+
+    #[test]
+    fn only_text_of_one_line_is_copied() {
+        let of = |name: &[u8]| {
+            let path = RepoPath::new(name).unwrap();
+            text_of(&path, str::from_utf8(path.as_bytes()).ok())
+        };
+        assert_eq!(of("sails/bow ş.txt".as_bytes()), Ok("sails/bow ş.txt".to_owned()));
+        for name in [&b"caf\xe9.txt"[..], b"bow\nrm -r keel"] {
+            let reason = of(name).unwrap_err();
+            assert!(reason.contains("can't be written as one line of text") && !reason.contains('\n'), "{reason}");
+        }
+    }
+
+    #[test]
+    fn git_lfs_keeps_each_kind_once() {
+        let kinds = large_kinds(&paths(&["a/bow.psd", "sail.psd", "raft", "mast.zip"]));
+        let raft = Ignored::File(RepoPath::new("raft").unwrap());
+        assert_eq!(kinds, [Ignored::Ending("psd".into()), raft.clone(), Ignored::Ending("zip".into())]);
+        assert_eq!(words_of_large(&kinds), "Keep files like these in Git LFS");
+        assert_eq!(words_of_large(&kinds[..1]), "Keep .psd files in Git LFS");
+        assert_eq!(words_of_large(&[raft]), "Keep it in Git LFS");
+        let all = paths(&["a/bow.psd", "sail.PSD", "raft", "a/raft", "mast.zip"]);
+        assert_eq!(meant(&kinds[..2], &all), paths(&["a/bow.psd", "raft"]));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The system's own dialog for choosing a folder. A folder can always be typed as well, so a system without one only lacks the button.
+//! The system's own dialog for choosing a folder or a program. Both can always be typed as well, so a system without one only lacks the button.
 
 use std::{
     path::PathBuf,
@@ -8,15 +8,22 @@ use std::{
 use tokio::sync::oneshot;
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::folder;
+pub(crate) use linux::ask;
 #[cfg(not(target_os = "linux"))]
-pub(crate) use other::folder;
+pub(crate) use other::ask;
 
-/// The folder, none if the user chose none, or why there is no dialog.
+/// What is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    Folder,
+    Program,
+}
+
+/// What was chosen, none if the user chose nothing, or why there is no dialog.
 pub(crate) type Answer = Result<Option<PathBuf>, String>;
 
-/// Opens the dialog of Windows or macOS with a number, a title and a folder to begin at. False if there is none.
-pub(crate) type Open = fn(i32, &str, &str) -> bool;
+/// Opens the dialog of Windows or macOS with a number, what is wanted, a title and a folder to begin at. False if there is none.
+pub(crate) type Open = fn(i32, Wanted, &str, &str) -> bool;
 
 /// The number of a dialog, and who waits for it.
 type Asked = (i32, oneshot::Sender<Answer>);
@@ -58,16 +65,16 @@ mod linux {
     use futures_util::StreamExt as _;
     use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
-    use super::{Answer, Open};
+    use super::{Answer, Open, Wanted};
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
 
     /// Asks the user. None if they chose none.
-    pub(crate) async fn folder(_: Open, title: String, start: PathBuf) -> Answer {
-        ask(&title, &start).await.map_err(|error| error.to_string())
+    pub(crate) async fn ask(_: Open, wanted: Wanted, title: String, start: PathBuf) -> Answer {
+        ask_portal(wanted, &title, &start).await.map_err(|error| error.to_string())
     }
 
-    async fn ask(title: &str, start: &Path) -> zbus::Result<Option<PathBuf>> {
+    async fn ask_portal(wanted: Wanted, title: &str, start: &Path) -> zbus::Result<Option<PathBuf>> {
         static LAST: AtomicU32 = AtomicU32::new(0);
         let bus = Connection::session().await?;
         let token = format!("asya_for_git_{}", LAST.fetch_add(1, Ordering::Relaxed));
@@ -81,7 +88,7 @@ mod linux {
         folder.push(0);
         let options: HashMap<&str, Variant<'_>> = HashMap::from([
             ("handle_token", Variant::from(token.as_str())),
-            ("directory", Variant::from(true)),
+            ("directory", Variant::from(wanted == Wanted::Folder)),
             ("modal", Variant::from(true)),
             ("current_folder", Variant::from(folder)),
         ]);
@@ -95,7 +102,7 @@ mod linux {
         Ok(chosen.first().and_then(|uri| path_of(uri)))
     }
 
-    /// The folder of a `file://` address. Nothing else is a folder of this computer.
+    /// The path of a `file://` address. Nothing else is on this computer.
     fn path_of(uri: &str) -> Option<PathBuf> {
         url::Url::parse(uri).ok().filter(|url| url.scheme() == "file")?.to_file_path().ok()
     }
@@ -105,7 +112,7 @@ mod linux {
         use super::*;
 
         #[test]
-        fn only_a_folder_of_this_computer_is_taken() {
+        fn only_what_is_on_this_computer_is_taken() {
             assert_eq!(path_of("file:///boats/long%20bow"), Some("/boats/long bow".into()));
             assert_eq!([path_of("https://git.example/boats"), path_of("file://elsewhere/boats"), path_of("")], [None, None, None]);
         }
@@ -117,14 +124,14 @@ mod linux {
 mod other {
     use std::path::PathBuf;
 
-    use super::{Answer, Open};
+    use super::{Answer, Open, Wanted};
 
     /// Asks the user. None if they chose none. It opens at once, so this is called on Qt's thread; what it gives is awaited elsewhere.
     #[allow(clippy::needless_pass_by_value, reason = "as on Linux, where the portal keeps them")]
-    pub(crate) fn folder(open: Open, title: String, start: PathBuf) -> impl Future<Output = Answer> + Send + 'static {
+    pub(crate) fn ask(open: Open, wanted: Wanted, title: String, start: PathBuf) -> impl Future<Output = Answer> + Send + 'static {
         let (number, answer) = super::begin();
-        if !open(number, &title, &start.display().to_string()) {
-            super::answered(number, Err("This system's dialog for folders can't be opened.".into()));
+        if !open(number, wanted, &title, &start.display().to_string()) {
+            super::answered(number, Err("This system's dialog can't be opened.".into()));
         }
         async move { answer.await.unwrap_or(Ok(None)) }
     }

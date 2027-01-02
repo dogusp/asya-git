@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtTest
 import AsyaForGit
 
@@ -32,6 +33,7 @@ TestCase {
     Item { id: toolbarButton; width: 280; height: 52 }
     Component { id: branchesMaker; BranchesFoldout { button: toolbarButton } }
     Component { id: worktreesMaker; WorktreesFoldout { button: toolbarButton } }
+    Component { id: bundleMaker; CommitBundle {} }
     Component { id: branchMaker; BranchDialog {} }
     Component { id: worktreeMaker; WorktreeDialog {} }
     Component { id: joinMaker; JoinDialog {} }
@@ -73,6 +75,54 @@ TestCase {
         compare(part(foldout, "branchList").count, 1)
         keyClick(Qt.Key_Return)
         compare(CheckedOut.calls[1], "open refs/remotes/origin/sail")
+    }
+    function menuOf(row) {
+        const foldout = open(branchesMaker)
+        const list = part(foldout, "branchList")
+        list.view.forceActiveFocus(Qt.TabFocusReason)
+        list.goTo(row, ListPane.Only)
+        keyClick(Qt.Key_Menu)
+        const find = (name) => findChild(list, name) ?? findChild(testCase.Window.window.contentItem, name)
+        tryVerify(() => find("branchBrowser")?.visible)
+        return find
+    }
+    function test_a_branch_is_shown_in_the_browser() {
+        const find = menuOf(1)
+        Commands.set("view-at-service", { usable: false, reason: "Nobody is signed in at its service" })
+        verify(!find("branchBrowser").enabled)
+        compare(find("branchBrowser").reason, "Nobody is signed in at its service")
+        Commands.set("view-at-service", { usable: true, reason: "" })
+        find("branchBrowser").click()
+        compare(CheckedOut.calls, ["load branches", "browser refs/heads/bow"])
+    }
+    function test_a_branch_that_is_only_here_has_no_page_and_no_second_worktree() {
+        const find = menuOf(0)
+        verify(!find("branchBrowser").enabled && !find("branchWorktree").enabled)
+        compare(find("branchBrowser").reason, "The remote does not have this branch")
+        compare(find("branchWorktree").reason, "It is checked out here already")
+        keyClick(Qt.Key_Escape)
+    }
+    function test_a_branch_gets_a_worktree() {
+        menuOf(1)("branchWorktree").click()
+        compare(wanted, ["new-worktree refs/heads/bow"])
+        const dialog = open(worktreeMaker, { start: "refs/heads/bow" })
+        compare([part(dialog, "worktreeBranch").text, part(dialog, "worktreeFolder").text], ["bow", "/boats/lamp-bow"])
+        keyClick(Qt.Key_Return)
+        compare(CheckedOut.calls.slice(-2), ["begin worktree refs/heads/bow", "submit |/boats/lamp-bow|false"])
+    }
+    function test_commits_are_dropped_on_a_branch() {
+        const foldout = open(branchesMaker)
+        const list = part(foldout, "branchList")
+        compare(list.dropKeys, ["commits"])
+        const bundle = createTemporaryObject(bundleMaker, testCase, { ids: "aaaaaaaa A longer bow" })
+        list.dropped(1, ListPane.On, bundle)
+        compare(CheckedOut.calls, ["load branches", "pick refs/heads/bow aaaaaaaa A longer bow"])
+        tryVerify(() => !foldout.visible)
+    }
+    function test_nothing_is_dropped_on_a_pull_request() {
+        const foldout = open(branchesMaker)
+        part(foldout, "branchTabs").asked(1)
+        compare(part(foldout, "branchList").dropKeys.length, 0)
     }
     function test_pull_requests_are_in_their_tab() {
         const foldout = open(branchesMaker)

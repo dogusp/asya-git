@@ -164,6 +164,8 @@ async fn prepare(folders: &Folders, request: &Request) -> Result<Option<Ready>, 
 fn show(program: &OsStr, runtime: &Runtime, ready: Ready, request: Result<Request, BadRequest>) -> (ExitCode, Option<Instance>) {
     let Ready { instance, opened: Opened { store, notices }, following } = ready;
     desk::open(store, runtime.handle().clone(), following.now());
+    // Before the first git.
+    environment::look_for_programs(runtime.handle());
     if let Err(failure) = open::begin() {
         // Its own sentence ends with a full stop.
         let reason = if failure.details.is_empty() { failure.to_string() } else { failure.details };

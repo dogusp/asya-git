@@ -8,7 +8,7 @@ use crate::{desk, look, notices, pages, window};
 /// The table with the frame's own handlers.
 pub(crate) fn of_the_frame() -> Table {
     let mut table = Table::new();
-    let does: [(CommandId, fn()); 9] = [
+    let does: [(CommandId, fn()); 10] = [
         (CommandId::Exit, desk::quit),
         (CommandId::TextUsual, look::usual_text),
         (CommandId::TextLarger, look::larger_text),
@@ -18,6 +18,7 @@ pub(crate) fn of_the_frame() -> Table {
         (CommandId::Guide, || pages::show(pages::GUIDE.to_owned())),
         (CommandId::ReportProblem, || pages::show(pages::PROBLEMS.to_owned())),
         (CommandId::ShowLogs, show_logs),
+        (CommandId::TerminalCommand, crate::terminal_command::install),
     ];
     for (id, what) in does {
         table.handle(id, Handler::does(what));

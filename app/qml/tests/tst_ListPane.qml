@@ -266,4 +266,55 @@ TestCase {
         compare([dropped.signalArguments[0][0], dropped.signalArguments[0][1]], [3, data.place])
         verify(!findChild(pane, "dropMark").visible)
     }
+
+    Component {
+        id: boatsMaker
+
+        ListPane {
+            width: 280
+            height: 300
+            name: "Boats"
+            dropKeys: ["commit"]
+            model: ListModel {
+                ListElement { boat: "bow" }
+                ListElement { boat: "keel" }
+                ListElement { boat: "mast" }
+            }
+            delegate: ListRow {
+                required property string boat
+
+                identity: boat
+                spoken: boat
+            }
+        }
+    }
+    function test_what_moved_under_a_resting_pointer_takes_no_drop_data() {
+        return [
+            { tag: "the row went", change: (model) => model.remove(1), y: 0, count: 0 },
+            { tag: "and then it moved", change: (model) => model.remove(1), y: 1, count: 1, boat: "mast" },
+            { tag: "a row behind it", change: (model) => model.append({ boat: "sail" }), y: 0, count: 1, boat: "keel" },
+            { tag: "another row in its place", change: (model) => model.insert(0, { boat: "anchor" }), y: 0, count: 0 }
+        ]
+    }
+    function test_what_moved_under_a_resting_pointer_takes_no_drop(data) {
+        const pane = createTemporaryObject(boatsMaker, testCase)
+        waitForRendering(pane)
+        const dropped = spyOn(pane, "dropped")
+        const item = createTemporaryObject(dragMaker, pane)
+        item.x = 40
+        item.y = 34 + 16
+        item.Drag.start()
+        item.y += 1
+        tryVerify(() => findChild(pane, "dropMark").visible)
+        // Qt tells of a movement with the next event.
+        wait(0)
+        data.change(pane.model)
+        pane.view.forceLayout()
+        wait(0)
+        item.y += data.y
+        item.Drag.drop()
+        compare(dropped.count, data.count)
+        if (data.count > 0)
+            compare(pane.model.get(dropped.signalArguments[0][0]).boat, data.boat)
+    }
 }

@@ -34,10 +34,11 @@ Package names are `asya-for-git-<crate>`; the program is `asya-for-git`.
 | `crates/git` | the engine: finding and running `git`, reading its output, every operation on a repository | model, diff |
 | `crates/auth` | the browser flows, renewing, who is signed in where | model, system |
 | `crates/services` | one interface and its clients: GitHub, GitLab, Bitbucket Cloud, Bitbucket Data Center | model, auth |
-| `crates/system` | what each system does its own way: credential store, trash, opening links, editors, terminals, file managers, notifications, light and dark, folders, one running program | model |
+| `crates/system` | what each system does its own way: credential store, trash, opening links, editors, terminals, file managers, notifications, light and dark, folders, one running program, the `PATH` of the user's shell, the command for the terminal | model |
 | `crates/watch` | watching a working tree and its Git folder, as calm "something changed" events | model |
 | `crates/store` | settings and state on disk (§9) | model |
 | `crates/helper` | the small program `asya-for-git-helper` that `git` and `ssh` ask for a sign-in or an answer (§7) | model |
+| `crates/launcher` | the command `asya-for-git` in a terminal of Windows: a small program that starts the app and gives the prompt back. Only the package for Windows has it | nothing of ours |
 | `crates/core` | the facade: commands in, events out; the only way from the app to a repository or a service | all of them |
 | `app` | window, bridge, QML, fonts, icons | core, model; `store` and `system` for what exists before a repository is open: window, look, start and end |
 
@@ -72,11 +73,34 @@ to verify by `release-engineer`.
 own environment otherwise. Values from outside have types of their own (`RefName`, `Revision`, `RepoPath`, `RemoteName`) that can only be made
 by checking them, so an unchecked string can't become an argument. `--` before paths, `--end-of-options` where the command takes it.
 
+**Where the user's programs are** (2027-01-02, `crates/system/src/login.rs`). What Finder and the Dock start has only `/usr/bin:/bin:/usr/sbin:/sbin`, so hooks, `gpg`, filters
+and credential helpers of Homebrew or nvm would not be found. On a Mac the app asks the user's shell, once in each start, as GitHub Desktop and VS Code do:
+
+- the shell of the account database, then `SHELL`, then zsh; as a login shell and an interactive one, since people write their `PATH` into the start files of either;
+- without input and without a terminal, in a session of its own; the answer stands between two marks, so what start files print does no harm. After 10 seconds the shell is ended,
+  with what it waits for; a job that a start file left in the background, in a group of its own, goes on;
+- not if the app was started from a terminal (`TERM` is set): then it has that `PATH` already;
+- the window doesn't wait. Whoever first needs `git` does. Without an answer the `PATH` stays as it is, and the log says why;
+- only `PATH` is taken. `GIT_DIR` or `SSH_AUTH_SOCK` of a start file would do harm. Our own `git` is started by its whole path and finds its parts by
+  `GIT_EXEC_PATH`, which Git puts before `PATH`, so another Git in there changes nothing.
+
+On Linux nobody is asked: display managers run `~/.profile` and systemd reads `environment.d` for the whole session, a Flatpak's `git` has that same one at the host, and an interactive
+shell at each start would hold up the first status. What stands only in `~/.bashrc` is not found then; the guide says where it belongs. On Windows `PATH` is in the registry.
+
+On every system `git` gets only the whole paths of that `PATH` (`Git::find`; in a Flatpak the host's own session stays as it is). It runs in a stranger's repository, and `.`, `bin` or an empty entry would mean a folder in there:
+a filter, hook or credential helper is named without a path, and the repository could bring one of that name.
+
 **Reading and writing are two kinds of run.** A read takes no optional lock, takes paths literally and fetches nothing: `GIT_NO_LAZY_FETCH=1`, and for a Git that does not
 know it no protocol is allowed. A content that a partial clone left out is told and fetched only when the user asks. A run that writes sets none of this, so that a hook sees
 what it sees in a terminal; its paths are written as `:(literal)`.
 
-**Paths are bytes.** `RepoPath` holds what Git said; what is shown is made from it, never the other way round.
+**Paths are bytes.** `RepoPath` holds what Git said; what is shown is made from it, never the other way round. Its place on the disk comes from `git::in_folder` alone: none if it
+leads over a link, or if this system reads a part of it as something else: `.git`, `..`, a drive, a device or another file (`.GIT`, `git~1`, `aux.c` and `bow. ` on Windows, which
+are refused as Git for Windows does; `.git` with invisible characters in it on macOS). What is missing counts as deleted, what has no place or can't be looked at never does: whoever
+commits such a file gets a failure with its name, and takes it out of the index themselves if it is to go (2027-01-02). In a merge or the like such a name is left to the index alone:
+what is staged of it goes into the commit or is kept, and a conflict is solved by choosing a side. Git for Windows takes these names into no index (`core.protectNTFS`), so that is
+off for a run that writes an index or a tree with such a name in it, and for no other. Names that could be another file are never let in that way, on no system (`bytes::entering`): `git~1`, `..\x`, a
+drive. Git looks at a name only when it enters an index, not when a file is written out of it, and a hook of a commit sees our index.
 
 **Reading.** Only formats made for programs, `-z` wherever it exists: `status --porcelain=v2`, `for-each-ref`, `log --format`, `diff --raw` and
 `--patch`, `cat-file --batch`, `worktree list --porcelain`. Diffs with `--no-ext-diff --no-textconv`.
@@ -95,7 +119,9 @@ What `git` started, often another `git` with a lock of its own, has two seconds 
 askpass included; on Windows it stands in one job object. After a normal end, what `git` started may write for five more seconds. Windows
 knows no polite signal: `git` is ended at once there and can't remove its locks. So `git` writes its number beside each lock it takes
 (`core.lockfilePid`), and a lock that bears the number of a `git` of this very run, which has ended, is removed. Any other lock that is
-left is told, with its age, and removed only on the user's word.
+left is told, with its age, and removed only on the user's word. That includes one of ours that was ended in the instant between taking a
+lock and writing the number, or whose `git` is too old to write one: nothing tells it from the lock of a `git` in a terminal, so it is not
+guessed. A fetch takes its locks only at its end, when it writes what it knows of the remote.
 
 **Writing: before, during, after.** Every writing operation is one type with the same course:
 
@@ -115,6 +141,7 @@ left is told, with its age, and removed only on the user's word.
 | Merge, cherry-pick, revert | look ahead with `merge-tree`; a conflict is a state that is shown, continued or aborted |
 | Force push | `--force-with-lease=<ref>:<commit we saw>`, only after a question |
 | Stash | ours carry the branch in their message; one for each branch; those made elsewhere are never touched. Replacing one keeps the old by an undo ref |
+| Keep files in Git LFS | only the end of `.gitattributes` is written, by us and not by `git lfs track`, which goes through links, can't tie a name to its folder and touches committed files. Git is asked whether it counts; if not, or if a hook of the user's own does not send the contents, all of it is taken back. Hooks are only made in the repository's own folder |
 | Delete a worktree | says how many files are uncommitted, then the folder goes to the trash and `worktree prune` tidies |
 | Clone | into a new folder beside the wanted one, renamed when whole; cut off: only the folder we made is removed |
 
@@ -129,7 +156,15 @@ push, an operation given up and a removed worktree, the old contents are only ke
 **A commit takes what was seen at the press** (`Repo::seen`): branch, commit, chosen lines with their diff, and how the files chosen whole stood on the disk. If one of these is
 another when it is made, for instance after a question, nothing is committed.
 
-**One writing operation at a time** for each repository, across all its worktrees.
+**One writing operation at a time** for each repository, across all its worktrees. What the user asks for goes in the order it was asked for.
+
+**The fetch in the background gives way** (2027-01-02, `crates/core/src/turns.rs`). It takes its turn only while nobody wants one. As soon as the user asks for something it is stopped, its
+end is awaited; so a commit waits for the end of a program, never for the network. It does not run beside instead, since every operation looks, keeps
+and then writes, and refs or locks that move in between would break that; two fetches of one remote would meet too. Stopping it loses nothing: Git writes what it knows of a
+remote once all has come, and each ref is right by itself. Git's own tidying (`git maintenance run --auto`), which would go on by itself after it, is left to the user's fetches and commits
+(`--no-auto-maintenance`). But what was half received stays as `objects/pack/tmp_pack_*` until Git tidies up and it is two weeks old, and it can be large. We don't remove it, as no such
+file says which `git` writes it. So few are made: it begins only after a minute without anything from the user, and after it was stopped it stays away for 1, 5, 15 and then 60 minutes and
+waits for as long a rest, 15 minutes at most. The first fetch that goes through, whoever asked for it, ends that. Until then the watch goes on, and `Repo::running` says nothing of it.
 
 **A running operation** (merge, rebase, cherry-pick, revert, bisect) is read from the repository at every refresh, so one that began in a terminal
 or before a restart is taken up. Bisect is shown, not driven.
@@ -144,7 +179,7 @@ since `merge-tree` shows its whole result first.
 **Partial clones.** An operation first fetches the contents it will need, in a command of its own that may ask for a sign-in and starts no hook; without a connection nothing begins.
 
 **In a Flatpak** a run at the host is over only when the script around `git` closes its pipe, never because `flatpak-spawn` ended: that can end while `git` still writes. What a
-repository would start is looked for where `git` runs: its hooks are listed and hashed at the host, and a repository whose folders are not the same on both sides is not opened.
+repository would start is looked for where `git` runs: its hooks are listed and hashed at the host (with the files that those of Husky in `.husky/_` start), and a repository whose folders are not the same on both sides is not opened.
 
 **A fetch starts no hooks**, neither those of the repository nor those of its submodules: it has the way to the sign-in in its environment, and `reference-transaction` would see
 it there. This holds for the fetch of a pull and for the contents of a partial clone too. The merge or rebase after it runs hooks as always, without that way, and a push keeps `pre-push`.
@@ -176,7 +211,7 @@ A clone starts none either, its checkout included, since LFS and submodules fetc
 
 ## 7. Sign-in and tokens
 
-Only in the system's browser. No field for a token, password or key exists; a test looks for one.
+Only in the system's browser. No field for a token, password or key of a service exists; `app/tests/typed_fields.rs` looks for one. What SSH asks for is no sign-in (`app/src/asked.rs`).
 
 Read at the services' own documentation on 2026-12-31:
 
@@ -222,7 +257,8 @@ those of the account chosen for the repository; for that server ours is the only
 since git tells every helper in its list to store what worked, and the user's own may write a plain file. For any other host ours is not in the list and the user's own
 are asked, as in the terminal. A redirect to
 another host gets nothing. SSH: the user's keys and agent; an unknown host or a passphrase is asked in our window, with the fingerprint, and
-a **changed** host key is refused, unless the user's own SSH configuration says `StrictHostKeyChecking no`, which stays their choice. No token is given while the
+a **changed** host key is refused, unless the user's own SSH configuration says `StrictHostKeyChecking no`, which stays their choice. Any server can write such words about another one,
+so the core names it only if every address over SSH that the run went to is there, and a server of a submodule is not named. No token is given while the
 repository itself switches the check of certificates off.
 
 ## 8. The services
@@ -252,6 +288,9 @@ repositories, publishing, clone, push and pull, pull requests, checks, issues an
   by `Review.key`.
 - **Not everything told:** a refusal, a list that was cut off or an entry that can't be read is never taken for "none". `Checks.is_partial`, `Rules.is_partial` and
   `Page.left_out` say it, and the interface shows it.
+- **Rules of a branch** (`crates/core/src/rules.rs`) are asked for under its name at the remote, and kept for five minutes; then they are asked for again with the next news of the
+  service, and after a push that a rule refused. While nobody answers, what was told counts for an hour. A failure is never kept. That a forced push will be refused is said before,
+  but it is not barred: services let some people through, and not each says whom.
 - **Limits:** a call takes its turn first and then looks whether the service asked for quiet, so those that waited hear of it. Of two waits the later one holds.
 - **SSH hosts:** an own server's SSH host may differ from its web host. It is learned from the addresses in the server's answers, for SSH only, never one of a public service, and
   not kept over a restart.
@@ -296,6 +335,9 @@ Each stands behind a trait in `crates/system` with one file for each system.
 | Notifications | portal, else the notification service | toast | User Notifications |
 | Opening | portals; desktop files | registry, `App Paths` | bundle ids |
 | One program | D-Bus name; without a session bus a locked file and a socket | locked file and a pipe with a key | locked file and a socket |
+| Command for the terminal | the program itself, from the package | a small program alone in `bin`, which the installer puts into the user's `PATH`. Not `App Paths`, where no terminal looks. It gives the app no handle, so a pipe that reads it ends, and loads libraries from System32 only | a link to a script in the app, made when the user asks for it, in the first folder of their `PATH` that needs no administrator; if all need one, the app gives the line |
+| Dropped folders | `text/uri-list`. In a Flatpak Qt asks the portal (`application/vnd.portal.filetransfer`) on Wayland | the shell's own | the pasteboard |
+| Folders on other computers | an address that names a computer (`file://nas/boats`) is refused before anything looks at it, dropped or as an argument: Windows would sign in there with a hash of the user's password, and a stranger can have written it. The window says to choose the folder in the dialog, which works, as does `\\nas\boats` typed after the command and a drive with a letter | | |
 | Folder for repositories | `~/Git` | `Git` in the user's folder | `~/Git`: not Documents, whose cloud copies can damage a `.git` |
 | Flatpak | editors and terminals are at the host, started through `flatpak-spawn --host`; that needs the session bus (`--socket=session-bus`, reasons in the manifest). `git` runs there too | | |
 | Started programs | editors and own commands start in the user's home, never in the repository, whose files Windows would find before those of `PATH`; only terminals start in it. The app itself goes to the user's home once it has read its arguments | | |

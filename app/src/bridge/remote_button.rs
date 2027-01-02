@@ -3,7 +3,7 @@
 use core::pin::Pin;
 use std::time::{Duration, Instant};
 
-use asya_for_git_core::Event;
+use asya_for_git_core::{Event, Part};
 use asya_for_git_store::Moment;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -12,6 +12,7 @@ use crate::{
     desk::{self, News},
     doing, open, possible,
     syncing::{self, Shown},
+    tags,
 };
 
 /// "4 minutes ago" is looked at again as often as this.
@@ -160,16 +161,36 @@ impl qobject::RemoteButton {
     }
 }
 
+/// The button also says which commits new tags take along.
+fn count_along() {
+    if let Some(repo) = open::repo() {
+        tags::count(repo);
+    }
+}
+
 impl cxx_qt::Initialize for qobject::RemoteButton {
     fn initialize(self: Pin<&mut Self>) {
-        desk::news().listen(self.qt_thread(), |mut object, news| {
-            if news == News::Repository {
+        desk::news().listen(self.qt_thread(), |mut object, news| match news {
+            News::Repository => {
                 object.as_mut().rust_mut().is_offline = false;
                 object.look_again();
+                count_along();
             }
+            News::Tags => {
+                object.look_again();
+                count_along();
+            }
+            _ => {}
         });
         open::events().listen(self.qt_thread(), |mut object, event| match event {
-            Event::Changed(id, part) if open::is_open(id) && syncing::concerns(part) => object.look_again(),
+            Event::Changed(id, part) if open::is_open(id) && syncing::concerns(part) => {
+                object.look_again();
+                if part == Part::Refs {
+                    count_along();
+                } else if let Some(repo) = open::repo() {
+                    tags::count_if_new(repo);
+                }
+            }
             Event::Running(id) if open::is_open(id) => object.look_again(),
             // The time of the last fetch stands in the list.
             Event::List | Event::Accounts => object.look_again(),
@@ -189,5 +210,6 @@ impl cxx_qt::Initialize for qobject::RemoteButton {
             }
         });
         self.look_again();
+        count_along();
     }
 }

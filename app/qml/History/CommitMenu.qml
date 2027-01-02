@@ -16,6 +16,8 @@ Menu {
     property list<string> tags: []
     // It is the one that the branch stands at.
     property bool newest: false
+    // Others can have it.
+    property bool pushed: false
     readonly property bool changeable: !history.comparing && history.whyNotRewrite.length === 0
     readonly property string whyNot: history.comparing ? "Stop comparing first" : history.whyNotRewrite.length > 0 ? history.whyNotRewrite : "Empty the search first"
     readonly property bool resettable: !history.comparing && history.whyNotReset.length === 0
@@ -40,6 +42,7 @@ Menu {
         const row = (index === pane.currentIndex ? pane.view.currentItem : pane.view.itemAtIndex(index)) as CommitRow
         commit = row?.commitId ?? ""
         tags = row?.tagNames ?? []
+        pushed = history.hasRemote && !(row?.notPushed ?? false)
         newest = index === 0 && history.rearrangeable && history.chosenCount < 2
     }
 
@@ -52,6 +55,14 @@ Menu {
             Commands.run("changes")
             CommitBox.setOption("amend", true)
         }
+    }
+    MenuItem {
+        objectName: "menuUndo"
+        visible: commitMenu.newest
+        text: "Undo this commit…"
+        enabled: !commitMenu.pushed
+        reason: "It is at the remote already. It can be reverted"
+        onTriggered: commitMenu.act("undo")
     }
     MenuItem { objectName: "menuReword"; text: "Change the message…"; enabled: commitMenu.changeable && commitMenu.many < 2; reason: commitMenu.changeable ? "Choose one commit" : commitMenu.whyNot; onTriggered: commitMenu.act("reword") }
     MenuItem { text: commitMenu.many > 1 ? "Squash " + commitMenu.many + " commits…" : "Squash…"; enabled: commitMenu.changeable && commitMenu.many > 1; reason: commitMenu.changeable ? "Choose several commits" : commitMenu.whyNot; onTriggered: commitMenu.act("squash") }
@@ -68,9 +79,25 @@ Menu {
         onTriggered: commitMenu.act("cherry-pick")
     }
     MenuItem { text: "Cherry-pick…"; onTriggered: commitMenu.act("cherry-pick-to") }
+    MenuItem { objectName: "menuBranch"; text: "New branch from this commit…"; enabled: commitMenu.many < 2; reason: "A branch begins at one commit"; onTriggered: commitMenu.act("branch") }
     MenuItem { text: "Check out this commit"; enabled: commitMenu.many < 2; reason: "Only one can be checked out"; onTriggered: commitMenu.act("check-out") }
     MenuSeparator {}
     MenuItem { id: tagging; text: "Create a tag…"; enabled: commitMenu.many < 2; reason: "A tag stands at one commit"; onTriggered: commitMenu.act("tag") }
+    Instantiator {
+        model: commitMenu.many < 2 ? commitMenu.tags : []
+        delegate: MenuItem {
+            required property string modelData
+
+            objectName: "menuPushTag"
+            text: "Push the tag"
+            subject: modelData
+            enabled: commitMenu.history.hasRemote
+            reason: "This repository has no remote"
+            onTriggered: commitMenu.history.pushTag(modelData)
+        }
+        onObjectAdded: (index, object) => commitMenu.insertItem(commitMenu.placeOf(tagging) + 1 + index, object)
+        onObjectRemoved: (index, object) => commitMenu.removeItem(object)
+    }
     Instantiator {
         model: commitMenu.many < 2 ? commitMenu.tags : []
         delegate: MenuItem {
@@ -81,10 +108,11 @@ Menu {
             danger: true
             onTriggered: commitMenu.history.deleteTag(modelData)
         }
-        onObjectAdded: (index, object) => commitMenu.insertItem(commitMenu.placeOf(tagging) + 1 + index, object)
+        // After all those that push one.
+        onObjectAdded: (index, object) => commitMenu.insertItem(commitMenu.placeOf(afterTags), object)
         onObjectRemoved: (index, object) => commitMenu.removeItem(object)
     }
-    MenuSeparator {}
+    MenuSeparator { id: afterTags }
     MenuItem { text: commitMenu.many > 1 ? "Copy the ids" : "Copy the id"; onTriggered: commitMenu.act("copy-id") }
     MenuItem { text: commitMenu.tags.length > 1 ? "Copy the tags" : "Copy the tag"; visible: commitMenu.tags.length > 0 && commitMenu.many < 2; onTriggered: Shell.copy(commitMenu.tags.join("\n")) }
     MenuItem { objectName: "menuAtService"; text: "View at the service"; enabled: commitMenu.service.usable && commitMenu.many < 2; reason: commitMenu.service.usable ? "Choose one commit" : commitMenu.service.reason; onTriggered: commitMenu.act("at-service") }

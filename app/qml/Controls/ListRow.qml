@@ -9,6 +9,8 @@ Item {
     required property int index
     // What a screen reader hears of the row.
     required property string spoken
+    // What the row is about, where something can be dropped on it: after a change of the model another row can lie under the pointer.
+    property string identity
     readonly property ListPane pane: ListView.view?.parent as ListPane
     readonly property bool current: ListView.isCurrentItem
     property bool chosen: current && !(pane?.extended ?? false)

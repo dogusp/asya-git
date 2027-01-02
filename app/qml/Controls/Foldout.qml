@@ -62,6 +62,7 @@ T.Popup {
                 onPressed: control.close()
                 onWheel: (wheel) => wheel.accepted = true
             }
+            DropStop {}
         }
     }
 

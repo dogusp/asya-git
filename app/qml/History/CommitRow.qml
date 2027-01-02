@@ -21,6 +21,7 @@ ListRow {
     // As the settings want it.
     property string time: when
 
+    identity: commitId
     implicitHeight: Theme.rowCommit
     chosen: picked
 

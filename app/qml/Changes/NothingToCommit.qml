@@ -12,6 +12,7 @@ FocusScope {
     readonly property var remoteWords: ({
         "pull": ["Get the new commits", "Others have pushed to this branch. Pulling brings their commits here."],
         "push": ["Send your commits", "They are only on this computer so far."],
+        "push-tags": ["Send your new tags", "They are only on this computer so far."],
         "force-push": ["Replace the branch at the remote", "Your commits were made anew here, and the remote still has the old ones."],
         "publish-branch": ["Publish this branch", "The remote does not have it yet. Publishing lets others see it, and a pull request needs it."],
         "publish-repository": ["Publish this repository", "It is only on this computer. Publishing puts it at a service, as a copy and to share it."]

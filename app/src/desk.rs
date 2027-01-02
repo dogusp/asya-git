@@ -35,6 +35,8 @@ pub enum News {
     Notices,
     /// The question that is asked: [`crate::questions`].
     Questions,
+    /// What `ssh` or `git` asks: [`crate::asked`].
+    Ssh,
     /// The window's own buttons, or the room for those of the system.
     Frame,
     /// A screen reader should say this; true if it can't wait.
@@ -47,6 +49,8 @@ pub enum News {
     Repository,
     /// A dialog was asked for: [`crate::open::want`].
     Wanted,
+    /// Tags wait to be sent, or wait no more: `tags.rs`.
+    Tags,
     /// Close the window and end.
     Quit,
 }

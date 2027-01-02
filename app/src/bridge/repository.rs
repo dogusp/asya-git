@@ -9,6 +9,7 @@ use cxx_qt_lib::{QString, QStringList};
 
 use super::values::texts;
 use crate::{
+    at_service,
     desk::{self, News},
     listed::{self, Outside, name},
     open::{self, Page, Question},
@@ -83,6 +84,14 @@ pub mod qobject {
         /// Shows the folder of one in another program: "editor", "terminal" or "files".
         #[qinvokable]
         fn show_outside(self: &Repository, key: &QString, program: &QString);
+
+        /// Why one of the list has no page at a service. Empty if it can have one.
+        #[qinvokable]
+        fn why_no_page(self: &Repository, key: &QString) -> QString;
+
+        /// Opens its page at its service in the browser.
+        #[qinvokable]
+        fn show_page(self: &Repository, key: &QString);
 
         /// Has the window open one of its dialogs, with this text in it.
         #[qinvokable]
@@ -227,6 +236,14 @@ impl qobject::Repository {
             _ => Outside::Files,
         };
         with(key, |id| listed::show_outside(id, program));
+    }
+
+    fn why_no_page(&self, key: &QString) -> QString {
+        listed::id(&key.to_string()).map(|id| QString::from(listed::why_no_page(id))).unwrap_or_default()
+    }
+
+    fn show_page(&self, key: &QString) {
+        with(key, at_service::show_repository);
     }
 
     fn want(self: Pin<&mut Self>, dialog: &QString, text: &QString) {

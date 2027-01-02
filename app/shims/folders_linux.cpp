@@ -3,7 +3,7 @@
 
 namespace asyaforgit {
 
-bool askForFolder(int, const QString&, const QString&)
+bool askForPath(int, bool, const QString&, const QString&)
 {
     return false;
 }

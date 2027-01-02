@@ -123,6 +123,8 @@ FocusScope {
         parent: historyPane.Window.contentItem
         count: commits.chosenCount
         onTaken: ids = commits.chosenCommits()
+        // Esc in the list of branches ends it from there. While all of this goes, the handler can be gone already.
+        onEnded: if (pull) pull.pulling = false
     }
 
     Timer {

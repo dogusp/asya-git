@@ -23,6 +23,7 @@ TestCase {
         AtService.reset()
         RemoteButton.reset()
         Commands.reset()
+        Shell.reset()
     }
 
     Component { id: paneMaker; ChangesPane { width: 280; height: 740 } }
@@ -90,6 +91,59 @@ TestCase {
         compare(entry.text, "Discard the changes of 2 files…")
         entry.click()
         compare(ChangeList.calls, ["menu of 2", "discard"])
+    }
+    function openMenu(files) {
+        const pane = make(paneMaker)
+        const list = findChild(pane, "changeList")
+        list.currentIndex = 0
+        list.view.forceActiveFocus(Qt.TabFocusReason)
+        ChangeList.selected = files
+        keyClick(Qt.Key_Menu)
+        const find = (name) => findChild(pane, name) ?? findChild(testCase.Window.window.contentItem, name)
+        tryVerify(() => find("menuInclude")?.visible)
+        return find
+    }
+    function test_the_menu_includes_and_leaves_out() {
+        const find = openMenu(2)
+        compare([find("menuInclude").text, find("menuExclude").text], ["Include these files", "Leave these files out"])
+        ChangeList.menuTick = CheckBox.On
+        verify(!find("menuInclude").enabled && find("menuExclude").enabled)
+        compare(find("menuInclude").reason, "All of them are included")
+        ChangeList.menuTick = CheckBox.Off
+        verify(find("menuInclude").enabled && !find("menuExclude").enabled)
+        find("menuInclude").click()
+        compare(ChangeList.calls, ["menu of 2", "include those true"])
+    }
+    function test_files_are_kept_in_git_lfs() {
+        const find = openMenu(1)
+        compare([find("menuKeepLarge").text, find("menuKeepEnding").subject], ["Keep this file in Git LFS", ".rs"])
+        ChangeList.canKeepLarge = false
+        for (const name of ["menuKeepLarge", "menuKeepEnding"]) {
+            verify(!find(name).enabled, name)
+            compare(find(name).reason, "Git LFS keeps only files that are there, and no submodules")
+        }
+        ChangeList.canKeepLarge = true
+        find("menuKeepEnding").click()
+        compare(ChangeList.calls, ["menu of 1", "keep large ending"])
+    }
+    function test_an_ending_is_kept_for_one_file() {
+        const find = openMenu(2)
+        verify(find("menuKeepLarge").enabled && !find("menuKeepEnding").enabled)
+        compare(find("menuKeepEnding").reason, "Choose one file")
+        find("menuKeepLarge").click()
+        compare(ChangeList.calls, ["menu of 2", "keep large files"])
+    }
+    function test_the_paths_of_several_are_copied() {
+        const find = openMenu(2)
+        compare([find("menuCopyPath").text, find("menuCopyPath").enabled], ["Copy the paths", true])
+        find("menuCopyPath").click()
+        compare(Shell.copied, "/boats/lamp/src/bow.rs")
+    }
+    function test_a_path_that_can_not_be_copied_leaves_the_clipboard() {
+        ChangeList.nowhere = true
+        Shell.copied = "what was there"
+        openMenu(1)("menuCopyPath").click()
+        compare(Shell.copied, "what was there")
     }
     function test_it_is_filtered_by_what_is_typed() {
         const pane = make(paneMaker)
@@ -304,6 +358,8 @@ TestCase {
         RemoteButton.usable = true
         const step = findChild(page, "stepRemote")
         verify(step.visible && step.wanted && !findChild(page, "stepEditor").wanted)
+        RemoteButton.kind = "push-tags"
+        compare(step.title, "Send your new tags")
         findChild(step, "stepButton").click()
         compare(RemoteButton.calls, ["press"])
     }

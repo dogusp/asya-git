@@ -14,7 +14,7 @@
 
 namespace asyaforgit {
 
-bool askForFolder(int number, const QString& title, const QString& start)
+bool askForPath(int number, bool isProgram, const QString& title, const QString& start)
 {
     QWindow* window = mainWindow();
     if (window == nullptr || window->handle() == nullptr)
@@ -25,18 +25,23 @@ bool askForFolder(int number, const QString& title, const QString& start)
     @autoreleasepool {
         // The panel lives as long as its sheet: AppKit keeps it.
         NSOpenPanel* panel = [NSOpenPanel openPanel];
-        panel.canChooseFiles = NO;
-        panel.canChooseDirectories = YES;
-        panel.canCreateDirectories = YES;
+        panel.canChooseFiles = isProgram ? YES : NO;
+        panel.canChooseDirectories = isProgram ? NO : YES;
+        panel.canCreateDirectories = isProgram ? NO : YES;
+        if (isProgram) {
+            // Programs are in folders like /usr, which the panel hides. A link stays what it is: where it leads changes with every update.
+            panel.showsHiddenFiles = YES;
+            panel.resolvesAliases = NO;
+        }
         panel.allowsMultipleSelection = NO;
-        // A sheet has no title, so the words stand over the folders.
+        // A sheet has no title, so the words stand over the files.
         panel.message = title.toNSString();
         if (!start.isEmpty())
             panel.directoryURL = [NSURL fileURLWithPath:start.toNSString() isDirectory:YES];
         [panel beginSheetModalForWindow:native
                       completionHandler:^(NSModalResponse response) {
                           NSURL* url = response == NSModalResponseOK ? panel.URLs.firstObject : nil;
-                          folderAnswered(number, url == nil ? QString() : QString::fromNSString(url.path), false);
+                          pathAnswered(number, url == nil ? QString() : QString::fromNSString(url.path), false);
                       }];
     }
     return true;

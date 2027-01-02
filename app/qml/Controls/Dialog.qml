@@ -208,5 +208,7 @@ T.Dialog {
 
     T.Overlay.modal: Rectangle {
         color: Theme.scrim
+
+        DropStop {}
     }
 }

@@ -4,7 +4,7 @@ use core::pin::Pin;
 use std::{sync::Arc, time::SystemTime};
 
 use asya_for_git_core::{Event, LastCommit, Part, Pushed, Repo};
-use asya_for_git_model::{Account, ObjectId, RepoPath, Rules};
+use asya_for_git_model::{Account, BranchName, ObjectId, RepoPath};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 
@@ -143,9 +143,8 @@ pub struct CommitBoxRust {
     /// The commit that is being made, or goes on.
     sending: Option<Typed>,
     last: Option<LastCommit>,
-    rules: Option<Rules>,
-    /// The branch the rules are of.
-    ruled: Option<String>,
+    /// The branch at the remote whose rules were asked for. The core keeps them.
+    ruled: Option<BranchName>,
     identity: Option<(String, String)>,
     asked_identity: bool,
     asking_known: Asking,
@@ -183,7 +182,7 @@ impl qobject::CommitBox {
             (object.repo, object.of) = (repo, of);
             (object.held, object.known, object.last) = (Typed::default(), Known::default(), None);
             (object.looking, object.sending) = (false, None);
-            (object.rules, object.ruled, object.identity, object.asked_identity) = (None, None, None, false);
+            (object.ruled, object.identity, object.asked_identity) = (None, None, false);
             object.asking_known.forget();
             object.asking_last.forget();
             object.asking_rules.forget();
@@ -232,7 +231,10 @@ impl qobject::CommitBox {
             // It fails only if the app ends.
             let Ok(known) = known else { return };
             object.as_mut().rust_mut().known = known;
-            object.as_mut().ask_rules();
+            // They are asked for once another branch is checked out, or this one is called otherwise at the remote.
+            if open::repo().and_then(|repo| repo.branch_at_remote()) != object.ruled {
+                object.as_mut().ask_rules();
+            }
             object.as_mut().look_at_amending();
             object.look_again();
         });
@@ -287,21 +289,16 @@ impl qobject::CommitBox {
         });
     }
 
-    /// The rules of a branch are asked for once it is checked out.
+    /// Asks for the rules of the branch, also again when anything of the service may be new: the network is back, somebody signed in, a push was refused. The core
+    /// goes to the service only if what it has is not fresh.
     fn ask_rules(mut self: Pin<&mut Self>) {
         let Some(repo) = open::repo() else { return };
-        if self.ruled == self.known.branch {
-            return;
-        }
-        {
-            let mut object = self.as_mut().rust_mut();
-            (object.ruled, object.rules) = (object.known.branch.clone(), None);
-        }
+        self.as_mut().rust_mut().ruled = repo.branch_at_remote();
         let thread = self.qt_thread();
-        self.as_mut().rust_mut().asking_rules.ask(thread, async move { repo.rules().await }, |mut object, rules| {
-            // Without a sign-in, or offline, there is nothing to warn of.
-            object.as_mut().rust_mut().rules = rules.ok();
-            object.look_again();
+        self.as_mut().rust_mut().asking_rules.ask(thread, async move { repo.rules().await }, |object, rules| match rules {
+            Ok(_) => object.look_again(),
+            // Without a sign-in, or offline, there is nothing new to warn of.
+            Err(failure) => tracing::debug!(%failure, "the rules of the branch are not known"),
         });
     }
 
@@ -315,8 +312,9 @@ impl qobject::CommitBox {
             let email = object.identity.as_ref().map(|(_, email)| email.clone()).unwrap_or_default();
             let unknown = if email.is_empty() { None } else { committing::unknown_address(&email, account().as_ref()) };
             let says_length = desk::settings().commits.warn_of_long_summary;
-            let branch = object.known.branch.as_deref();
-            let mut warnings = committing::warnings(&object.held, branch, object.rules.as_ref(), has_identity, says_length);
+            let ruled = repo.as_ref().and_then(|repo| Some((repo.branch_at_remote()?.to_string(), repo.known_rules()?)));
+            let ruled = ruled.as_ref().map(|(branch, rules)| (branch.as_str(), rules));
+            let mut warnings = committing::warnings(&object.held, ruled, has_identity, says_length);
             object.unknown_address = unknown.is_some();
             warnings.extend(unknown);
             object.author_picture = QString::from(&pictures::of(&email));
@@ -501,7 +499,10 @@ impl qobject::CommitBox {
             let seen = tokio::spawn(async move { asked.seen().await }).await.ok().flatten();
             let (asked, shown) = (repo.clone(), known.clone());
             let look = move || (committing::known(&asked).on_screen() == shown.on_screen(), committing::too_large(&asked, &shown));
-            let looked = tokio::task::spawn_blocking(look).await;
+            let looked = match tokio::task::spawn_blocking(look).await {
+                Ok((is_same, large)) => Ok((is_same, committing::without_kept(&repo, large).await)),
+                Err(error) => Err(error),
+            };
             let _ = thread.queue(move |mut object| {
                 // Whatever came of it, the button works again. After another repository has come nothing is looked for any more.
                 if !std::mem::take(&mut object.as_mut().rust_mut().looking) || !open::is_here(&repo) {
@@ -537,16 +538,17 @@ impl qobject::CommitBox {
                 questions::ask(committing::question_of_hidden(hidden, go_on).of(spot));
             }
             Next::AskLarge => {
+                let here = repo.clone();
                 let go_on = move || {
                     let (repo, pressed) = (repo.clone(), pressed.clone());
                     let _ = thread.queue(move |object| object.go_on_to_commit(repo, pressed, 0, Vec::new()));
                 };
-                questions::ask(committing::question_of_large(&large, go_on).of(spot));
+                questions::ask(committing::question_of_large(&here, &large, go_on).of(spot));
             }
             Next::Commit => {
                 let (command, sent, of) = (committing::command(&pressed), pressed.held, self.of.clone());
                 self.begin(sent.clone());
-                // Something in the background may run by now; the core comes to this after it.
+                // What runs in the background by itself gives way to it, so it never waits for the network.
                 doing::run_then(repo, command, move |is_done| {
                     let _ = thread.queue(move |object| object.ended(of.as_ref(), &sent, is_done));
                 });
@@ -620,8 +622,10 @@ impl cxx_qt::Initialize for qobject::CommitBox {
             Event::Changed(id, Part::Settings) if open::is_open(id) => {
                 // A remote can have come or gone, and then the last commit is pushed or not.
                 object.as_mut().ask_last();
-                object.ask_identity();
+                object.as_mut().ask_identity();
+                object.ask_rules();
             }
+            Event::Changed(id, Part::Service) if open::is_open(id) => object.ask_rules(),
             Event::Running(id) if open::is_open(id) => {
                 // An undone commit gives its message back as the draft, and what went on has taken it.
                 let is_idle = open::repo().is_some_and(|repo| repo.running().is_none());
@@ -634,6 +638,7 @@ impl cxx_qt::Initialize for qobject::CommitBox {
             }
             Event::Accounts => {
                 object.as_mut().ask_picture();
+                object.as_mut().ask_rules();
                 object.look_again();
             }
             _ => {}

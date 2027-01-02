@@ -11,7 +11,7 @@ use cxx_qt_lib::QString;
 use tokio_util::sync::CancellationToken;
 
 use super::repository_finder::told;
-use crate::{adding, asking, desk, listed, open, signing};
+use crate::{adding, asked, asking, desk, listed, open, signing};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -226,6 +226,7 @@ impl qobject::Cloner {
                     object.needs_sign_in = matches!(failure.kind, FailureKind::SignIn(_) | FailureKind::NotFound);
                     let problem = match &failure.kind {
                         FailureKind::Exists(name) => format!("There is something in {name} already. Choose another folder."),
+                        FailureKind::HostChanged(_) => asked::of_failure(&failure),
                         _ => told(&failure),
                     };
                     object.problem = QString::from(&problem);
