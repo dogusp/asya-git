@@ -3,7 +3,7 @@
 A desktop client for Git repositories, for Linux, Windows and macOS. Its layout and flows are those of GitHub Desktop, and it works with GitHub, GitLab and
 Bitbucket alike, and with every other Git remote.
 
-**Status:** 1.0.0 is not released yet, so there is nothing to install. It runs on Linux and is being tested on Windows and macOS.
+**Status:** 1.0.0 is not released yet, so there is nothing to install. It runs on Linux, Windows and macOS, and is being tried with the three services.
 
 ![The changes of a repository, with two lines chosen for the next commit](docs/pictures/changes-dark.png)
 
