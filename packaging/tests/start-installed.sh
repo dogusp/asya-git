@@ -22,9 +22,13 @@ fail() {
   kill -KILL "$app" 2> /dev/null || true
   exit 1
 }
+# Where it stands still, which its log can't say.
+stuck() {
+  if [[ $OSTYPE == darwin* ]]; then sample "$app" 2 -mayDie >&2 || true; fi
+}
 seconds=0
 until grep -q 'Qt runs' "$log" 2> /dev/null; do
-  ((seconds++ < 120)) || fail "it did not get ready"
+  ((seconds++ < 120)) || { stuck; fail "it did not get ready"; }
   kill -0 "$app" 2> /dev/null || fail "it ended by itself"
   sleep 1
 done
