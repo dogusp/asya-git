@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read as _},
+    iter,
     path::{Component, Path, PathBuf},
 };
 
@@ -457,12 +458,13 @@ impl Search {
                 match root {
                     Root::Itself(place) => {
                         let real = where_it_leads(&place, Path::new(""));
-                        if is_apart && !is_within(&real, &own) {
-                            return Err(leads_out());
-                        }
                         let name = real.file_name().map_or_else(|| b"submodule".to_vec(), |name| bytes::of(name).to_vec());
-                        for real in [Some(real.clone()), named_in_file(&place)?.map(|target| bytes::real(&target))].into_iter().flatten() {
-                            note(&mut found, real, &name)?;
+                        let target = named_in_file(&place)?.map(|target| where_it_leads(&target, Path::new("")));
+                        for folder in iter::once(real).chain(target) {
+                            if is_apart && !is_within(&folder, &own) {
+                                return Err(leads_out());
+                            }
+                            note(&mut found, folder, &name)?;
                         }
                     }
                     Root::Below(place) => {
@@ -888,6 +890,21 @@ mod tests {
 
     fn entry(scope: Scope, key: &str, value: &str) -> Entry {
         Entry { scope, key: key.into(), value: value.into() }
+    }
+
+    /// Outside of our sandbox another repository can lie there than the one we see, or one where we see nothing.
+    #[tokio::test]
+    async fn apart_from_git_nothing_leads_out() {
+        let home = tempfile::tempdir().unwrap();
+        let own = bytes::real(home.path()).join("own");
+        std::fs::create_dir_all(own.join("modules")).unwrap();
+        for (target, is_fine) in [("modules", true), ("../elsewhere", false)] {
+            let file = own.join("file");
+            std::fs::write(&file, format!("gitdir: {target}\n")).unwrap();
+            let roots = || vec![Root::Itself(file.clone())];
+            assert_eq!(Search::default().go_on(roots(), vec![own.clone()], true).await.is_ok(), is_fine, "{target}");
+            assert!(Search::default().go_on(roots(), vec![own.clone()], false).await.is_ok(), "{target}");
+        }
     }
 
     #[test]
