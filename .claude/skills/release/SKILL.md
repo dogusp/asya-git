@@ -5,7 +5,7 @@ description: "How Asya for Git is versioned, built in CI, packaged and released 
 
 # CI and releases
 
-`packaging/README.md`, "Releasing", has the steps; 1.0.0 went out by them on 2027-01-02.
+`packaging/README.md`, "Releasing", has the steps; 1.0.0 and 1.0.1 went out by them on 2027-01-02.
 
 ## CI
 - On every push to `main`, never for a pull request: formatting, clippy with `-D warnings`, all tests, `cargo deny`, on all three systems.

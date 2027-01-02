@@ -4,7 +4,7 @@ The owner's own Git client for **Linux, Windows and macOS**: Rust core, Qt Quick
 those of GitHub Desktop, its look is that of Asya Mail and Asya Drive, and it works with **GitHub, GitLab and Bitbucket** alike.
 It stands on its own: no code is shared with the owner's other projects.
 
-**State (2027-01-02): 1.0.0 is released (tag `v1.0.0`). It offers GitHub alone, tried for real with the app on Linux (KDE, Wayland), Windows Server 2025 and macOS;
+**State (2027-01-02): 1.0.1 is released (tag `v1.0.1`). It offers GitHub alone, tried for real with the app on Linux (KDE, Wayland), Windows Server 2025 and macOS;
 GitLab and Bitbucket follow in a later version.** `docs/ARCHITECTURE.md`, `docs/DESIGN.md` and
 `docs/ROADMAP.md` say how: read them before any work, and the project's open tasks (see "Tracking").
 

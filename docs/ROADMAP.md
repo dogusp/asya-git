@@ -1,6 +1,6 @@
 # Roadmap
 
-**1.0.0** went out on 2027-01-02, on Linux, Windows and macOS, for GitHub. Signing in to GitLab and Bitbucket follows once it was tried there. The order below is that of the
+**1.0.0** went out on 2027-01-02, on Linux, Windows and macOS, for GitHub; 1.0.1 on the same day. Signing in to GitLab and Bitbucket follows once it was tried there. The order below is that of the
 work, not of releases. Code is written and reviewed first; it is built once, at the end. Tasks and their state are kept elsewhere.
 
 ## Waves
