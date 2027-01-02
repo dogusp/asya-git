@@ -82,8 +82,8 @@ FocusScope {
                 text: "Sign in to GitHub"
                 onClicked: signIn.begin("github")
             }
-            Service { objectName: "signInGitLab"; text: "Sign in to GitLab"; onClicked: signIn.begin("gitlab") }
-            Service { objectName: "signInBitbucket"; text: "Sign in to Bitbucket"; onClicked: signIn.begin("bitbucket") }
+            Service { objectName: "signInGitLab"; visible: signIn.offers("gitlab"); text: "Sign in to GitLab"; onClicked: signIn.begin("gitlab") }
+            Service { objectName: "signInBitbucket"; visible: signIn.offers("bitbucket"); text: "Sign in to Bitbucket"; onClicked: signIn.begin("bitbucket") }
             Label {
                 width: parent.width
                 topPadding: Theme.space8
@@ -97,8 +97,8 @@ FocusScope {
                 spacing: Theme.space8
 
                 OwnServer { objectName: "ownGitHub"; text: "GitHub Enterprise"; onClicked: signIn.showForm("github") }
-                OwnServer { objectName: "ownGitLab"; text: "GitLab"; onClicked: signIn.showForm("gitlab") }
-                OwnServer { objectName: "ownBitbucket"; text: "Bitbucket Data Center"; onClicked: signIn.showForm("bitbucket-data-center") }
+                OwnServer { objectName: "ownGitLab"; visible: signIn.offers("gitlab"); text: "GitLab"; onClicked: signIn.showForm("gitlab") }
+                OwnServer { objectName: "ownBitbucket"; visible: signIn.offers("bitbucket-data-center"); text: "Bitbucket Data Center"; onClicked: signIn.showForm("bitbucket-data-center") }
             }
         }
 

@@ -16,6 +16,7 @@ QtObject {
     property string account: ""
     property bool untilExit: false
 
+    function offers(service: string): bool { return Shell.offered.includes(service) }
     function begin(service: string) { note("begin " + service) }
     function showForm(service: string) {
         form = service

@@ -117,6 +117,16 @@ impl Client {
         }
     }
 
+    /// Whether this build offers a sign-in at such a service, on servers of one's own too. A service comes with its registration, since only then it was tried for real.
+    #[must_use]
+    pub const fn is_offered(kind: ServiceKind) -> bool {
+        match kind {
+            ServiceKind::GitHub => GITHUB.is_some(),
+            ServiceKind::GitLab => GITLAB.is_some(),
+            ServiceKind::Bitbucket | ServiceKind::BitbucketDataCenter => BITBUCKET.is_some(),
+        }
+    }
+
     /// Its id.
     #[must_use]
     pub fn id(&self) -> &str {
@@ -173,6 +183,7 @@ mod tests {
             (ServiceKind::GitLab, GITLAB.is_some()),
             (ServiceKind::Bitbucket, BITBUCKET.is_some()),
         ] {
+            assert_eq!(Client::is_offered(kind), registered);
             match Client::built_in(&Server::public(kind).unwrap()) {
                 Ok(client) => assert!(registered && !client.id().is_empty()),
                 Err(error) => {
@@ -181,6 +192,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_data_center_is_offered_with_bitbucket() {
+        assert_eq!(Client::is_offered(ServiceKind::BitbucketDataCenter), Client::is_offered(ServiceKind::Bitbucket));
     }
 
     #[test]

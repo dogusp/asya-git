@@ -34,8 +34,7 @@ Provides:       bundled(qt6-qtsvg) = 6.12.1
 %description
 Shows what you changed, lets you choose what goes into a commit, down to single
 lines, and takes you through branches, history, pull requests and conflicts. It
-works with GitHub, GitLab and Bitbucket, on their own servers too, and with
-every other Git remote.
+works with GitHub and with every other Git remote.
 
 It uses the Git of this computer, so hooks, signing and your settings work as
 in the terminal. No telemetry, no ads, no server of ours.

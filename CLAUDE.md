@@ -5,7 +5,7 @@ those of GitHub Desktop, its look is that of Asya Mail and Asya Drive, and it wo
 It stands on its own: no code is shared with the owner's other projects.
 
 **State (2027-01-02): all code of 1.0.0 is written. Its tests pass on Linux, Windows and macOS, its packages pass theirs, and GitHub was tried for real
-with the app on Linux (KDE, Wayland), Windows Server 2025 and macOS; GitLab and Bitbucket are still to come.** `docs/ARCHITECTURE.md`, `docs/DESIGN.md` and
+with the app on Linux (KDE, Wayland), Windows Server 2025 and macOS. 1.0.0 offers GitHub alone; GitLab and Bitbucket follow.** `docs/ARCHITECTURE.md`, `docs/DESIGN.md` and
 `docs/ROADMAP.md` say how: read them before any work, and the project's open tasks (see "Tracking").
 
 ## Hard rules
@@ -90,6 +90,8 @@ becomes a task. Nothing from the vault is copied into this repository.
 - **The first release has all three services** (2026-12-31): sign-in, the list of repositories, clone, publish, pull requests (merge requests
   at GitLab) and CI state, with GitHub Enterprise, self-hosted GitLab and Bitbucket Data Center.
 - **Everything planned is in v1.0.0** (2026-12-31, the owner): every open task of the vault comes out with the first release, nothing is put off.
+- **GitLab and Bitbucket come after v1.0.0** (2027-01-02, the owner): 1.0.0 goes out without their live tests. Their code stays; a build offers their sign-in, own servers included, only
+  when it has their registration (`Client::is_offered`).
 - **Sign-in in the browser only** (2026-12-31, the owner; see Hard rules). Bitbucket seems to need a client
   secret for it: if its documentation offers no way without one, that value stands in the app, as in Git Credential Manager (the owner agreed,
   2026-12-31). It is then public and protects nothing, so no part of the design relies on it. GitHub and GitLab get none.

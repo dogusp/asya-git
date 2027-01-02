@@ -63,6 +63,14 @@ TestCase {
         compare(steps.session.calls, ["begin github", "begin gitlab", "begin bitbucket"])
         verify(fields(steps).every(field => !field.visible), "nothing can be typed")
     }
+    function test_only_what_this_build_offers_can_be_chosen() {
+        const before = Shell.offered
+        Shell.offered = ["github"]
+        const steps = make(stepsMaker)
+        const shown = ["signInGitHub", "signInGitLab", "signInBitbucket", "ownGitHub", "ownGitLab", "ownBitbucket"].filter(name => part(steps, name).visible)
+        Shell.offered = before
+        compare(shown, ["signInGitHub", "ownGitHub"])
+    }
     function test_a_code_is_copied_and_stands_beside_its_server() {
         const steps = make(stepsMaker)
         steps.session.server = "github.com"

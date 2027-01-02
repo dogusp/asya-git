@@ -18,7 +18,8 @@ QtObject {
     function mayClose(): bool { return running.length === 0 }
     function stopRunning() { stopped = true }
 
-    // Of the stand-in only.
+    // Of the stand-in only. What its sign-in offers:
+    property list<string> offered: ["github", "gitlab", "bitbucket", "bitbucket-data-center"]
     property string copied: ""
     property bool stopped: false
     property var dropped: []

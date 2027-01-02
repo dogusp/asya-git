@@ -46,6 +46,10 @@ pub mod qobject {
         #[qsignal]
         fn shown_changed(self: Pin<&mut SignIn>);
 
+        /// Whether this build offers a sign-in at such a service: "github", "gitlab", "bitbucket", "bitbucket-data-center".
+        #[qinvokable]
+        fn offers(self: &SignIn, service: &QString) -> bool;
+
         /// Signs in at the public server of this service: "github", "gitlab", "bitbucket".
         #[qinvokable]
         fn begin(self: Pin<&mut SignIn>, service: &QString);
@@ -159,6 +163,11 @@ impl qobject::SignIn {
             object.show();
         }
         self.shown_changed();
+    }
+
+    #[expect(clippy::unused_self, reason = "QML calls it on the object")]
+    fn offers(&self, service: &QString) -> bool {
+        signing::kind(&service.to_string()).is_some_and(Client::is_offered)
     }
 
     fn begin(self: Pin<&mut Self>, service: &QString) {

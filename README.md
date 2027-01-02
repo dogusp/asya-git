@@ -1,9 +1,9 @@
 # Asya for Git
 
-A desktop client for Git repositories, for Linux, Windows and macOS. Its layout and flows are those of GitHub Desktop, and it works with GitHub, GitLab and
-Bitbucket alike, and with every other Git remote.
+A desktop client for Git repositories, for Linux, Windows and macOS. Its layout and flows are those of GitHub Desktop, and it works with GitHub and with
+every other Git remote. Signing in to GitLab and Bitbucket comes with a later version; until then their repositories work with the SSH keys or the credential helper you have.
 
-**Status:** 1.0.0 is not released yet, so there is nothing to install. It runs on Linux, Windows and macOS, and is being tried with the three services.
+**[Download the newest version](https://github.com/dogusp/asya-git/releases/latest)** for Linux, Windows or macOS.
 
 ![The changes of a repository, with two lines chosen for the next commit](docs/pictures/changes-dark.png)
 
@@ -12,10 +12,10 @@ Bitbucket alike, and with every other Git remote.
 - Committing whole files, parts of them or single lines
 - Branches, merging, rebasing, cherry-picking, squashing and reordering, each with a look at what would happen
 - Stashed changes, tags, conflicts, and several worktrees side by side
-- Pull requests and their checks at GitHub, GitLab and Bitbucket, company servers included
+- Pull requests and their checks at GitHub
 - Signing in only in the browser: it never asks for a token or a password
 - Not losing work: what is discarded goes to the trash, and rewritten commits can be brought back
-- Keyboard and screen reader, light and dark
+- All of it by keyboard, light and dark
 
 It runs the real `git`, so your hooks, signing, LFS and SSH keys are used as in a terminal. No account is needed for work on your own computer. There is no telemetry, no
 ads and no server of ours.
@@ -26,7 +26,7 @@ The [guide](docs/GUIDE.md) says how to work with it.
 
 ## Packages
 
-Planned for the first release: Flatpak, AppImage, `.deb` and `.rpm` for Linux, `.exe` for Windows, `.dmg` for macOS. On Linux, Git 2.39 or newer has to be
+Flatpak, AppImage, `.deb` and `.rpm` for Linux, `.exe` for Windows, `.dmg` for macOS. On Linux, Git 2.39 or newer has to be
 installed; on Windows and macOS it comes along.
 
 ## Building from source

@@ -2,12 +2,12 @@
 Type=Application
 Name=Asya for Git
 GenericName=Git Client
-Comment=Commit, branch and work with pull requests on GitHub, GitLab and Bitbucket
+Comment=Commit, branch and work with pull requests on GitHub
 Icon=io.github.dogusp.asya-for-git
 Exec=asya-for-git %u
 Terminal=false
 Categories=Development;RevisionControl;
 MimeType=x-scheme-handler/asya-for-git;
-Keywords=git;version control;commit;branch;merge;pull request;github;gitlab;bitbucket;
+Keywords=git;version control;commit;branch;merge;pull request;github;
 StartupNotify=true
 StartupWMClass=asya-for-git

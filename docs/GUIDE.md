@@ -2,12 +2,14 @@
 
 How to work with Asya for Git. It helps to know GitHub Desktop or the `git` program, but neither is needed.
 
-> Version 1.0.0 is not released yet. There are no packages to download, and signing in to gitlab.com and bitbucket.org begins to work
-> once the app is registered there.
+> This version signs in to GitHub. What the guide says of signing in to GitLab and Bitbucket, and of their pull requests and checks, comes with a later version. Until then their
+> repositories work with the SSH keys or the credential helper you have.
 
 On a Mac, press `Cmd` where this guide says `Ctrl`.
 
 ## Install
+
+The packages are on the [release page](https://github.com/dogusp/asya-git/releases/latest).
 
 | System | Package | |
 | --- | --- | --- |

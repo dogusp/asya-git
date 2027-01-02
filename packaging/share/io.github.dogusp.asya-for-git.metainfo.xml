@@ -19,8 +19,7 @@
       history, pull requests and conflicts.
     </p>
     <p>
-      It works with GitHub, GitLab and Bitbucket, on their own servers too, and with every other Git remote. You sign in
-      in your browser; the app never asks for a token.
+      It works with GitHub and with every other Git remote. You sign in in your browser; the app never asks for a token.
     </p>
     <p>
       It uses the Git of your computer, so hooks, signing and your settings work as in the terminal. It is free and open
@@ -63,7 +62,7 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="1.0.0" type="stable" date="2026-12-31">
+    <release version="1.0.0" type="stable" date="2027-01-02">
       <description>
         <p>The first release.</p>
       </description>
