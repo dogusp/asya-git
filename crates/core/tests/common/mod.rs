@@ -15,11 +15,11 @@ use std::{
 
 use asya_for_git_auth::{Server, Web};
 use asya_for_git_core::{Command, CommitOptions, Core, Done, Event, Install, Opening, Outcome, Parts, Repo, Shelf, Trash, Versions};
-use asya_for_git_model::{BranchName, CommitText, Failure, RepoPath, ServiceKind};
+use asya_for_git_model::{Account, AccountId, BranchName, CommitText, Failure, Host, RepoPath, ServiceKind};
 use asya_for_git_services::Network;
 use asya_for_git_store::Store;
 use asya_for_git_system::{
-    secrets::MemoryStore,
+    secrets::{MemoryStore, SecretStore as _},
     trash::{Outcome as Trashed, Stayed, Went, Why},
 };
 use tempfile::TempDir;
@@ -58,6 +58,11 @@ pub fn yard_with(service: &str, has_trash: bool) -> Yard {
 }
 
 pub fn yard_of(setting: &Setting<'_>) -> Yard {
+    yard_at(setting, Versions::new().unwrap())
+}
+
+/// `versions`: where a newer version is looked for.
+pub fn yard_at(setting: &Setting<'_>, versions: Versions) -> Yard {
     let folder = tempfile::tempdir().unwrap();
     let at = |name: &str| folder.path().join(name);
     fs::write(
@@ -68,11 +73,11 @@ pub fn yard_of(setting: &Setting<'_>) -> Yard {
     .unwrap();
     fs::write(at("system"), "").unwrap();
     fs::create_dir(at("trash")).unwrap();
-    begun(folder, setting, Arc::new(MemoryStore::new()))
+    begun(folder, setting, Arc::new(MemoryStore::new()), versions)
 }
 
 /// The app starts over what stands in this folder.
-fn begun(folder: TempDir, setting: &Setting<'_>, secrets: Arc<MemoryStore>) -> Yard {
+fn begun(folder: TempDir, setting: &Setting<'_>, secrets: Arc<MemoryStore>, versions: Versions) -> Yard {
     let at = |name: &str| folder.path().join(name);
     let store = Arc::new(Store::open(&at("settings"), &at("state")).unwrap().store);
     let events = Arc::<Mutex<Vec<Event>>>::default();
@@ -92,7 +97,7 @@ fn begun(folder: TempDir, setting: &Setting<'_>, secrets: Arc<MemoryStore>) -> Y
         secrets: Arc::clone(&secrets) as Arc<dyn asya_for_git_system::secrets::SecretStore>,
         web: Web::stand_in(servers, setting.service, second).unwrap(),
         network: Network::stand_in(setting.service, second).unwrap(),
-        versions: Versions::new().unwrap(),
+        versions,
         trash: trash(setting.has_trash.then(|| at("trash"))),
         tell: Arc::new(move |event| heard.lock().unwrap().push(event)),
     });
@@ -146,7 +151,8 @@ impl Yard {
             }
         };
         tokio::time::timeout(Duration::from_secs(20), ended).await.unwrap();
-        begun(folder, &Setting { service: NOWHERE, has_trash: true, helper: None, of_the_user: Vec::new() }, secrets)
+        let setting = Setting { service: NOWHERE, has_trash: true, helper: None, of_the_user: Vec::new() };
+        begun(folder, &setting, secrets, Versions::new().unwrap())
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -219,6 +225,24 @@ impl Yard {
     pub fn heard(&self, event: &Event) -> bool {
         self.events.lock().unwrap().contains(event)
     }
+}
+
+/// Mara is signed in at github.com from now on, for which the stand-in answers.
+pub async fn sign_in(yard: &Yard) -> AccountId {
+    sign_in_as(yard, "7", "mara", "first-access").await
+}
+
+/// The same for somebody with this number and name, whose questions bear this made-up token.
+pub async fn sign_in_as(yard: &Yard, user: &str, login: &str, access: &str) -> AccountId {
+    let id = AccountId { service: ServiceKind::GitHub, host: Host::parse("github.com").unwrap(), user: user.into() };
+    let secret = serde_json::json!({
+        "version": 1, "login": login, "access": access, "refresh": null, "ends": null, "life": null,
+        "client": "made-up-client-id", "client_secret": null, "redirect": null
+    });
+    yard.secrets.write(&format!("github:github.com:{user}"), "a test", &secret.to_string().into()).await.unwrap();
+    let account = Account { id: id.clone(), login: login.into(), name: login.into(), emails: Vec::new(), avatar: None };
+    yard.store.change_state(|state| state.put_account(account));
+    id
 }
 
 pub async fn run(repo: &Repo, command: Command) -> Result<Outcome, Failure> {

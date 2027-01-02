@@ -14,7 +14,7 @@ use asya_for_git_model::{Failure, FailureKind, ObjectId, OperationKind, RepoPath
 use super::{
     Control, Course, KeptFrom, Takes,
     discard::{bring, without_empty_folders},
-    index::{Entry, SUBMODULE},
+    index::{Entry, SUBMODULE, Strictness},
     keep::{Kept, Record, Solve, Stand},
     met, portions,
 };
@@ -39,7 +39,7 @@ pub enum Side {
 pub struct Solved {
     /// These still have the marks of a conflict in them and were left as they are. The user has to be asked.
     pub marks: Vec<RepoPath>,
-    /// The folders of these submodules are empty, so there is nothing to take as it stands. They are still in conflict: a side has to be chosen for each
+    /// The folders of these submodules are empty, or this system can't have a file of this name, so there is nothing to take as it stands. They are still in conflict: a side has to be chosen for each
     /// ([`Repository::solve_with`]).
     pub not_here: Vec<RepoPath>,
     /// Takes the others back: they are in conflict again then. None if there are no others.
@@ -62,28 +62,39 @@ impl Repository {
         let only = std::slice::from_ref(file);
         in_conflict(&status, only)?;
         let root = self.layout().root.clone().ok_or_else(|| Failure::new(FailureKind::ChangedMeanwhile))?;
-        let place = bytes::in_folder(&root, file).ok_or_else(|| Failure::new(FailureKind::AccessDenied(root.clone())))?;
+        // None for a name that this system can't have. Of such a one only the index knows.
+        let place = match bytes::in_folder(&root, file) {
+            None if !bytes::has_no_such_name(file) => return Err(Failure::new(FailureKind::AccessDenied(root))),
+            place => place,
+        };
         let stages = course.stages(only).await?;
         let wanted = if side == Side::Ours { 1 } else { 2 };
         let entry = stages.get(file).and_then(|stages| stages[wanted].clone());
-        let is_submodule = matches!(entry, Some((SUBMODULE, _)));
-        let is_folder = |place: &Path| place.symlink_metadata().is_ok_and(|found| found.is_dir());
+        let is_submodule = place.is_some() && matches!(entry, Some((SUBMODULE, _)));
+        let is_folder = place.as_ref().is_some_and(|place| place.symlink_metadata().is_ok_and(|found| found.is_dir()));
         // A folder took its place, or a file that of its folder.
-        if !is_submodule && entry.is_some() && met(&root, file).is_some_and(|found| found != *file || is_folder(&place)) {
+        let is_taken = || met(&root, file).is_some_and(|found| found != *file || is_folder);
+        if place.is_some() && !is_submodule && entry.is_some() && is_taken() {
             return Err(Failure::new(FailureKind::WouldOverwrite(vec![file.clone()])));
         }
         let space = course.space()?;
-        course.make_ready(space.path(), &[(file.clone(), entry.clone())].into()).await?;
+        if place.is_some() {
+            course.make_ready(space.path(), &[(file.clone(), entry.clone())].into()).await?;
+        }
         let (was, _) = course.on_disk(only).await?;
         let kept = course.keep_conflicts(&status, &stages, &was, vec![(file.clone(), entry.clone())]).await?;
 
         // The conflict goes last. Until the file is right, going on would take one with marks in it. Only a submodule needs the index first.
         let solving = async {
+            if place.is_none() {
+                let strictness = Strictness::of([(file, &entry)])?;
+                return course.put_lines(strictness, course.lines_of(&[(file.clone(), entry.clone())].into())).await;
+            }
             if is_submodule {
                 course.put_entries(&[(file.clone(), entry.clone())].into()).await?;
                 return course.bring_submodule(file).await;
             }
-            if entry.is_some() || !is_folder(&place) {
+            if entry.is_some() || !is_folder {
                 course.put_file(space.path(), &root, file, entry.as_ref()).await?;
             }
             course.put_entries(&[(file.clone(), entry.clone())].into()).await
@@ -117,7 +128,7 @@ impl Repository {
             return Ok(solved);
         }
         let (mut was, stays) = course.on_disk(&good).await?;
-        // The folder of a submodule that was not fetched says nothing, so a side has to be chosen.
+        // The folder of a submodule that was not fetched says nothing, and neither does the disk of a name that it can't have. So a side has to be chosen.
         was.retain(|file, _| !stays.contains(file));
         if !was.is_empty() {
             let stages = course.stages(&good).await?;
@@ -138,7 +149,7 @@ impl Repository {
 
 impl Course<'_> {
     /// The stages of these files in the user's index. One that is not in conflict is not there.
-    async fn stages(&self, files: &[RepoPath]) -> Result<HashMap<RepoPath, Stages>, Failure> {
+    pub(super) async fn stages(&self, files: &[RepoPath]) -> Result<HashMap<RepoPath, Stages>, Failure> {
         let mut all: HashMap<RepoPath, Stages> = HashMap::new();
         for names in portions(files) {
             let command = self.repository.command("ls-files").options(&["--unmerged", "-z"]);
@@ -288,7 +299,7 @@ impl Course<'_> {
             return Ok(());
         }
         let own = self.own_index()?;
-        self.put_into(&own, &files).await?;
+        self.put_to_write(&own, &files).await?;
         // The slash at the end makes it a folder.
         let command = own.with(self.changing("checkout-index")).glued("--prefix=", &Folder(&space.join("")));
         command.options(&["-z", "--stdin"]).input(super::listed(files.keys())).done().await?;
@@ -317,7 +328,7 @@ impl Course<'_> {
             return Ok(());
         };
         let own = self.own_index()?;
-        self.put_into(&own, &[(file.clone(), Some(link.clone()))].into()).await?;
+        self.put_to_write(&own, &[(file.clone(), Some(link.clone()))].into()).await?;
         own.with(self.changing("checkout-index")).options(&["-z", "--stdin"]).input(super::listed([file])).done().await?;
         Ok(())
     }
@@ -340,7 +351,13 @@ impl Course<'_> {
                 }
             }
         }
-        self.unlocked(|| self.tidy("update-index").options(&["-z", "--index-info"]).input(lines.clone())).await?;
+        let strictness = Strictness::of(stages.iter().flat_map(|(file, stages)| stages.iter().map(move |entry| (file, entry))))?;
+        self.put_lines(strictness, lines).await
+    }
+
+    /// Writes lines for `update-index --index-info` about names that are or were in conflict into the user's index.
+    async fn put_lines(&self, strictness: Strictness, lines: Vec<u8>) -> Result<(), Failure> {
+        self.unlocked(|| strictness.with(self.tidy("update-index")).options(&["-z", "--index-info"]).input(lines.clone())).await?;
         self.refresh().await;
         Ok(())
     }

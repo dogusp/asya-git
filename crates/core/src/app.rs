@@ -29,6 +29,7 @@ use crate::{
     questions::{self, Questions},
     selection::Selection,
     services,
+    turns::Turns,
 };
 
 /// News of progress come at most this often.
@@ -47,7 +48,7 @@ pub(crate) struct Inner {
     /// What writes. It is waited for at the end.
     pub(crate) writes: TaskTracker,
     pub(crate) repos: Mutex<HashMap<RepositoryId, Repo>>,
-    turns: Mutex<HashMap<RepositoryId, Turns>>,
+    gates: Mutex<HashMap<RepositoryId, Gates>>,
     /// What is chosen for the next commit in each folder, as long as the app runs. What the user took out must not come back because they looked at another
     /// repository.
     pub(crate) selections: Mutex<HashMap<(RepositoryId, PathBuf), Arc<Selection>>>,
@@ -59,8 +60,8 @@ pub(crate) struct Inner {
 
 /// Who may do something to a repository, one after the other. They outlast a [`Repo`], as it can be opened again while a command still runs.
 #[derive(Clone, Default)]
-pub(crate) struct Turns {
-    pub(crate) writes: Arc<tokio::sync::Mutex<()>>,
+pub(crate) struct Gates {
+    pub(crate) writes: Turns,
     opens: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -147,7 +148,7 @@ impl Core {
             services: Mutex::default(),
             writes: TaskTracker::new(),
             repos: Mutex::default(),
-            turns: Mutex::default(),
+            gates: Mutex::default(),
             selections: Mutex::default(),
             faces: Mutex::default(),
             git: tokio::sync::Mutex::default(),
@@ -268,8 +269,10 @@ impl Core {
             asking: attended.as_ref().map(|attended| attended.asking.clone()),
             folders: false,
             submodules: true,
+            tidies: true,
         };
         let tell = Arc::clone(&self.0.parts.tell);
+        let address = request.address.clone();
         self.written(async move {
             let mut work = std::pin::pin!(git.clone_repository(&request, &control));
             let mut told: Option<Instant> = None;
@@ -287,7 +290,7 @@ impl Core {
             if let Some(attended) = attended {
                 attended.finish().await;
             }
-            folder
+            folder.map_err(|failure| questions::compared(failure, std::slice::from_ref(&address)))
         })
         .await
     }
@@ -307,7 +310,7 @@ impl Core {
         // One that was chosen for it is of another server if the remote was changed later.
         let account = services::account_at(account.as_ref(), std::slice::from_ref(&address), &self.accounts());
         // A worktree that lay elsewhere knows nothing of the new one.
-        let _one = self.0.turns(id).opens.lock_owned().await;
+        let _one = self.0.gates(id).opens.lock_owned().await;
         self.clone_into(number, request, account, stop).await?;
         // One that was open when the folder went knows only the old repository.
         let open = lock(&self.0.repos).get(&id).cloned();
@@ -347,10 +350,10 @@ impl Core {
     /// `NoTrash` if it did not go: it stays in the list then, and open if it was. Should the system delete it instead, that comes as [`Event::Background`].
     pub async fn trash_folder(&self, id: RepositoryId) -> Result<(), Failure> {
         let folder = self.0.saved(id)?.folder;
-        let (core, turns) = (self.clone(), self.0.turns(id));
+        let (core, gates) = (self.clone(), self.0.gates(id));
         let work = async move {
-            let _opens = turns.opens.lock_owned().await;
-            let _writes = turns.writes.lock_owned().await;
+            let _opens = gates.opens.lock_owned().await;
+            let _writes = gates.writes.take().await;
             // Windows moves no folder that is watched.
             let open = lock(&core.0.repos).get(&id).cloned();
             if let Some(repo) = &open {
@@ -403,7 +406,7 @@ impl Core {
     /// # Errors
     /// `RepositoryGone`: it is marked as missing then. `OwnedByOther`, `GitMissing`…
     pub async fn open(&self, id: RepositoryId) -> Result<Opening, Failure> {
-        let opens = self.0.turns(id).opens;
+        let opens = self.0.gates(id).opens;
         let _one = opens.lock().await;
         let (folder, way) = self.0.way_to(id).await?;
         Ok(self.enter(id, folder, way).await)
@@ -415,7 +418,7 @@ impl Core {
     /// # Errors
     /// As in [`Core::open`]. `RepositoryGone` if this worktree is gone: what was open stays open, and no other is opened in its place.
     pub async fn open_worktree(&self, id: RepositoryId, folder: &Path) -> Result<Opening, Failure> {
-        let opens = self.0.turns(id).opens;
+        let opens = self.0.gates(id).opens;
         let _one = opens.lock().await;
         let way = self.0.way_into(id, folder).await?;
         Ok(self.enter(id, folder.to_owned(), way).await)
@@ -574,9 +577,9 @@ impl Inner {
         }
     }
 
-    /// The turns of a repository.
-    pub(crate) fn turns(&self, id: RepositoryId) -> Turns {
-        lock(&self.turns).entry(id).or_default().clone()
+    /// What lets one after the other into a repository.
+    pub(crate) fn gates(&self, id: RepositoryId) -> Gates {
+        lock(&self.gates).entry(id).or_default().clone()
     }
 
     /// The worktree that was chosen last and the way into it. If that one is gone, and only then, it is the repository's own folder.
@@ -684,8 +687,7 @@ mod tests {
         let yard = crate::common::yard();
         let root = yard.boat("lamp", &[]);
         let id = yard.open(&root).await.id();
-        let writes = yard.core.0.turns(id).writes;
-        let writing = writes.lock().await;
+        let writing = yard.core.0.gates(id).writes.take().await;
         let mut going = std::pin::pin!(yard.core.trash_folder(id));
         assert!(timeout(Duration::from_millis(50), &mut going).await.is_err());
         assert!(root.exists());

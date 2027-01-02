@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -14,7 +15,7 @@ use tempfile::TempDir;
 use super::{Course, LOCK_WAITS, listed, portions};
 use crate::{
     Repository,
-    bytes::{self, Malformed},
+    bytes::{self, Entering, Malformed},
     failure::of_system,
     run::{Command, Raw},
 };
@@ -37,6 +38,54 @@ impl OwnIndex {
     }
 }
 
+/// Git for Windows takes no name into an index that Windows can't have, such as `aux.c`, not even out of a commit that has it (`verify_path` in its
+/// `read-cache.c`), and `update-index` passes over it without a failure. Nobody could commit anything there. So such a name is let in, and only such a one: with this setting
+/// git would also take `git~1/config`, and hooks see our index ([`bytes::entering`]). To take a name out of an index it is always set.
+const ANY_NAME: &str = "core.protectNTFS=false";
+
+/// How strict git has to be with names that go into an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Strictness {
+    /// As it is by itself.
+    Own,
+    /// There are names among them that Windows can't have.
+    AnyName,
+}
+
+impl Strictness {
+    /// For these names. What goes is no danger, whatever its name.
+    ///
+    /// # Errors
+    /// For one that could be another file on the disk, or one of Git's own. `update-index` would leave it out in silence.
+    pub(super) fn of<'n>(entries: impl IntoIterator<Item = (&'n RepoPath, &'n Entry)>) -> Result<Self, Failure> {
+        let mut strictness = Self::Own;
+        for (file, entry) in entries {
+            let is_link = entry.as_ref().is_some_and(|(mode, _)| mode & 0o170_000 == 0o120_000);
+            match bytes::entering(file, is_link) {
+                Entering::AsItIs => {}
+                Entering::Never if entry.is_some() => return Err(led_elsewhere(file)),
+                Entering::Unasked | Entering::Never => strictness = Self::AnyName,
+            }
+        }
+        Ok(strictness)
+    }
+
+    pub(super) fn with(self, command: Command) -> Command {
+        match self {
+            Self::Own => command,
+            Self::AnyName => command.setting(ANY_NAME),
+        }
+    }
+}
+
+/// Not `NoSuchName`: nobody can leave it out of a commit, as it stands in the last one or in the index already.
+fn led_elsewhere(file: &RepoPath) -> Failure {
+    let details = format!(
+        "The repository has a file with the name {file}. On some systems that is another file, maybe one of Git's own, so Git does not take it."
+    );
+    Failure::with_details(FailureKind::Unknown, details)
+}
+
 fn within(index: Option<&OwnIndex>, command: Command) -> Command {
     match index {
         Some(index) => index.with(command),
@@ -44,16 +93,25 @@ fn within(index: Option<&OwnIndex>, command: Command) -> Command {
     }
 }
 
-/// Whether something stands on the disk that can go into an index under this name: a file, a link, or a repository in a folder.
-fn is_there(root: &Path, file: &RepoPath) -> bool {
-    let Some(place) = bytes::in_folder(root, file) else { return false };
-    place.symlink_metadata().is_ok_and(|found| !found.is_dir() || place.join(".git").symlink_metadata().is_ok())
+/// Whether something stands on the disk that can go into an index under this name: a file, a link, or a repository in a folder. Also false behind a link, and
+/// where a folder stands now: git would fail at both.
+///
+/// # Errors
+/// If nobody can tell: this system has no file of this name, or does not let us look. Git takes only what is surely missing for deleted too
+/// (`is_missing_file_error`).
+fn is_there(root: &Path, file: &RepoPath) -> Result<bool, Failure> {
+    let Some(place) = bytes::in_folder_or_gone(root, file)? else { return Ok(false) };
+    match place.symlink_metadata() {
+        Ok(found) => Ok(!found.is_dir() || place.join(".git").symlink_metadata().is_ok()),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+        Err(error) => Err(of_system(&place, &error)),
+    }
 }
 
 /// Whether an empty folder stands there instead of the repository of a submodule, which was not fetched.
 fn is_without_repository(root: &Path, file: &RepoPath) -> bool {
     let Some(place) = bytes::in_folder(root, file) else { return false };
-    place.symlink_metadata().is_ok_and(|found| found.is_dir()) && !is_there(root, file)
+    place.symlink_metadata().is_ok_and(|found| found.is_dir()) && place.join(".git").symlink_metadata().is_err()
 }
 
 /// What the user's index says of a name.
@@ -157,13 +215,26 @@ impl Course<'_> {
     }
 
     /// Makes an index say what a commit says, or nothing at all. What it knows about the files on the disk stays in it.
+    ///
+    /// # Errors
+    /// If the commit has a name that could be another file on the disk. Git checks no such commit out either.
     pub(super) async fn reset_index(&self, index: &OwnIndex, to: Option<&ObjectId>) -> Result<(), Failure> {
-        let command = index.with(self.tidy("read-tree"));
-        match to {
-            Some(commit) => command.options(&["--reset", "-i"]).value(&Revision::Object(commit.clone())).done().await?,
-            None => command.option("--empty").done().await?,
+        let Some(commit) = to else {
+            index.with(self.tidy("read-tree")).option("--empty").done().await?;
+            return Ok(());
         };
-        Ok(())
+        let commit = Revision::Object(commit.clone());
+        let read =
+            |strictness: Strictness| strictness.with(index.with(self.tidy("read-tree"))).options(&["--reset", "-i"]).value(&commit).done();
+        let Err(failure) = read(Strictness::Own).await else { return Ok(()) };
+        // All names of a large repository are only listed if git refused one. It changed nothing then.
+        let Ok(tree) = self.repository.command("ls-tree").options(&["-r", "-z", "--full-tree"]).value(&commit).done().await else {
+            return Err(failure);
+        };
+        match Strictness::of(parse_tree(&tree.stdout)?.iter().map(|(file, entry)| (file, entry)))? {
+            Strictness::Own => Err(failure),
+            Strictness::AnyName => read(Strictness::AnyName).await.map(|_| ()),
+        }
     }
 
     /// The tree of what is staged in the user's index. It fails while files are in conflict.
@@ -178,9 +249,16 @@ impl Course<'_> {
     }
 
     /// What is staged, with these files as they stand on the disk now: a tree that keeps what a conflict was solved with, or what a reset takes away.
+    ///
+    /// The disk says nothing of a name that this system can't have. What is staged of it stays then, and if it is in conflict, what the branch has.
     pub(super) async fn tree_with_disk(&self, files: &[RepoPath]) -> Result<ObjectId, Failure> {
         let own = self.own_index()?;
-        self.take_from_disk(Some(&own), files).await?;
+        let (nameless, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(bytes::has_no_such_name);
+        let ours: HashMap<_, _> = self.stages(&nameless).await?.into_iter().map(|(file, [_, ours, _])| (file, ours)).collect();
+        if !ours.is_empty() {
+            self.put_into(&own, &ours).await?;
+        }
+        self.take_from_disk(Some(&own), &files).await?;
         self.tree_of(&own).await
     }
 
@@ -189,6 +267,9 @@ impl Course<'_> {
     ///
     /// Of files that a sparse checkout leaves out and of submodules that were not fetched the disk says nothing: these are the answer, and for them the user's
     /// index counts. It stays as it is, and one of ours gets what stands there.
+    ///
+    /// # Errors
+    /// `AccessDenied` for a file that can't be looked at here. It is never taken for a deleted one, and nothing was changed then.
     pub(super) async fn take_from_disk(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
         let Some(root) = &self.repository.layout().root else { return Ok(Vec::new()) };
         let known = self.indexed(None, files).await?;
@@ -196,10 +277,9 @@ impl Course<'_> {
         for file in files {
             if let Some(known) = known.get(file).filter(|known| known.counts_alone(root, file)) {
                 stays.insert(file.clone(), known.entry.clone());
-            } else if is_there(root, file) {
+            } else if is_there(root, file)? {
                 there.push(file.clone());
             } else {
-                // Also one behind a link, and one where a folder stands now: git would fail at both.
                 gone.push(file.clone());
             }
         }
@@ -229,12 +309,14 @@ impl Course<'_> {
         Ok(known)
     }
 
-    /// What git would put into the user's index for these files as they stand on the disk, without doing it. Beside it those of which the disk says nothing, as
-    /// [`take_from_disk`](Self::take_from_disk) tells them.
+    /// What git would put into the user's index for these files as they stand on the disk, without doing it. Beside it those of which the disk says nothing: those that
+    /// [`take_from_disk`](Self::take_from_disk) tells, and names that this system can't have.
     pub(super) async fn on_disk(&self, files: &[RepoPath]) -> Result<(HashMap<RepoPath, Entry>, Vec<RepoPath>), Failure> {
         // A copy and not an empty one: line ends are read with a look at what the index has.
         let own = self.own_index()?;
-        let stays = self.take_from_disk(Some(&own), files).await?;
+        let (nameless, here): (Vec<_>, Vec<_>) = files.iter().cloned().partition(bytes::has_no_such_name);
+        let mut stays = self.take_from_disk(Some(&own), &here).await?;
+        stays.extend(nameless);
         let known = self.indexed(Some(&own), files).await?;
         let entry = |file: &RepoPath| known.get(file).and_then(|known| known.entry.clone());
         Ok((files.iter().map(|file| (file.clone(), entry(file))).collect(), stays))
@@ -249,7 +331,18 @@ impl Course<'_> {
         Ok(bytes::id(bytes::one_answer(&answer.stdout)).ok_or(Malformed("the tree of an index"))?)
     }
 
+    /// Puts entries into an index that only becomes a tree.
+    ///
+    /// # Errors
+    /// For a name that could be another file on the disk.
     pub(super) async fn put_into(&self, index: &OwnIndex, entries: &HashMap<RepoPath, Entry>) -> Result<(), Failure> {
+        let command = Strictness::of(entries)?.with(index.with(self.tidy("update-index")));
+        command.options(&["-z", "--index-info"]).input(self.lines_of(entries)).done().await?;
+        Ok(())
+    }
+
+    /// The same for one that files are written out of. Git refuses a name that would lead elsewhere.
+    pub(super) async fn put_to_write(&self, index: &OwnIndex, entries: &HashMap<RepoPath, Entry>) -> Result<(), Failure> {
         index.with(self.tidy("update-index")).options(&["-z", "--index-info"]).input(self.lines_of(entries)).done().await?;
         Ok(())
     }
@@ -258,13 +351,16 @@ impl Course<'_> {
     pub(super) async fn take_out_of(&self, index: Option<&OwnIndex>, files: &[RepoPath]) -> Result<(), Failure> {
         if !files.is_empty() {
             let options = ["--force-remove", "-z", "--stdin"];
-            self.unlocked(|| within(index, self.tidy("update-index")).options(&options).input(listed(files))).await?;
+            self.unlocked(|| within(index, self.tidy("update-index")).setting(ANY_NAME).options(&options).input(listed(files))).await?;
         }
         Ok(())
     }
 
     /// Puts changed files into an index as the status tells them: what is deleted goes, also if something stands on the disk under its name. After
     /// `git rm --cached .env` that is the very file the user wants out of the history, and once it is ignored the status does not name it any more.
+    ///
+    /// # Errors
+    /// `NoSuchName` if something is called deleted only because this system can't have a file of that name. Whoever wants it gone takes it out of the index.
     pub(super) async fn take_changes<'c>(
         &self,
         index: Option<&OwnIndex>,
@@ -275,6 +371,11 @@ impl Course<'_> {
             if kind == ChangeKind::Deleted { &mut gone } else { &mut there }.push(path.clone());
             // If something else stands under an old name by now, that is a file of its own, which nobody chose with this one.
             gone.extend(from.filter(|_| kind == ChangeKind::Renamed).cloned());
+        }
+        let nameless: Vec<_> = gone.iter().filter(|file| bytes::has_no_such_name(file)).cloned().collect();
+        let known = self.indexed(None, &nameless).await?;
+        if let Some(file) = nameless.iter().find(|file| known.contains_key(*file)) {
+            return Err(bytes::no_such_name(file));
         }
         // A name that is new for one file can be the old one of another. Git takes names out first, so such a one is put in again.
         self.take_out_of(index, &gone).await?;
@@ -346,7 +447,7 @@ impl Course<'_> {
     }
 
     /// Entries as `update-index --index-info` reads them.
-    fn lines_of(&self, entries: &HashMap<RepoPath, Entry>) -> Vec<u8> {
+    pub(super) fn lines_of(&self, entries: &HashMap<RepoPath, Entry>) -> Vec<u8> {
         let nothing = "0".repeat(self.repository.layout().objects.digits());
         let mut lines = Vec::new();
         // First those that go: a folder can become a file.
@@ -493,6 +594,19 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// It may go out of every index, as long as it gets into none.
+    #[test]
+    fn git_is_loosened_only_for_names_that_are_no_danger() {
+        let path = |name: &str| RepoPath::new(name).unwrap();
+        let file = || Some((0o100_644, ObjectId::parse(&"1".repeat(40)).unwrap()));
+        let of = |name: &str, entry: &Entry| Strictness::of([(&path("bow"), &file()), (&path(name), entry)]);
+        assert_eq!(of("a", &file()).unwrap(), Strictness::Own);
+        assert_eq!(of("aux.c", &file()).unwrap(), if cfg!(windows) { Strictness::AnyName } else { Strictness::Own });
+        assert_eq!(of("git~1/config", &file()).unwrap_err(), led_elsewhere(&path("git~1/config")));
+        assert_eq!(of("git~1/config", &None).unwrap(), Strictness::AnyName);
+        assert!(Strictness::of(&HashMap::new()).is_ok_and(|strictness| strictness == Strictness::Own));
+    }
 
     #[test]
     fn files_of_a_tree_are_read() {

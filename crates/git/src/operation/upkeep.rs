@@ -1,9 +1,8 @@
 //! Small things around a repository: `.gitignore`, settings, submodules, Git LFS, and locks that were left.
 
 use std::{
-    ffi::OsStr,
     fs,
-    io::Write as _,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -14,7 +13,7 @@ use super::{Control, Course};
 use crate::{
     ConfigKey, Git, Programs, Repository, Starts, bytes,
     failure::of_system,
-    run::{Command, Raw, Words},
+    run::{Command, Words},
 };
 
 /// The submodules that [`Repository::settled_submodules`] found at their commits.
@@ -59,21 +58,14 @@ impl Repository {
         let _course = Course::begin(self, control).await?;
         let root = self.layout().root.clone().ok_or_else(|| Failure::new(FailureKind::NotFound))?;
         let file = root.join(".gitignore");
-        let old = match file.symlink_metadata() {
-            // It could lead anywhere, and what is there is not of this repository.
-            Ok(found) if !found.is_file() => return Err(Failure::new(FailureKind::AccessDenied(file))),
-            Ok(_) => fs::read(&file).map_err(|error| of_system(&file, &error))?,
-            Err(_) => Vec::new(),
-        };
+        let old = own_lines(&file)?;
         let lines: Vec<_> = what
             .iter()
             .map(pattern)
             .collect::<Option<_>>()
             .ok_or_else(|| Failure::with_details(FailureKind::Unknown, "A name with a line break can't stand in a .gitignore."))?;
-        let added = added(&old, &lines);
-        // Only the end is written, so nothing that stands there can get lost.
-        let write = || fs::File::options().append(true).create(true).open(&file)?.write_all(&added);
-        write().map_err(|error| of_system(&file, &error))
+        let more = added(old.as_deref().unwrap_or_default(), &lines);
+        if more.is_empty() { Ok(()) } else { append(&file, old.as_deref().map(<[u8]>::len), &more) }
     }
 
     /// Sets a setting of this repository, or takes it out.
@@ -177,25 +169,6 @@ impl Repository {
         Ok(())
     }
 
-    /// Lets Git LFS keep files from now on: writes it into `.gitattributes` and sets up its hooks here.
-    ///
-    /// # Errors
-    /// `LfsMissing` if Git LFS is not installed.
-    pub async fn track_large_files(&self, what: &Ignored, control: &Control) -> Result<(), Failure> {
-        let course = Course::begin(self, control).await?;
-        // Without the hooks: the next command would refuse to start beside hooks that nobody agreed to. `track` makes them, as the last thing.
-        course.changing("lfs").options(&["install", "--local", "--skip-repo"]).done().await?;
-        let command = course.changing("lfs").option("track");
-        let command = match what {
-            Ignored::Ending(ending) => command.value(&Words("--")).value(&Raw(format!("*.{ending}").as_bytes())),
-            // A name, not a pattern.
-            Ignored::File(path) => command.option("--filename").value(&Words("--")).value(&Raw(path.as_bytes())),
-            Ignored::Folder(path) => command.value(&Words("--")).value(&Raw(&[&escaped(path.as_bytes())[..], b"/**"].concat())),
-        };
-        command.done().await?;
-        Ok(())
-    }
-
     /// All that the repository starts after [`track_large_files`](Self::track_large_files), if nothing is new beside the hooks of Git LFS. Whoever wanted Git LFS has agreed to these.
     /// None if there is more, which is a question of its own.
     ///
@@ -203,7 +176,9 @@ impl Repository {
     /// If git or the system refuses to read them.
     pub async fn programs_with_lfs(&self) -> Result<Option<Programs>, Failure> {
         const HOOKS: [&str; 4] = ["post-checkout", "post-commit", "post-merge", "pre-push"];
-        let is_hook = |starts: &Starts| matches!(starts, Starts::Hook { file, .. } if file.file_name().and_then(OsStr::to_str).is_some_and(|name| HOOKS.contains(&name)));
+        // Only where it writes them: what a hook of Husky starts has the same name in another folder, and is the user's.
+        let folder = self.folder_of_hooks().await?;
+        let is_hook = |starts: &Starts| matches!(starts, Starts::Hook { file, .. } if HOOKS.iter().any(|name| *file == folder.join(name)));
         let programs = self.programs().await?;
         Ok(if self.has_agreed_but_for(&programs, is_hook) { Some(programs) } else { None })
     }
@@ -255,6 +230,49 @@ async fn set(command: Command, key: &ConfigKey, value: Option<&str>) -> Result<(
     Ok(())
 }
 
+/// What stands in a file of the repository that Git reads lines from. None if it is not there.
+pub(super) fn own_lines(file: &Path) -> Result<Option<Vec<u8>>, Failure> {
+    match file.symlink_metadata() {
+        // It could lead anywhere, and what is there is not of this repository.
+        Ok(found) if !found.is_file() => Err(Failure::new(FailureKind::AccessDenied(file.to_path_buf()))),
+        Ok(_) => fs::read(file).map(Some).map_err(|error| of_system(file, &error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(of_system(file, &error)),
+    }
+}
+
+/// Writes this at the end of a file that had `length` bytes, or none was there: all of it or nothing. What stands in it is never written again, so it can't get lost.
+pub(super) fn append(file: &Path, length: Option<usize>, more: &[u8]) -> Result<(), Failure> {
+    let failed = |error: io::Error| match error.kind() {
+        // Somebody made it after we looked.
+        io::ErrorKind::AlreadyExists => Failure::new(FailureKind::ChangedMeanwhile),
+        _ => of_system(file, &error),
+    };
+    let mut options = fs::File::options();
+    let options = if length.is_some() { options.append(true) } else { options.write(true).create_new(true) };
+    let mut open = options.open(file).map_err(failed)?;
+    if open.metadata().map_err(failed)?.len() != length.unwrap_or(0) as u64 {
+        return Err(Failure::new(FailureKind::ChangedMeanwhile));
+    }
+    let written = open.write_all(more).and_then(|()| open.sync_all());
+    drop(open);
+    written.map_err(|error| {
+        // A full disk takes a part. Making a file shorter needs no room.
+        match cut(file, length) {
+            Ok(()) => failed(error),
+            Err(_) => failed(error).and(&format!("A part of what was to be added may still stand at the end of {}.", file.display())),
+        }
+    })
+}
+
+/// The file as it was before [`append`].
+pub(super) fn cut(file: &Path, length: Option<usize>) -> io::Result<()> {
+    match length {
+        Some(length) => fs::File::options().write(true).open(file)?.set_len(length as u64),
+        None => fs::remove_file(file),
+    }
+}
+
 /// The line for `.gitignore` (gitignore(5)). None if there is none for it.
 fn pattern(what: &Ignored) -> Option<Vec<u8>> {
     let line = match what {
@@ -267,7 +285,7 @@ fn pattern(what: &Ignored) -> Option<Vec<u8>> {
 }
 
 /// A name that is not taken for a pattern. Spaces at the end would be cut off.
-fn escaped(name: &[u8]) -> Vec<u8> {
+pub(super) fn escaped(name: &[u8]) -> Vec<u8> {
     let kept = name.iter().rposition(|&byte| byte != b' ').map_or(0, |last| last + 1);
     let mut out = Vec::with_capacity(name.len());
     for (place, &byte) in name.iter().enumerate() {
@@ -280,7 +298,7 @@ fn escaped(name: &[u8]) -> Vec<u8> {
 }
 
 /// What has to be written at the end of a file so that these lines stand in it, with its own ends of lines.
-fn added(old: &[u8], lines: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn added(old: &[u8], lines: &[Vec<u8>]) -> Vec<u8> {
     let end: &[u8] = if old.windows(2).any(|pair| pair == b"\r\n") { b"\r\n" } else { b"\n" };
     let there: Vec<_> = old.split(|&byte| byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line)).collect();
     let new: Vec<_> = lines.iter().filter(|line| !there.contains(&&line[..])).collect();

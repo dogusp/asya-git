@@ -1,6 +1,6 @@
 //! What makes sense now: for the menus, their keys and every button that does the same (docs/DESIGN.md §9).
 
-use asya_for_git_model::{Capabilities, Capability, Head, OperationKind, Status};
+use asya_for_git_model::{Capabilities, Capability, Head, OperationKind, Rules, Status};
 
 use crate::{RemoteButton, branches::Branches};
 
@@ -54,11 +54,15 @@ pub enum Action {
     RewriteCommits,
     /// Move the branch to another commit.
     ResetToCommit,
+    /// Push this branch and replace what is at the remote.
+    ForcePush,
 }
 
 impl Action {
     /// Those of History, which stand in no menu of the window.
     pub const OF_HISTORY: [Self; 2] = [Self::RewriteCommits, Self::ResetToCommit];
+    /// Those of the button for the remote that stand in no menu of the window.
+    pub const OF_REMOTE: [Self; 1] = [Self::ForcePush];
     /// All of the menus.
     pub const ALL: [Self; 21] = [
         Self::Push,
@@ -89,6 +93,7 @@ impl Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Possible {
     off: Vec<(Action, &'static str)>,
+    doubts: Vec<(Action, &'static str)>,
     /// The default branch, for "Update from **main**".
     pub default_branch: Option<String>,
 }
@@ -106,10 +111,19 @@ impl Possible {
         self.why_not(action).is_none()
     }
 
+    /// Why the service will most likely refuse this, as far as it told its rules: a short sentence without a full stop, to be said before it is done. It can be done
+    /// all the same, as a service lets some people through. None says nothing: not every rule is told.
+    #[must_use]
+    pub fn doubt(&self, action: Action) -> Option<&'static str> {
+        self.doubts.iter().find(|(doubted, _)| *doubted == action).map(|(_, why)| *why)
+    }
+
     pub(crate) fn new(seen: &Seen<'_>) -> Self {
-        let off = Action::ALL.into_iter().chain(Action::OF_HISTORY).filter_map(|action| Some((action, seen.why_not(action)?))).collect();
+        let all = || Action::ALL.into_iter().chain(Action::OF_HISTORY).chain(Action::OF_REMOTE);
+        let off = all().filter_map(|action| Some((action, seen.why_not(action)?))).collect();
+        let doubts = all().filter_map(|action| Some((action, seen.doubt(action)?))).collect();
         let default_branch = seen.branches.and_then(Branches::default_row).map(|row| row.name.clone());
-        Self { off, default_branch }
+        Self { off, doubts, default_branch }
     }
 }
 
@@ -123,6 +137,12 @@ pub(crate) enum AtService {
     Here { capabilities: Capabilities, is_fork: bool },
 }
 
+impl AtService {
+    /// Why nothing goes there.
+    pub(crate) const NOWHERE: &str = "This repository is at no service";
+    pub(crate) const SIGNED_OUT: &str = "Nobody is signed in at its service";
+}
+
 /// What it is decided by. All of it is in memory.
 pub(crate) struct Seen<'a> {
     pub(crate) status: Option<&'a Status>,
@@ -130,6 +150,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) is_running: bool,
     pub(crate) branches: Option<&'a Branches>,
     pub(crate) service: AtService,
+    /// What its service told last of the branch at the remote.
+    pub(crate) rules: Option<&'a Rules>,
 }
 
 const NOT_READ: &str = "The repository is being looked at";
@@ -151,6 +173,17 @@ impl Seen<'_> {
         self.may(action, status).err()
     }
 
+    fn doubt(&self, action: Action) -> Option<&'static str> {
+        let rules = self.rules?;
+        match action {
+            Action::ForcePush if rules.no_force_push => Some("This branch takes no forced push at its service"),
+            Action::ForcePush | Action::Push if rules.protected || rules.needs_pull_request => {
+                Some("This branch is protected at its service")
+            }
+            _ => None,
+        }
+    }
+
     fn may(&self, action: Action, status: &Status) -> May {
         let on_branch = || when(matches!(status.head, Head::Branch(..)), NO_BRANCH);
         let has_commit = || when(status.head.commit().is_some(), NO_COMMIT);
@@ -167,6 +200,13 @@ impl Seen<'_> {
                 self.remote()?;
                 nothing_waits(status)?;
                 on_branch()
+            }
+            Action::ForcePush => {
+                self.remote()?;
+                nothing_waits(status)?;
+                on_branch()?;
+                when(is_at_remote(status), NOT_THERE)?;
+                when(status.upstream.as_ref().is_some_and(|upstream| upstream.ahead > 0), "There is nothing to replace it with")
             }
             Action::ViewAtService => self.service(None),
             Action::CreateIssue => self.service(Some((Capability::Issues, "This service has no issues"))),
@@ -247,8 +287,8 @@ impl Seen<'_> {
 
     fn service(&self, needs: Option<(Capability, &'static str)>) -> May {
         match &self.service {
-            AtService::Nowhere => Err("This repository is at no service"),
-            AtService::SignedOut => Err("Nobody is signed in at its service"),
+            AtService::Nowhere => Err(AtService::NOWHERE),
+            AtService::SignedOut => Err(AtService::SIGNED_OUT),
             AtService::Here { capabilities, .. } => needs.map_or(Ok(()), |(capability, why)| when(capabilities.has(capability), why)),
         }
     }
@@ -308,7 +348,7 @@ mod tests {
 
     fn at(status: Option<&Status>, service: AtService) -> Possible {
         let button = status.map(|status| RemoteButton::new(status, Some(&RemoteName::origin()), false));
-        Possible::new(&Seen { status, button: button.as_ref(), is_running: false, branches: Some(&branches()), service })
+        Possible::new(&Seen { status, button: button.as_ref(), is_running: false, branches: Some(&branches()), service, rules: None })
     }
 
     #[test]
@@ -324,7 +364,13 @@ mod tests {
     #[test]
     fn nothing_is_possible_before_it_was_read() {
         let possible = at(None, service(false));
-        assert!(Action::ALL.into_iter().chain(Action::OF_HISTORY).all(|action| possible.why_not(action) == Some(NOT_READ)));
+        assert!(
+            Action::ALL
+                .into_iter()
+                .chain(Action::OF_HISTORY)
+                .chain(Action::OF_REMOTE)
+                .all(|action| possible.why_not(action) == Some(NOT_READ))
+        );
     }
 
     #[test]
@@ -392,6 +438,40 @@ mod tests {
     }
 
     #[test]
+    fn what_the_service_will_refuse_is_said_before() {
+        let mut status = status("bow");
+        let possible = |status: &Status, rules: Option<&Rules>| {
+            let button = RemoteButton::new(status, Some(&RemoteName::origin()), true);
+            let branches = branches();
+            let service = service(false);
+            Possible::new(&Seen {
+                status: Some(status),
+                button: Some(&button),
+                is_running: false,
+                branches: Some(&branches),
+                service,
+                rules,
+            })
+        };
+        assert!(!possible(&status, None).can(Action::ForcePush), "both are the same");
+        if let Some(upstream) = &mut status.upstream {
+            (upstream.ahead, upstream.behind) = (1, 1);
+        }
+        let quiet = possible(&status, Some(&Rules { is_partial: true, needs_signature: true, ..Rules::default() }));
+        assert!(quiet.can(Action::ForcePush) && quiet.doubt(Action::ForcePush).is_none());
+        assert_eq!(possible(&status, None).doubt(Action::ForcePush), None);
+        let strict = possible(&status, Some(&Rules { no_force_push: true, ..Rules::default() }));
+        assert!(strict.can(Action::ForcePush), "some people are let through");
+        assert_eq!(strict.doubt(Action::ForcePush), Some("This branch takes no forced push at its service"));
+        assert_eq!(strict.doubt(Action::Push), None);
+        let protected = possible(&status, Some(&Rules { protected: true, ..Rules::default() }));
+        for action in [Action::Push, Action::ForcePush] {
+            assert_eq!(protected.doubt(action), Some("This branch is protected at its service"));
+        }
+        assert_eq!(protected.doubt(Action::Fetch), None);
+    }
+
+    #[test]
     fn one_thing_at_a_time_reaches_the_remote() {
         let (status, branches) = (status("bow"), branches());
         let button = RemoteButton::Fetch(RemoteName::origin());
@@ -402,6 +482,7 @@ mod tests {
                 is_running,
                 branches: Some(&branches),
                 service: AtService::Nowhere,
+                rules: None,
             })
         };
         assert_eq!(seen(true, &button).why_not(Action::Push), Some("Something is running"));

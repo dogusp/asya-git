@@ -36,6 +36,7 @@ mod run;
 mod trust;
 mod unpushed;
 
+pub use bytes::in_folder;
 pub use failure::without_secrets;
 pub use ignored::IgnoredPaths;
 pub use open::{Found, Layout, ObjectFormat, Repository};

@@ -2,6 +2,7 @@
 //! what it does in `doing.rs`.
 
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -10,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use asya_for_git_git::{Compared, Control, DiffOptions, ReadDiff, Repository, Takes, Wanted};
+use asya_for_git_git::{Compared, Control, DiffOptions, Git, ReadDiff, Repository, Takes, Wanted};
 use asya_for_git_helper::Ssh;
 use asya_for_git_model::{
     Account, AccountId, Failure, FailureKind, Progress, Remote, RemoteAddress, RemoteName, RepoPath, RepositoryId, Revision, Status,
@@ -25,18 +26,21 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Command, Event, Outcome, Part, RemoteButton,
+    Ask, Command, Event, Outcome, Part, RemoteButton,
     app::{Engine, Inner, PROGRESS, Way, fell},
     branches::Branches,
     doing::Taken,
     list::{Facts, Marks},
     lock,
     possible::{Possible, Seen},
+    questions,
     reaching::{Line, addresses_of},
     reruns::Reruns,
+    rules::Known,
     said::Said,
     selection::Selection,
     services::{self, At},
+    turns::{Turn, Turns},
 };
 
 /// So many changed files are listed.
@@ -61,8 +65,8 @@ pub(crate) struct Shared {
     /// The folder that was opened: the repository's own or that of a worktree. It never becomes another one.
     pub(crate) entry: PathBuf,
     engine: Mutex<Engine>,
-    /// Whoever holds it writes.
-    turn: Arc<tokio::sync::Mutex<()>>,
+    /// Whoever has the turn writes.
+    pub(crate) turns: Turns,
     /// How many commands have ended.
     ended: AtomicU64,
     /// Numbers of the looks at the status.
@@ -79,6 +83,10 @@ pub(crate) struct Shared {
     ssh: tokio::sync::OnceCell<Ssh>,
     /// What the service calls this repository, and for which address and account that was asked.
     pub(crate) at: Mutex<Option<At>>,
+    /// The rules of its branch that the service told last.
+    pub(crate) rules: Mutex<Known>,
+    /// Whoever asks the service for them.
+    pub(crate) asking_rules: tokio::sync::Mutex<()>,
     /// Checks that were started again.
     pub(crate) reruns: Mutex<Reruns>,
 }
@@ -93,6 +101,11 @@ pub(crate) struct Now {
     pub(crate) remotes: Vec<Remote>,
     is_rewritten: bool,
     running: Option<Running>,
+    /// The number of the command that this is, and that of the last one the user gave.
+    running_of: u64,
+    last_number: u64,
+    /// What the user asked for and what has not ended, the first one first, with the words for each. The one that runs is among them.
+    asked_for: BTreeMap<u64, String>,
     /// What the hooks of the last command said that the user gave.
     said: Said,
     /// The look the branches come from, and they.
@@ -102,7 +115,8 @@ pub(crate) struct Now {
     unanswered: usize,
 }
 
-/// What writes at the moment.
+/// What the user asked for that writes at the moment, or that waits only for something in the background to end. What runs in the background by itself is never
+/// told, as it keeps nobody from anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Running {
     /// What it does: [`Command::words`].
@@ -115,7 +129,7 @@ impl Repo {
     pub(crate) fn new(core: Arc<Inner>, id: RepositoryId, entry: PathBuf, engine: Engine) -> Self {
         let selection = lock(&core.selections).get(&(id, entry.clone())).cloned().unwrap_or_default();
         Self(Arc::new(Shared {
-            turn: core.turns(id).writes,
+            turns: core.gates(id).writes,
             core,
             id,
             entry,
@@ -130,6 +144,8 @@ impl Repo {
             following: Mutex::default(),
             ssh: tokio::sync::OnceCell::new(),
             at: Mutex::default(),
+            rules: Mutex::default(),
+            asking_rules: tokio::sync::Mutex::default(),
             reruns: Mutex::default(),
         }))
     }
@@ -402,7 +418,7 @@ impl Repo {
     /// `Service`, `Running` and `Accounts`.
     #[must_use]
     pub fn possible(&self) -> Possible {
-        let (button, service) = (self.remote_button(), self.service_of_remote());
+        let (button, service, rules) = (self.remote_button(), self.service_of_remote(), self.known_rules());
         let now = lock(&self.0.now);
         Possible::new(&Seen {
             status: now.status.as_deref(),
@@ -410,6 +426,7 @@ impl Repo {
             is_running: now.running.is_some(),
             branches: now.branches.as_ref(),
             service,
+            rules: rules.as_ref(),
         })
     }
 
@@ -494,7 +511,8 @@ impl Repo {
         self.0.core.parts.store.state().repository(self.0.id)?.fetched
     }
 
-    /// What writes now, for the toolbar.
+    /// What the user asked for that runs now, for the toolbar and for whatever has to wait for it. A fetch in the background is none: whatever the user does
+    /// meanwhile goes first.
     #[must_use]
     pub fn running(&self) -> Option<Running> {
         lock(&self.0.now).running.clone()
@@ -515,7 +533,8 @@ impl Repo {
     }
 
     /// The remote that the button, new branches and the service go by.
-    pub(crate) fn remote(&self) -> Option<Remote> {
+    #[must_use]
+    pub fn remote(&self) -> Option<Remote> {
         let now = lock(&self.0.now);
         let name = the_remote(&now.remotes, now.status.as_ref()?)?;
         now.remotes.iter().find(|remote| remote.name == name).cloned()
@@ -527,27 +546,49 @@ impl Repo {
     /// # Errors
     /// What went wrong; its ways out are in [`Failure::ways_out`]. `Cancelled` if it was stopped.
     pub async fn run(&self, command: Command, stop: CancellationToken) -> Result<Outcome, Failure> {
-        self.run_for(command, stop, true).await
-    }
-
-    /// `asks`: the user may be asked something, as they wait for it. What runs in the background shows no dialog.
-    async fn run_for(&self, command: Command, stop: CancellationToken, asks: bool) -> Result<Outcome, Failure> {
         // Before anything is waited for: this is what the user saw.
         let (repo, taken) = (self.clone(), self.taken());
         let work = async move {
-            let _turn = tokio::select! {
+            let waits = Waits::new(&repo, command.words());
+            let turn = tokio::select! {
                 biased;
                 () = stop.cancelled() => return Err(Failure::new(FailureKind::Cancelled)),
-                turn = repo.0.turn.lock() => turn,
+                turn = repo.0.turns.take() => turn,
             };
-            repo.work(&command, &taken, stop, asks).await
+            let ready = repo.ready().await?;
+            Box::pin(repo.work(&command, &taken, ready, stop, Who::User(waits), turn)).await
         };
         self.0.core.writes.spawn(work).await.map_err(|error| fell(&error))?
     }
 
-    async fn work(&self, command: &Command, taken: &Taken, stop: CancellationToken, asks: bool) -> Result<Outcome, Failure> {
+    /// A command that nobody asked for. It shows no dialog and nothing of itself, runs only while the user wants nothing done, and stops when the repository is
+    /// left. None if it gave way to the user: then nothing was done, or a part that is right by itself, and it may be tried again.
+    pub(crate) async fn run_unasked(&self, command: Command) -> Result<Option<Outcome>, Failure> {
+        let (repo, taken, stop) = (self.clone(), self.taken(), self.0.left.child_token());
+        let work = async move {
+            // Outside the turn, so that nobody waits for it.
+            let ready = repo.ready().await?;
+            // The user may have begun something and ended it meanwhile.
+            if repo.background_rests().is_some() {
+                return Ok(None);
+            }
+            let Some(turn) = repo.0.turns.take_quietly(&stop) else { return Ok(None) };
+            match Box::pin(repo.work(&command, &taken, ready, stop.clone(), Who::Nobody, turn)).await {
+                Err(_) if stop.is_cancelled() && !repo.0.left.is_cancelled() => Ok(None),
+                answer => answer.map(Some),
+            }
+        };
+        self.0.core.writes.spawn(work).await.map_err(|error| fell(&error))?
+    }
+
+    /// How long something in the background leaves the user alone from now on. None if it may begin.
+    pub(crate) fn background_rests(&self) -> Option<Duration> {
+        self.0.turns.rest()
+    }
+
+    /// What every command has to know first. It also looks whether there is something new that nobody agreed to; later than here nothing is done twice.
+    async fn ready(&self) -> Result<Ready, Failure> {
         self.engine().is_there().await?;
-        // This also looks whether there is something new that nobody agreed to. Later than here nothing is done twice.
         let remotes = match self.engine().repository.remotes().await {
             Err(failure) if failure.kind == FailureKind::NotTrusted => {
                 self.open_again().await?;
@@ -558,69 +599,66 @@ impl Repo {
         let engine = self.engine();
         let ssh =
             *self.0.ssh.get_or_init(|| async { engine.repository.ssh_version().await.map_or(Ssh::Missing, |text| Ssh::read(&text)) }).await;
-        let (sender, mut progress) = mpsc::unbounded_channel();
-        let (speaker, mut lines) = mpsc::channel(HEARD);
+        Ok(Ready { engine, remotes, ssh, git: self.0.core.git().await? })
+    }
+
+    /// Does it with the turn, which is given back at the end. Whoever wants it while this runs in the background gets it as soon as git has ended.
+    async fn work(
+        &self,
+        command: &Command,
+        taken: &Taken,
+        ready: Ready,
+        stop: CancellationToken,
+        who: Who<'_>,
+        turn: Turn,
+    ) -> Result<Outcome, Failure> {
+        let Ready { engine, remotes, ssh, git } = ready;
+        let (asks, given_up) = (matches!(who, Who::User(_)), stop.clone());
+        let (sender, progress) = mpsc::unbounded_channel();
+        let (speaker, lines) = mpsc::channel(HEARD);
         // What runs in the background takes nothing away that the user may be reading.
         let speaker = asks.then_some(speaker);
-        let line = Line { git: self.0.core.git().await?, ssh, asks, loosens: engine.loosens, stop, progress: sender, lines: speaker };
+        let line = Line { git: git.clone(), ssh, asks, loosens: engine.loosens, stop, progress: sender, lines: speaker };
         // Each remote that is fetched gets its own, as it may belong to another account.
-        let (control, attended) = match command {
-            Command::Fetch(_) => (Control::default(), None),
-            _ => line.to(self, addresses_of(command, &remotes, taken.status()), command.may_reach_a_remote())?,
-        };
-        let silent = line.git.clone();
-        let held = lock(&self.0.watch).as_ref().map(Watch::hold);
-        if asks {
-            lock(&self.0.now).said = Said::default();
-        }
-        let begun = Begun::new(self, command.words(), held);
-        let answer = {
-            let mut work = std::pin::pin!(self.perform_whole(command, taken, &line, &engine.repository, &control));
-            // When there may be news again, and whether there is something to tell then.
-            let (mut next, mut is_behind) = (Instant::now(), false);
-            let mut looks = interval(SILENCE);
-            loop {
-                tokio::select! {
-                    answer = &mut work => break answer,
-                    Some(progress) = progress.recv() => {
-                        if let Some(running) = &mut lock(&self.0.now).running {
-                            running.progress = Some(progress);
-                        }
-                        is_behind = true;
-                    }
-                    Some(line) = lines.recv() => {
-                        lock(&self.0.now).said.add(line);
-                        is_behind = true;
-                    }
-                    () = sleep_until(next), if is_behind => {
-                        (next, is_behind) = (Instant::now() + PROGRESS, false);
-                        self.tell(Event::Running(self.0.id));
-                    }
-                    _ = looks.tick() => {
-                        let unanswered = silent.unanswered();
-                        let before = std::mem::replace(&mut lock(&self.0.now).unanswered, unanswered);
-                        if before != unanswered {
-                            self.tell(Event::Running(self.0.id));
-                        }
-                    }
-                }
-            }
-        };
-        // Its last words can come together with its end.
-        while let Ok(line) = lines.try_recv() {
-            lock(&self.0.now).said.add(line);
-        }
+        let is_fetch = matches!(command, Command::Fetch(_));
+        let addresses = if is_fetch { Vec::new() } else { addresses_of(command, &remotes, taken.status()) };
+        let (control, attended) =
+            if is_fetch { (Control::default(), None) } else { line.to(self, addresses.clone(), command.may_reach_a_remote())? };
+        let begun = Begun::new(self, who);
+        let answer = self
+            .along(Box::pin(self.perform_whole(command, taken, &line, &engine.repository, &control)), &git, asks, progress, lines)
+            .await;
         if let Some(attended) = attended {
             attended.finish().await;
         }
+        // A fetch has compared each of its remotes by itself.
+        let answer = if is_fetch { answer } else { answer_compared(answer, &addresses) };
         drop(begun);
         // The answer is about a repository that the window can show. What fails here comes again with the next question.
-        if let Err(failure) = self.refresh().await {
-            tracing::debug!(kind = kind_name(&failure), "not read after a command");
+        let looks = async {
+            if let Err(failure) = self.refresh().await {
+                tracing::debug!(kind = kind_name(&failure), "not read after a command");
+            }
+            self.look_at_branches().await;
+        };
+        tokio::select! {
+            biased;
+            // Whoever wants the turn looks by themselves later, or moves the folder away, which Windows does only while no program is in it.
+            () = given_up.cancelled(), if !asks => {}
+            () = looks => {}
         }
-        self.look_at_branches().await;
+        if answer.is_ok() && matches!(command, Command::Fetch(_) | Command::Pull(_) | Command::PullInto(..)) {
+            self.0.turns.went_through();
+        } else if !asks && answer.is_err() && given_up.is_cancelled() && !self.0.left.is_cancelled() {
+            self.0.turns.was_stopped();
+        }
+        drop(turn);
         if let Err(failure) = &answer {
             tracing::info!(kind = kind_name(failure), "a command failed");
+            // What the service told of its rules is out of date, or they are known by this alone.
+            if matches!(failure.kind, FailureKind::RefusedByRule(_)) {
+                self.rules_may_be_new();
+            }
         } else if matches!(
             command,
             Command::Fetch(_)
@@ -631,6 +669,58 @@ impl Repo {
                 | Command::Publish(..)
         ) {
             self.ask_service_soon();
+        }
+        answer
+    }
+
+    /// Goes along with what runs, and tells what is heard of it.
+    async fn along<T>(
+        &self,
+        work: impl Future<Output = T>,
+        git: &Git,
+        asks: bool,
+        mut progress: mpsc::UnboundedReceiver<Progress>,
+        mut lines: mpsc::Receiver<String>,
+    ) -> T {
+        let mut work = std::pin::pin!(work);
+        // When there may be news again, and whether there is something to tell then.
+        let (mut next, mut is_behind) = (Instant::now(), false);
+        let mut looks = interval(SILENCE);
+        let answer = loop {
+            tokio::select! {
+                answer = &mut work => break answer,
+                Some(progress) = progress.recv() => {
+                    // A command of the user may wait already, and this is nothing of it.
+                    if asks && let Some(running) = &mut lock(&self.0.now).running {
+                        running.progress = Some(progress);
+                        is_behind = true;
+                    }
+                }
+                Some(line) = lines.recv() => {
+                    lock(&self.0.now).said.add(line);
+                    is_behind = true;
+                }
+                () = sleep_until(next), if is_behind => {
+                    (next, is_behind) = (Instant::now() + PROGRESS, false);
+                    self.tell(Event::Running(self.0.id));
+                }
+                _ = looks.tick() => {
+                    let silent = git.unanswered();
+                    let is_new = {
+                        let mut now = lock(&self.0.now);
+                        // As long as the user waits for nothing, there is nothing to hear of.
+                        let silent = if now.running.is_some() { silent } else { 0 };
+                        std::mem::replace(&mut now.unanswered, silent) != silent
+                    };
+                    if is_new {
+                        self.tell(Event::Running(self.0.id));
+                    }
+                }
+            }
+        };
+        // Its last words can come together with its end.
+        while let Ok(line) = lines.try_recv() {
+            lock(&self.0.now).said.add(line);
         }
         answer
     }
@@ -659,35 +749,129 @@ impl Repo {
         // The window may have been hidden while it started.
         self.set_seen(self.is_seen());
     }
+}
 
-    /// A command that nobody asked for. It shows no dialog, and stops when the repository is left.
-    pub(crate) async fn run_unasked(&self, command: Command) -> Result<Outcome, Failure> {
-        self.run_for(command, self.0.left.child_token(), false).await
+/// What [`Repo::ready`] found.
+struct Ready {
+    engine: Engine,
+    remotes: Vec<Remote>,
+    ssh: Ssh,
+    git: Git,
+}
+
+/// Who asked for it.
+enum Who<'a> {
+    /// They may be asked something, as they wait for it, and the interface shows it.
+    User(Waits<'a>),
+    /// It runs in the background.
+    Nobody,
+}
+
+/// The user asked for something that has not ended. If nothing else of theirs runs, it is told as running at once: what it waits for is then only something in
+/// the background that is being stopped, and pressing again would do it twice. Of several the next one is told as soon as the one before it has ended.
+struct Waits<'a> {
+    repo: &'a Repo,
+    number: u64,
+}
+
+impl<'a> Waits<'a> {
+    fn new(repo: &'a Repo, words: String) -> Self {
+        let (number, is_told) = {
+            let mut now = lock(&repo.0.now);
+            now.last_number += 1;
+            let number = now.last_number;
+            now.asked_for.insert(number, words);
+            (number, now.running.is_none() && now.begins(number))
+        };
+        if is_told {
+            repo.tell(Event::Running(repo.0.id));
+        }
+        Self { repo, number }
+    }
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        let is_told = lock(&self.repo.0.now).ends(self.number);
+        if is_told {
+            self.repo.tell(Event::Running(self.repo.0.id));
+        }
+    }
+}
+
+impl Now {
+    /// This command of the user's is the one that runs, and it has said nothing yet. False if that was told before and nothing that was said before it is still to be read.
+    fn begins(&mut self, number: u64) -> bool {
+        let was_said = !std::mem::take(&mut self.said).lines().is_empty();
+        if self.running.is_some() && self.running_of == number {
+            return was_said;
+        }
+        let words = self.asked_for.get(&number).cloned().unwrap_or_default();
+        (self.running, self.running_of) = (Some(Running { words, progress: None }), number);
+        true
+    }
+
+    /// It has ended or was given up. The next one that waits takes its place at once, so that nothing looks free in between; what the hooks of this one said
+    /// stays until that one has its turn. False if another one is the one that runs.
+    fn ends(&mut self, number: u64) -> bool {
+        self.asked_for.remove(&number);
+        if self.running.is_none() || self.running_of != number {
+            return false;
+        }
+        self.running = self.asked_for.first_key_value().map(|(next, words)| {
+            self.running_of = *next;
+            Running { words: words.clone(), progress: None }
+        });
+        true
     }
 }
 
 /// While this is there, something writes. At its end, whatever ended it, questions that were on their way are asked again.
 struct Begun<'a> {
     repo: &'a Repo,
+    /// Of the user's own command, whose end is told with it.
+    waits: Option<Waits<'a>>,
+    /// What the user's own command changes is looked at once, at its end. In the background the watch goes on, as the user may be at work for as long as the
+    /// network takes.
     _held: Option<Hold>,
 }
 
 impl<'a> Begun<'a> {
-    fn new(repo: &'a Repo, words: String, held: Option<Hold>) -> Self {
-        lock(&repo.0.now).running = Some(Running { words, progress: None });
-        repo.tell(Event::Running(repo.0.id));
-        Self { repo, _held: held }
+    fn new(repo: &'a Repo, who: Who<'a>) -> Self {
+        let Who::User(waits) = who else { return Self { repo, waits: None, _held: None } };
+        let held = lock(&repo.0.watch).as_ref().map(Watch::hold);
+        let is_new = lock(&repo.0.now).begins(waits.number);
+        if is_new {
+            repo.tell(Event::Running(repo.0.id));
+        }
+        Self { repo, waits: Some(waits), _held: held }
     }
 }
 
 impl Drop for Begun<'_> {
     fn drop(&mut self) {
+        // Before the end is told: whoever hears of it asks.
         self.repo.0.ended.fetch_add(1, Ordering::AcqRel);
-        {
-            let mut now = lock(&self.repo.0.now);
-            (now.running, now.unanswered) = (None, 0);
+        let was_silent = std::mem::take(&mut lock(&self.repo.0.now).unanswered) > 0;
+        if was_silent && self.waits.is_none() {
+            self.repo.tell(Event::Running(self.repo.0.id));
         }
-        self.repo.tell(Event::Running(self.repo.0.id));
+    }
+}
+
+/// Nowhere in an answer a server is named that none of these remotes is at ([`questions::compared`]).
+pub(crate) fn answer_compared(answer: Result<Outcome, Failure>, remotes: &[RemoteAddress]) -> Result<Outcome, Failure> {
+    match answer {
+        Ok(Outcome::Done(mut done)) => {
+            for note in &mut done.notes {
+                note.failure = note.failure.take().map(|failure| questions::compared(failure, remotes));
+            }
+            Ok(Outcome::Done(done))
+        }
+        Ok(Outcome::Ask(Ask::Solve { conflicts, why })) => {
+            Ok(Outcome::Ask(Ask::Solve { conflicts, why: why.map(|failure| questions::compared(failure, remotes)) }))
+        }
+        answer => answer.map_err(|failure| questions::compared(failure, remotes)),
     }
 }
 
@@ -761,8 +945,7 @@ mod tests {
         std::fs::write(root.join("b"), "two\n").unwrap();
         let repo = yard.open(&root).await;
         repo.keep_draft(Draft::new("Both", "", Vec::new()));
-        let turn = Arc::clone(&repo.0.turn);
-        let other = turn.lock().await;
+        let other = repo.0.turns.take().await;
         let mut work = std::pin::pin!(repo.run(crate::common::commit("Both"), CancellationToken::new()));
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut work).await.is_err());
         repo.choose(&[crate::common::path("b")], false);
@@ -771,6 +954,121 @@ mod tests {
         assert!(matches!(work.await, Ok(Outcome::Done(_))));
         assert_eq!(yard.git(&root, &["show", "--format=%s", "--name-only"]), "Both\n\na\nb");
         assert_eq!(repo.draft().map(|draft| draft.summary), Some("The next one".to_owned()));
+    }
+
+    /// What it waits for is only being stopped, so the button shows at once that it was heard, and a second press counts for nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_waits_for_the_background_is_told_as_running() {
+        let yard = crate::common::yard();
+        let repo = yard.open(&yard.boat("lamp", &[("a", "one\n")])).await;
+        let (asked_to_end, stop) = (CancellationToken::new(), CancellationToken::new());
+        let quiet = repo.0.turns.take_quietly(&asked_to_end).unwrap();
+        assert!(repo.running().is_none());
+        let waiting = tokio::spawn({
+            let (repo, stop) = (repo.clone(), stop.clone());
+            async move { repo.run(crate::common::commit("Waits"), stop).await }
+        });
+        yard.until(|| repo.running().is_some()).await;
+        assert_eq!(repo.running().unwrap().words, "Committing");
+        asked_to_end.cancelled().await;
+        // The user thinks better of it before the turn comes.
+        stop.cancel();
+        assert_eq!(waiting.await.unwrap().unwrap_err().kind, FailureKind::Cancelled);
+        assert!(repo.running().is_none());
+        drop(quiet);
+        let name = asya_for_git_model::TagName::new("v1").unwrap();
+        let at = repo.status().and_then(|status| status.head.commit().cloned()).unwrap();
+        crate::common::done(&repo, Command::CreateTag { name, at, message: None }).await;
+        assert!(repo.running().is_none());
+    }
+
+    /// Of several only one is shown, the end of each is its own, and between two of them nothing looks free.
+    #[test]
+    fn what_runs_is_known_by_its_number() {
+        let asked_for = [(1, "First".to_owned()), (2, "Second".to_owned()), (3, "Third".to_owned())].into();
+        let mut now = Now { asked_for, ..Now::default() };
+        let runs = |now: &Now| now.running.as_ref().map(|running| running.words.clone());
+        assert!(now.begins(1) && !now.begins(1));
+        now.said.add("what its hook says".into());
+        assert!(!now.ends(2), "the second was given up while it waited");
+        assert_eq!(runs(&now).as_deref(), Some("First"));
+        assert!(now.ends(1) && !now.ends(1));
+        assert_eq!(runs(&now).as_deref(), Some("Third"));
+        assert!(!now.said.lines().is_empty(), "why the first was refused can still be read");
+        assert!(now.begins(3) && now.said.lines().is_empty(), "that they are gone is told too");
+        assert!(!now.begins(3), "and once only");
+        assert!(now.ends(3) && runs(&now).is_none() && now.asked_for.is_empty());
+    }
+
+    /// One after the other is pressed while the first waits. Until the last has ended, something runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn between_two_commands_something_runs() {
+        let yard = crate::common::yard();
+        let repo = yard.open(&yard.boat("lamp", &[("a", "one\n")])).await;
+        let at = repo.status().and_then(|status| status.head.commit().cloned()).unwrap();
+        let tag = |name: &str| {
+            let (repo, name) = (repo.clone(), asya_for_git_model::TagName::new(name).unwrap());
+            let command = Command::CreateTag { name, at: at.clone(), message: None };
+            tokio::spawn(async move { crate::common::done(&repo, command).await })
+        };
+        let asked_for = || lock(&repo.0.now).asked_for.len();
+        let turn = repo.0.turns.take().await;
+        let first = tag("v1");
+        yard.until(|| asked_for() == 1).await;
+        let second = tag("v2");
+        yard.until(|| asked_for() == 2).await;
+        drop(turn);
+        loop {
+            let (waiting, runs) = {
+                let now = lock(&repo.0.now);
+                (now.asked_for.len(), now.running.is_some())
+            };
+            assert_eq!(runs, waiting > 0);
+            if waiting == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        first.await.unwrap();
+        second.await.unwrap();
+        assert_eq!(yard.git(&repo.folder(), &["tag"]), "v1\nv2");
+    }
+
+    /// The work of a command fell. The next one has its turn all the same, and nothing is told as running for ever.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_that_fell_keeps_nobody_away() {
+        let yard = crate::common::yard();
+        let repo = yard.open(&yard.boat("lamp", &[("a", "one\n")])).await;
+        let fell = tokio::spawn({
+            let repo = repo.clone();
+            async move {
+                let waits = Waits::new(&repo, "Falling".into());
+                let _turn = repo.0.turns.take().await;
+                let _begun = Begun::new(&repo, Who::User(waits));
+                panic!("{}", repo.running().unwrap().words);
+            }
+        });
+        let said = fell.await.unwrap_err().into_panic();
+        assert_eq!(said.downcast_ref::<String>().map(String::as_str), Some("Falling"));
+        assert!(repo.running().is_none());
+        let at = repo.status().and_then(|status| status.head.commit().cloned()).unwrap();
+        let name = asya_for_git_model::TagName::new("v1").unwrap();
+        crate::common::done(&repo, Command::CreateTag { name, at, message: None }).await;
+    }
+
+    #[test]
+    fn a_server_is_named_only_if_a_remote_is_there() {
+        let remotes = [RemoteAddress::parse("ssh://git@boats.example/harbour/lamp.git").unwrap()];
+        let changed = |host: &str| Failure::new(FailureKind::HostChanged(host.into()));
+        let compared = |host: &str| answer_compared(Err(changed(host)), &remotes).unwrap_err();
+        assert_eq!((compared("boats.example"), compared("other.example")), (changed("boats.example"), changed("")));
+        // What failed beside it is told too.
+        let note = |host: &str| crate::Note { text: "The branch is still there.".into(), failure: Some(changed(host)) };
+        let done = |notes| Outcome::Done(crate::Done { notes, ..crate::Done::default() });
+        let answer = answer_compared(Ok(done(vec![note("other.example"), note("boats.example")])), &remotes);
+        assert_eq!(answer, Ok(done(vec![note(""), note("boats.example")])));
+        let solve = |host: &str| Outcome::Ask(Ask::Solve { conflicts: Vec::new(), why: Some(changed(host)) });
+        assert_eq!(answer_compared(Ok(solve("other.example")), &remotes), Ok(solve("")));
     }
 
     #[test]

@@ -25,6 +25,7 @@ mod join;
 mod keep;
 mod kept;
 mod landing;
+mod large;
 mod missing;
 mod remote;
 mod reset;
@@ -99,6 +100,9 @@ pub struct Control {
     pub folders: bool,
     /// Fetches also for submodules that are checked out, if the branch at the remote names a commit that is not here. Only where the user waits for it.
     pub submodules: bool,
+    /// Lets git tidy up in the repository after a fetch, if it finds that it is time (`git maintenance run --auto`). It does that on its own, beside whatever
+    /// comes next. Without it nothing of a fetch goes on once it has ended, and git tidies up after another command.
+    pub tidies: bool,
 }
 
 impl Control {

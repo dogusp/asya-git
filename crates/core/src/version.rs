@@ -149,6 +149,27 @@ mod tests {
         assert_eq!(requests[0].headers["user-agent"], "asya-for-git");
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switched_off_nobody_is_asked_but_by_the_users_own_hand() {
+        let mock = MockServer::start().await;
+        let answer = ResponseTemplate::new(200).set_body_json(json!({ "tag_name": "v9999.0.0" }));
+        Mock::given(method("GET")).respond_with(answer).mount(&mock).await;
+        let versions = Versions { client: settings().no_proxy().build().unwrap(), address: mock.uri() };
+        let setting = crate::common::Setting { service: "http://127.0.0.1:9", has_trash: true, helper: None, of_the_user: Vec::new() };
+        let yard = crate::common::yard_at(&setting, versions);
+        let asked = async || mock.received_requests().await.unwrap().len();
+        let name = |found: Result<Option<NewVersion>, Failure>| found.unwrap().map(|version| version.name);
+
+        yard.store.change_settings(|settings| settings.advanced.look_for_new_version = false);
+        assert_eq!(yard.core.new_version(false).await, Ok(None));
+        assert_eq!(asked().await, 0, "nothing was sent");
+        assert_eq!(name(yard.core.new_version(true).await).as_deref(), Some("9999.0.0"));
+        assert_eq!(asked().await, 1);
+        yard.store.change_settings(|settings| settings.advanced.look_for_new_version = true);
+        assert_eq!(name(yard.core.new_version(false).await).as_deref(), Some("9999.0.0"));
+        assert_eq!(asked().await, 2);
+    }
+
     #[tokio::test]
     async fn nothing_newer_is_no_news_and_no_answer_is_not_nothing_newer() {
         for tag in ["v1.9.0", "v1.8.7", "nightly"] {

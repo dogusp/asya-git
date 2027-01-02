@@ -598,3 +598,28 @@ async fn a_commit_after_a_question_has_what_was_seen_or_is_not_made() {
         }
     }
 }
+
+/// The names come from a stranger. None of them leads to Git's own files or out of the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_path_of_a_file_never_leads_out_of_its_repository() {
+    let yard = yard();
+    let root = yard.boat("lamp", &[("a", "one\n")]);
+    let repo = yard.open(&root).await;
+    assert_eq!(repo.path_of(&path("a")), Some(repo.folder().join("a")));
+    assert_eq!(repo.path_of(&path("new/.gitignore")), Some(repo.folder().join("new").join(".gitignore")));
+    assert_eq!((repo.path_of(&path(".git/config")), repo.path_of(&path("sub/.git"))), (None, None));
+    #[cfg(windows)]
+    for name in [".GIT/config", "git~1/config", ".git. /config", ".. /a", "c:a", "..\\a"] {
+        assert_eq!(repo.path_of(&path(name)), None, "{name}");
+    }
+    #[cfg(target_os = "macos")]
+    for name in [".GIT/config", ".g\u{200c}it/config", ".\u{200c}./a"] {
+        assert_eq!(repo.path_of(&path(name)), None, "{name}");
+    }
+    #[cfg(unix)]
+    {
+        std::fs::write(yard.path("outside"), "").unwrap();
+        std::os::unix::fs::symlink(yard.path(""), root.join("way")).unwrap();
+        assert_eq!(repo.path_of(&path("way/outside")), None);
+    }
+}

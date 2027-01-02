@@ -79,6 +79,8 @@ pub struct Branch {
 pub struct Tag {
     /// Its name.
     pub name: TagName,
+    /// What the name stands for in Git: the commit itself, or the object that holds the message. A tag that was made again under its name has another one.
+    pub id: ObjectId,
     /// The commit it stands at.
     pub commit: ObjectId,
     /// Its message, if it has one.

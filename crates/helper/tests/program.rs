@@ -43,7 +43,7 @@ async fn a_question_of_ssh_is_answered_on_one_line() {
     let mut run = desk.run(None, Vec::new(), SSH).unwrap();
     let asking = start(program(&run, "git@git.example's password: "), "");
     let asked = question(&mut run).await;
-    assert_eq!(asked.about, About::Password { user: "git".into(), host: "git.example".into(), again: false });
+    assert_eq!(asked.about, About::Password { user: "git".into(), host: "git.example".into(), is_of_a_remote: false, again: false });
     asked.answer(Answer::Text("ü b".into())).unwrap();
     let said = asking.await.unwrap();
     assert_eq!((said.code, said.stdout.as_str()), (Some(0), "ü b\n"));

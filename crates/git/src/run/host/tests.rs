@@ -342,6 +342,39 @@ async fn hooks_are_those_of_the_host() {
     assert_eq!(hooks_of(&found.programs().await.unwrap()), [("/outside/hooks".to_owned(), 0)]);
 }
 
+/// The same as `hooks_here` in `trust.rs` finds on this computer.
+#[tokio::test]
+async fn what_husky_starts_is_found_at_the_host_too() {
+    let harbour = Harbour::new();
+    for husky in ["outside/a b", "outside/other"] {
+        fs::create_dir_all(harbour.path(husky).join("_")).unwrap();
+        for (name, content) in [
+            ("_/h", "between"),
+            ("_/pre-push", "x"),
+            ("_/commit-msg", "off"),
+            ("_/.gitignore", "*"),
+            ("pre-push", "own"),
+            ("commit-msg", "own"),
+        ] {
+            fs::write(harbour.path(husky).join(name), content).unwrap();
+        }
+        crate::run::can_run(&harbour.path(husky).join("_/pre-push"));
+    }
+    fs::rename(harbour.path("outside/other/_"), harbour.path("outside/other/hooks")).unwrap();
+    let names = async |folder: &str| {
+        let mut found = harbour.host.hooks(Path::new(folder)).await.unwrap();
+        found.sort();
+        assert!(found.iter().all(|(_, hash)| hash.is_some()));
+        found.into_iter().map(|(file, _)| file.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // A shell reads these, so nothing says that they may run.
+    assert_eq!(names("/outside/a b/_").await, ["/outside/a b/_/h", "/outside/a b/_/pre-push", "/outside/a b/pre-push"]);
+    assert_eq!(names("/outside/other/hooks").await, ["/outside/other/hooks/pre-push"]);
+    let before = harbour.host.hooks(Path::new("/outside/a b/_")).await.unwrap();
+    fs::write(harbour.path("outside/a b/pre-push"), "another").unwrap();
+    assert_ne!(harbour.host.hooks(Path::new("/outside/a b/_")).await.unwrap(), before);
+}
+
 #[tokio::test]
 async fn a_folder_that_is_another_at_the_host_is_told() {
     let harbour = Harbour::new();
@@ -356,10 +389,12 @@ async fn a_folder_that_is_another_at_the_host_is_told() {
 #[test]
 fn hooks_are_read_by_their_bytes() {
     let hash = "0a".repeat(32);
-    let read = parse_hooks(format!("a\nb\0{hash}\0broken\0\0\0\0").as_bytes()).unwrap();
-    assert_eq!(read, [(Some("a\nb".into()), Some(hash.clone())), (Some("broken".into()), None), (None, None)]);
+    let read = parse_hooks(format!("a\nb\0{hash}\0broken\0\0\0\0../own\0{hash}\0").as_bytes()).unwrap();
+    let own = (Some("../own".into()), Some(hash.clone()));
+    assert_eq!(read, [(Some("a\nb".into()), Some(hash.clone())), (Some("broken".into()), None), (None, None), own]);
     assert_eq!(parse_hooks(b"").unwrap(), []);
-    for wrong in ["a", "a\0", "a\0short\0", &format!("../a\0{hash}\0")] {
+    let names = ["../../a", "a/b", "/a", "..", "../", "../..", "../a/b"].map(|name| format!("{name}\0{hash}\0"));
+    for wrong in ["a", "a\0", "a\0short\0"].into_iter().chain(names.iter().map(String::as_str)) {
         assert!(parse_hooks(wrong.as_bytes()).is_err(), "{wrong}");
     }
 }

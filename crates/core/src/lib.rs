@@ -28,10 +28,12 @@ mod reaching;
 mod reading;
 mod repo;
 mod reruns;
+mod rules;
 mod said;
 mod selection;
 mod services;
 mod toolbar;
+mod turns;
 mod version;
 mod watching;
 
@@ -51,7 +53,7 @@ pub use asya_for_git_git::{
     KeptKind, KeptWork, Leaving, LockFile, MergeKind, MergePreview, NewRepository as NewLocalRepository, Program, Pull, PullBranch,
     ReadDiff, ResetKind, Scope, SeenChanges, Setting, Side, Starts, Step, Switch, Takes, Undo, UndoState, Wanted,
 };
-pub use asya_for_git_helper::{About, UnknownHost};
+pub use asya_for_git_helper::{About, KeyFile, UnknownHost};
 pub use asya_for_git_services::{Checks, Mark as PageMark, Page, Picture, Place, Talk};
 
 pub use self::{

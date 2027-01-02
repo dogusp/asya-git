@@ -134,8 +134,15 @@ pub enum Command {
     },
     /// Sends the branch that the user saw checked out to a remote that does not have it, and follows it there.
     Publish(RemoteName, BranchName),
-    /// Sends tags.
-    PushTags(RemoteName, Vec<TagName>),
+    /// Sends these tags and nothing else.
+    PushTags {
+        /// Where to.
+        remote: RemoteName,
+        /// The tags.
+        tags: Vec<TagName>,
+        /// The hooks run.
+        hooks: bool,
+    },
     /// Merges a branch, which the user saw at this commit, into the one that is checked out.
     Merge {
         /// Its full name.
@@ -243,8 +250,13 @@ pub enum Command {
     /// Fetches what a file was and is in this comparison, which a partial clone left out: after a `ContentMissing` failure of [`Repo::diff`](crate::Repo::diff), which is asked again
     /// then.
     BringContents(Compared, Wanted),
-    /// Lets Git LFS keep files from now on.
-    TrackLargeFiles(Ignored),
+    /// Lets Git LFS keep files from now on. All of it is done or nothing.
+    TrackLargeFiles {
+        /// What is written into `.gitattributes`.
+        what: Vec<Ignored>,
+        /// The files the user wants it for. It fails if one of them is not kept then.
+        files: Vec<RepoPath>,
+    },
     /// Removes a lock that [`Repo::lock`](crate::Repo::lock) showed, on the user's word.
     RemoveLock(LockFile),
     /// Takes back what a [`Done::undo`] or [`Repo::undos`](crate::Repo::undos) names.
@@ -322,7 +334,7 @@ pub enum Ask {
     },
     /// These still have marks of a conflict; the others are solved. Take them anyway?
     Marks(Vec<RepoPath>),
-    /// These submodules are not checked out here, so there is nothing to take as it stands: one side has to be chosen for each, with
+    /// These submodules are not checked out here, or this system can't have a file of this name, so there is nothing to take as it stands: one side has to be chosen for each, with
     /// [`Command::SolveWith`]. The others are solved.
     ChooseSide(Vec<RepoPath>),
 }
@@ -355,7 +367,7 @@ impl Command {
             Self::Push { .. } => "Pushing".into(),
             Self::ForcePush { .. } => "Force pushing".into(),
             Self::Publish(remote, branch) => format!("Publishing {branch} to {remote}"),
-            Self::PushTags(remote, _) => format!("Pushing tags to {remote}"),
+            Self::PushTags { remote, .. } => format!("Pushing tags to {remote}"),
             Self::Merge { other, .. } => format!("Merging {}", short(other)),
             Self::Rebase(_) => "Rebasing".into(),
             Self::CherryPick(commits, _) => format!("Cherry-picking {}", commits_of(commits.len())),
@@ -383,7 +395,7 @@ impl Command {
             Self::UpdateSubmodules => "Updating submodules".into(),
             Self::PullLargeFiles => "Getting large files".into(),
             Self::BringContents(_, file) => format!("Getting {}", file.path.file_name()),
-            Self::TrackLargeFiles(_) => "Setting up Git LFS".into(),
+            Self::TrackLargeFiles { .. } => "Setting up Git LFS".into(),
             Self::RemoveLock(_) => "Removing a lock".into(),
             Self::TakeBack(_) => "Undoing".into(),
         }
@@ -440,7 +452,7 @@ impl Command {
             | Self::Push { .. }
             | Self::ForcePush { .. }
             | Self::Publish(..)
-            | Self::PushTags(..)
+            | Self::PushTags { .. }
             | Self::UpdateSubmodules
             | Self::PullLargeFiles
             | Self::BringContents(..)

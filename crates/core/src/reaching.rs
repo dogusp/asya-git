@@ -39,6 +39,7 @@ impl Line {
             asking: attended.as_ref().map(|attended| attended.asking.clone()),
             folders: core.saved(repo.0.id).is_ok_and(|saved| saved.folder_remotes),
             submodules: self.asks,
+            tidies: self.asks,
         };
         Ok((control, attended))
     }
@@ -53,7 +54,7 @@ pub(crate) fn addresses_of(command: &Command, remotes: &[Remote], status: Option
     match command {
         Command::Push { .. } | Command::ForcePush { .. } => followed.map(to).unwrap_or_default(),
         Command::Publish(name, _)
-        | Command::PushTags(name, _)
+        | Command::PushTags { remote: name, .. }
         | Command::DeleteRemoteBranch(name, ..)
         | Command::DeleteTag(_, Some(name)) => to(name),
         Command::DeleteBranch(delete) => delete.at_remote.as_ref().map(|(name, ..)| to(name)).unwrap_or_default(),
@@ -97,7 +98,7 @@ mod tests {
         assert_eq!(of(Command::Pull(None)), std::slice::from_ref(&lab));
         assert_eq!(of(Command::Publish(name("origin"), branch.clone())), std::slice::from_ref(&hub));
         assert_eq!(of(Command::DeleteRemoteBranch(name("lab"), branch, seen)), [mirror]);
-        assert_eq!(of(Command::PushTags(name("gone"), Vec::new())), []);
+        assert_eq!(of(Command::PushTags { remote: name("gone"), tags: Vec::new(), hooks: true }), []);
         // What is missing in a partial clone can be at any of them, and most likely at the branch's own.
         assert_eq!(of(Command::Rebase(asya_for_git_model::Revision::Head)), [lab, hub]);
     }

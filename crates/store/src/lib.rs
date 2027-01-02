@@ -29,5 +29,5 @@ pub use settings::{
     Accent, Accessibility, Advanced, Appearance, Commits, Dates, Diffs, GitProgram, Integrations, Motion, Notifications, OnSwitch,
     OwnProgram, Program, Prompts, Settings, TabWidth, TextSize, Theme,
 };
-pub use state::{AccountChoice, Draft, ForkUse, Panes, SavedAccount, SavedRepository, State, Trust, WindowPlace};
+pub use state::{AccountChoice, Draft, ForkUse, NewTag, Panes, SavedAccount, SavedRepository, State, Trust, WindowPlace};
 pub use store::{OpenError, Opened, Store};

@@ -11,7 +11,7 @@ use serde_json::Value;
 
 pub use self::{
     account::{AccountChoice, SavedAccount},
-    repository::{Draft, ForkUse, SavedRepository, Trust},
+    repository::{Draft, ForkUse, NewTag, SavedRepository, Trust},
 };
 use crate::{
     file::Paper,

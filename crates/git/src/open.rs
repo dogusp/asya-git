@@ -257,6 +257,11 @@ impl Repository {
         self.guard.scene.git.ssh_version_of(self.command(SSH_VERSION)).await
     }
 
+    /// Where git looks for the hooks. This is also answered while there are new ones that nobody has agreed to.
+    pub(crate) async fn folder_of_hooks(&self) -> Result<PathBuf, Failure> {
+        trust::folder_of_hooks(&self.guard.scene).await
+    }
+
     pub(crate) fn has_agreed_but_for(&self, programs: &Programs, expected: impl Fn(&trust::Starts) -> bool) -> bool {
         programs.is_within_but_for(&self.guard.agreed, expected)
     }

@@ -121,7 +121,10 @@ async fn another_key_for_the_address_is_told_and_never_offered() {
     let text = "Warning: the ED25519 host key for 'git.example' differs from the key for the IP address '192.0.2.1'\nOffending key for IP in /k:4\nAre you sure you want to continue connecting (yes/no)? ";
     assert!(matches!(mine.asker.decide(prompt(text, None)).await, Reply::No));
     let told = mine.next().await;
-    assert!(matches!(&told, Some(Event::HostKeyDiffers { host, address }) if host == "git.example" && address == "192.0.2.1"), "{told:?}");
+    let Some(Event::HostKeyDiffers { host, address, is_of_a_remote: true }) = &told else { panic!("{told:?}") };
+    assert_eq!((host.as_str(), address.as_str()), ("git.example", "192.0.2.1"));
+    mine.asker.decide(prompt(&text.replace("git.example", "other.example"), None)).await;
+    assert!(matches!(mine.next().await, Some(Event::HostKeyDiffers { is_of_a_remote: false, .. })));
     assert!(matches!(mine.asker.decide(prompt("Please type 'yes' or 'no': ", None)).await, Reply::No));
 }
 
@@ -144,6 +147,25 @@ async fn a_wrong_passphrase_is_told_apart_from_a_first_question() {
         })
         .await;
         assert!(matches!(reply, Reply::Text(text) if text.expose_secret() == "made-up"));
+    }
+}
+
+/// The name of the user is a stranger's word; the server is what stands behind the last `@`.
+#[tokio::test]
+async fn a_password_is_asked_for_with_the_server_that_gets_it() {
+    let desk = Desk::open().unwrap();
+    let mut mine = run(&desk);
+    for (who, user, host, is_of_a_remote) in [
+        ("mara@git.example", "mara", "git.example", true),
+        ("mara@github.com@evil.example", "mara@github.com", "evil.example", false),
+        ("git.example@evil.example", "git.example", "evil.example", false),
+    ] {
+        let reply = answered(&mut mine, prompt(&format!("{who}'s password: "), None), |question| {
+            assert_eq!(question.about, About::Password { user: user.into(), host: host.into(), is_of_a_remote, again: false });
+            question.decline();
+        })
+        .await;
+        assert!(matches!(reply, Reply::No));
     }
 }
 

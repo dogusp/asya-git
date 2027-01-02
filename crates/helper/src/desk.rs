@@ -108,6 +108,8 @@ pub enum Event {
         host: String,
         /// The network address.
         address: String,
+        /// Whether a remote of the run names this host, as in [`UnknownHost::is_of_a_remote`].
+        is_of_a_remote: bool,
     },
 }
 
@@ -143,10 +145,12 @@ pub enum About {
     },
     /// The user's password at an SSH server. Answer: [`Answer::Text`].
     Password {
-        /// The name there.
+        /// The name there. It stands in the remote's address, so it can be a stranger's, look like a server and have any length.
         user: String,
         /// The server.
         host: String,
+        /// Whether a remote of the run names this host, as in [`UnknownHost::is_of_a_remote`].
+        is_of_a_remote: bool,
         /// The last answer was wrong.
         again: bool,
     },
@@ -487,10 +491,11 @@ impl Asker {
             Read::Remote(remote) => return if is_certain && self.owned(&remote).is_none() { Reply::Own } else { Reply::No },
             Read::HostAgain => return Reply::No,
             Read::AddressDiffers { host, address } => {
-                self.tell(Event::HostKeyDiffers { host, address }).await;
+                let is_of_a_remote = self.names(&host);
+                self.tell(Event::HostKeyDiffers { host, address, is_of_a_remote }).await;
                 return Reply::No;
             }
-            Read::Host(host) => About::UnknownHost(UnknownHost { is_of_a_remote: self.names(&host), ..host }),
+            Read::Host(host) => About::UnknownHost(UnknownHost { is_of_a_remote: self.names(&host.host), ..host }),
             Read::Passphrase(_) | Read::Password { .. } | Read::Pin { .. } if !is_certain => other(),
             Read::Passphrase(None) => About::Passphrase { key: None, name: String::new(), again: self.is_again(asked, &text) },
             Read::Passphrase(Some((path, is_whole))) => {
@@ -502,7 +507,10 @@ impl Asker {
                 };
                 About::Passphrase { key, name: shown(&path), again: self.is_again(asked, &text) }
             }
-            Read::Password { user, host } => About::Password { user, host, again: self.is_again(asked, &text) },
+            Read::Password { user, host } => {
+                let is_of_a_remote = self.names(&host);
+                About::Password { user, host, is_of_a_remote, again: self.is_again(asked, &text) }
+            }
             Read::Pin { kind, key } => About::Pin { kind, name: key.as_deref().map(shown) },
             Read::Touch { kind, fingerprint } => About::Touch { kind, fingerprint },
             Read::Confirm => About::Confirm { text: shown(&text) },
@@ -518,10 +526,11 @@ impl Asker {
         !self.memory().asked.insert((asked.asker, text.to_owned()))
     }
 
-    fn names(&self, unknown: &UnknownHost) -> bool {
+    /// Whether a remote that is reached with SSH is at this host.
+    fn names(&self, host: &str) -> bool {
         self.remotes.iter().filter(|remote| remote.transport() == Transport::Ssh).any(|remote| {
-            let host = remote.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
-            host.eq_ignore_ascii_case(&unknown.host)
+            let named = remote.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
+            named.eq_ignore_ascii_case(host)
         })
     }
 

@@ -18,6 +18,8 @@ const IGNORED_EVERY: Duration = Duration::from_secs(30);
 const FETCH_EVERY: Duration = Duration::from_hours(1);
 /// How often it is looked whether one is due.
 const FETCH_LOOK: Duration = Duration::from_mins(5);
+/// While something of the user's goes on, it is looked again after this. Once it has ended, their rest counts ([`Turns`](crate::turns::Turns)).
+const FETCH_AGAIN: Duration = Duration::from_mins(1);
 
 /// What is ignored, for the watcher's own thread.
 type Known = Arc<Mutex<Arc<IgnoredPaths>>>;
@@ -156,20 +158,35 @@ impl Repo {
         }
     }
 
-    /// Fetches once an hour or so, if the setting allows it. It tells nothing but what is new.
+    /// Fetches once an hour or so, if the setting allows it. It tells nothing but what is new, and that nobody answers. Whatever the user does goes first: then it
+    /// is stopped and comes again when they rest.
     pub(crate) async fn fetch_now_and_then(&self) {
-        again_and_again(Duration::from_secs(30), || async {
-            let age = self.fetched().and_then(|moment| moment.time().elapsed().ok());
-            let is_due = is_fetch_due(age, self.0.core.parts.store.settings().advanced.background_fetch);
-            if let Some(remote) = self.remote().filter(|_| is_due) {
-                // Offline is said by the toolbar alone, and a missing sign-in by the event of its own.
-                if let Err(failure) = self.run_unasked(Command::Fetch(Some(remote.name))).await {
-                    tracing::info!(kind = kind_name(&failure), "not fetched in the background");
+        again_and_again(Duration::from_secs(30), || self.fetch_if_due(self.0.core.parts.store.settings().advanced.background_fetch)).await;
+    }
+
+    /// Fetches if it is time and the user rests, and says when to look again.
+    async fn fetch_if_due(&self, is_wanted: bool) -> Duration {
+        let age = self.fetched().and_then(|moment| moment.time().elapsed().ok());
+        let is_due = is_fetch_due(age, is_wanted);
+        let Some(remote) = self.remote().filter(|_| is_due) else { return FETCH_LOOK };
+        if let Some(rest) = self.background_rests() {
+            return rest;
+        }
+        match self.run_unasked(Command::Fetch(Some(remote.name))).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                tracing::debug!("the fetch in the background gave way");
+                return self.background_rests().unwrap_or(FETCH_AGAIN);
+            }
+            Err(failure) => {
+                tracing::info!(kind = kind_name(&failure), "not fetched in the background");
+                // That is said by the toolbar alone, and a missing sign-in by the event of its own.
+                if failure.kind == FailureKind::Offline {
+                    self.tell(Event::Background(Some(self.0.id), failure));
                 }
             }
-            FETCH_LOOK
-        })
-        .await;
+        }
+        FETCH_LOOK
     }
 }
 
@@ -255,18 +272,179 @@ mod tests {
         let add = Command::AddRemote(asya_for_git_model::RemoteName::origin(), address);
         crate::common::done(&repo, add).await;
         assert!(repo.fetched().is_none());
+        // The remote was added just now, and nobody is disturbed that early.
+        assert!(repo.background_rests().is_some());
+        repo.0.turns.rested();
+        // What waits is the one that the repository began when it was opened.
         tokio::time::pause();
-        let fetching = tokio::spawn({
-            let repo = repo.clone();
-            async move { repo.fetch_now_and_then().await }
-        });
-        tokio::task::yield_now().await;
-        tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(30_001)).await;
         tokio::time::resume();
         yard.until(|| repo.fetched().is_some()).await;
         assert_eq!(yard.git(&root, &["rev-parse", "origin/main"]), yard.git(&far, &["rev-parse", "main"]));
-        fetching.abort();
+    }
+
+    /// A repository whose remote is reached through a stand-in for `ssh`. While the file `silent` is there, the other side never says a word, and the file
+    /// `reached` tells that it was called; while `away` is there, nobody listens. The fetch that the repository begins by itself is turned off, so that only those of
+    /// the test run, however long it takes; and the user has done nothing for long.
+    #[cfg(unix)]
+    async fn with_a_silent_remote() -> (crate::common::Yard, std::path::PathBuf, Repo) {
+        let yard = crate::common::yard();
+        yard.store.change_settings(|settings| settings.advanced.background_fetch = false);
+        let (far, root) = (yard.boat("far", &[("a", "one\n")]), yard.boat("lamp", &[("b", "one\n")]));
+        std::fs::create_dir(yard.path("bin")).unwrap();
+        let ssh = yard.path("bin/ssh");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = -V ]; then echo 'OpenSSH_9.9p1, OpenSSL' >&2; exit 0; fi\n\
+             if [ -e '{away}' ]; then echo 'ssh: connect to host boats.example port 22: Connection refused' >&2; exit 255; fi\n\
+             if [ -e '{silent}' ]; then : > '{reached}'; exec sleep 60; fi\nexec git upload-pack '{far}'\n",
+            away = yard.path("away").display(),
+            silent = yard.path("silent").display(),
+            reached = yard.path("reached").display(),
+            far = far.join(".git").display(),
+        );
+        std::fs::write(&ssh, script).unwrap();
+        crate::common::can_run(&ssh);
+        yard.configure(&format!("[core]\n\tsshCommand = {}\n", ssh.display()));
+        let repo = yard.open(&root).await;
+        let address = asya_for_git_model::RemoteAddress::parse("ssh://git@boats.example/harbour/far.git").unwrap();
+        crate::common::done(&repo, Command::AddRemote(asya_for_git_model::RemoteName::origin(), address)).await;
+        repo.0.turns.rested();
+        (yard, root, repo)
+    }
+
+    /// The locks that are left in a folder.
+    #[cfg(unix)]
+    fn locks(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                found.extend(locks(&entry.path()));
+            } else if entry.path().extension().is_some_and(|end| end == "lock") {
+                found.push(entry.path());
+            }
+        }
+        found
+    }
+
+    #[cfg(unix)]
+    fn told_of_running(yard: &crate::common::Yard) -> usize {
+        yard.events.lock().unwrap().iter().filter(|event| matches!(event, Event::Running(_))).count()
+    }
+
+    /// The network is there and the server says nothing. The user commits meanwhile, as if nothing ran.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_commit_never_waits_for_a_fetch_in_the_background() {
+        // Far less than the silence of the server.
+        const SOON: Duration = Duration::from_secs(20);
+        let (yard, root, repo) = with_a_silent_remote().await;
+        std::fs::write(yard.path("silent"), "").unwrap();
+        let before = told_of_running(&yard);
+        let fetching = tokio::spawn({
+            let repo = repo.clone();
+            async move { repo.fetch_if_due(true).await }
+        });
+        yard.until(|| yard.path("reached").exists()).await;
+        // It takes nothing away from the user, and what they do in their files is still seen.
+        assert!(repo.running().is_none() && repo.possible().can(crate::Action::Fetch));
+        std::fs::write(root.join("b"), "two\n").unwrap();
+        yard.until(|| repo.status().is_some_and(|status| !status.is_clean())).await;
+        assert!(!fetching.is_finished());
+        assert_eq!(told_of_running(&yard), before);
+
+        let commit = crate::common::commit("Meanwhile");
+        tokio::time::timeout(SOON, crate::common::done(&repo, commit)).await.unwrap();
+        assert_eq!(yard.git(&root, &["log", "-1", "--format=%s"]), "Meanwhile");
+        let again = tokio::time::timeout(SOON, fetching).await.unwrap().unwrap();
+        // Not at once: the user is at work, and what had come already stays on the disk for a while.
+        assert!(!again.is_zero() && again <= Duration::from_mins(1), "{again:?}");
+        assert_eq!(repo.fetched(), None);
+        assert_eq!(yard.git(&root, &["for-each-ref", "refs/remotes"]), "");
+        assert_eq!(locks(&root.join(".git")), Vec::<std::path::PathBuf>::new());
+
+        // The next time it goes through, and the commit is still there.
+        std::fs::remove_file(yard.path("silent")).unwrap();
+        std::fs::remove_file(yard.path("reached")).unwrap();
+        assert!(repo.fetch_if_due(true).await < FETCH_LOOK && repo.fetched().is_none(), "it is too early");
+        repo.0.turns.rested();
+        assert_eq!(repo.fetch_if_due(true).await, FETCH_LOOK);
+        assert!(repo.fetched().is_some());
+        assert_eq!(yard.git(&root, &["rev-parse", "origin/main"]), yard.git(&yard.path("far"), &["rev-parse", "main"]));
+        yard.git(&root, &["fsck", "--connectivity-only"]);
+    }
+
+    /// The user does not want to wait for the next time and presses "Fetch".
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_users_own_fetch_takes_the_place_of_one_in_the_background() {
+        let (yard, root, repo) = with_a_silent_remote().await;
+        std::fs::write(yard.path("silent"), "").unwrap();
+        let fetching = tokio::spawn({
+            let repo = repo.clone();
+            async move { repo.fetch_if_due(true).await }
+        });
+        yard.until(|| yard.path("reached").exists()).await;
+        std::fs::remove_file(yard.path("silent")).unwrap();
+        crate::common::done(&repo, Command::Fetch(None)).await;
+        fetching.await.unwrap();
+        // It went through, so the one that was stopped counts no more. Only what the user did just now does.
+        repo.0.turns.rested();
+        repo.0.turns.was_stopped();
+        assert!(repo.background_rests().is_some_and(|rest| rest <= Duration::from_mins(1)));
+        assert_eq!(yard.git(&root, &["rev-parse", "origin/main"]), yard.git(&yard.path("far"), &["rev-parse", "main"]));
+        assert_eq!(locks(&root.join(".git")), Vec::<std::path::PathBuf>::new());
+        // That was just now, so the next one is not due.
+        std::fs::write(yard.path("away"), "").unwrap();
+        repo.0.turns.rested();
+        assert_eq!(repo.fetch_if_due(true).await, FETCH_LOOK);
+        assert!(!yard.events.lock().unwrap().iter().any(|event| matches!(event, Event::Background(..))));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fetch_in_the_background_ends_with_its_repository() {
+        let (yard, root, repo) = with_a_silent_remote().await;
+        std::fs::write(yard.path("silent"), "").unwrap();
+        let fetching = tokio::spawn({
+            let repo = repo.clone();
+            async move { repo.run_unasked(Command::Fetch(None)).await }
+        });
+        yard.until(|| yard.path("reached").exists()).await;
+        repo.leave();
+        assert_eq!(fetching.await.unwrap().unwrap_err().kind, FailureKind::Cancelled);
+        assert_eq!(locks(&root.join(".git")), Vec::<std::path::PathBuf>::new());
+    }
+
+    /// Windows moves no folder in which a program is. So what was stopped starts none any more: the look at the status after a command is left out.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_goes_to_the_trash_while_a_fetch_in_the_background_waits() {
+        const SOON: Duration = Duration::from_secs(20);
+        let (yard, root, repo) = with_a_silent_remote().await;
+        repo.stop_following().await;
+        std::fs::write(yard.path("silent"), "").unwrap();
+        let fetching = tokio::spawn({
+            let repo = repo.clone();
+            async move { repo.fetch_if_due(true).await }
+        });
+        yard.until(|| yard.path("reached").exists()).await;
+        let looks = repo.looks();
+        assert_eq!(tokio::time::timeout(SOON, yard.core.trash_folder(repo.id())).await.unwrap(), Ok(()));
+        tokio::time::timeout(SOON, fetching).await.unwrap().unwrap();
+        assert!(!root.exists() && yard.core.repositories("").is_empty());
+        assert_eq!(repo.looks(), looks);
+    }
+
+    /// The toolbar says so, and nothing else.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fetch_in_the_background_tells_that_nobody_answers() {
+        let (yard, _, repo) = with_a_silent_remote().await;
+        std::fs::write(yard.path("away"), "").unwrap();
+        assert_eq!(repo.fetch_if_due(true).await, FETCH_LOOK);
+        let is_offline = |event: &Event| matches!(event, Event::Background(Some(id), failure) if *id == repo.id() && failure.kind == FailureKind::Offline);
+        assert!(yard.events.lock().unwrap().iter().any(is_offline));
     }
 
     #[tokio::test(start_paused = true)]

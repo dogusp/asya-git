@@ -13,16 +13,21 @@ impl Repository {
     /// # Errors
     /// If git fails.
     pub async fn remotes(&self) -> Result<Vec<Remote>, Failure> {
-        // 1: there is none.
-        let answer = self.command("config").options(&["-z", "--get-regexp", r"^remote\..*\.(url|pushurl)$"]).done_with(&[0, 1]).await?;
         let mut remotes = Vec::new();
-        for (name, has_url) in parse_names(&answer.stdout)? {
+        for (name, has_url) in self.remote_names().await? {
             // Without an address git says the name again, which is none.
             let fetch = if has_url { self.address(&name, false).await? } else { None };
             let push = self.address(&name, true).await?.filter(|push| fetch.as_ref() != Some(push));
             remotes.push(Remote { name, fetch, push });
         }
         Ok(remotes)
+    }
+
+    /// Their names, and whether each has an address to fetch from.
+    pub(crate) async fn remote_names(&self) -> Result<Vec<(RemoteName, bool)>, Failure> {
+        // 1: there is none.
+        let answer = self.command("config").options(&["-z", "--get-regexp", r"^remote\..*\.(url|pushurl)$"]).done_with(&[0, 1]).await?;
+        Ok(parse_names(&answer.stdout)?)
     }
 
     async fn address(&self, name: &RemoteName, push: bool) -> Result<Option<RemoteAddress>, Failure> {

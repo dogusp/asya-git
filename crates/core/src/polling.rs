@@ -191,6 +191,25 @@ mod tests {
         assert!(all[0].0.ends_with(&"a".repeat(40)), "the next commit may fail anew");
     }
 
+    /// Nobody answers. That is no news, and nothing to disturb the user with.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn offline_it_is_quiet() {
+        let yard = crate::common::yard();
+        // The stand-in for the service is a place where nobody listens.
+        let id = crate::common::sign_in(&yard).await;
+        let root = yard.boat("lamp", &[("a", "one\n")]);
+        yard.git(&root, &["remote", "add", "origin", "https://github.com/harbour/lamp.git"]);
+        let repo = yard.open(&root).await;
+        assert_eq!(repo.account(), Some(id));
+        let asked = repo.ask_for_news(SystemTime::now(), false).await;
+        assert_eq!(asked.unwrap_err().kind, FailureKind::Offline);
+        let is_loud = |event: &Event| {
+            matches!(event, Event::News(_) | Event::Background(..) | Event::SignInAgain(_) | Event::Changed(_, Part::Service))
+        };
+        let events = yard.events.lock().unwrap();
+        assert!(!events.iter().any(is_loud), "{events:?}");
+    }
+
     #[test]
     fn what_is_switched_off_is_not_told() {
         let mut off = Notifications::default();

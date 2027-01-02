@@ -167,6 +167,29 @@ async fn a_folder_is_opened_only_if_the_user_chose_it() {
     assert_eq!(repository.fetch(None, true, &folders()).await.unwrap()[0].failure, None);
 }
 
+/// Git tidies up beside whatever comes next. What is fetched in the background leaves nothing at work, and the user's own fetch does it.
+#[tokio::test]
+async fn git_tidies_up_after_a_fetch_only_if_it_may() {
+    let harbour = Harbour::new();
+    let (ours, _, _) = fleet(&harbour);
+    // One task that is always due, and git waits for it.
+    for (name, value) in [
+        ("maintenance.auto", "true"),
+        ("maintenance.autoDetach", "false"),
+        ("maintenance.gc.enabled", "false"),
+        ("maintenance.commit-graph.enabled", "true"),
+        ("maintenance.commit-graph.auto", "-1"),
+    ] {
+        ours.git(&["config", name, value]);
+    }
+    let repository = harbour.open(&ours).await;
+    let chain = ours.git_dir().join("objects/info/commit-graphs/commit-graph-chain");
+    assert_eq!(repository.fetch(None, true, &folders()).await.unwrap()[0].failure, None);
+    assert!(!exists(&chain));
+    assert_eq!(repository.fetch(None, true, &Control { tidies: true, ..folders() }).await.unwrap()[0].failure, None);
+    assert!(exists(&chain));
+}
+
 #[tokio::test]
 async fn pulling_asks_how_to_join() {
     let harbour = Harbour::new();

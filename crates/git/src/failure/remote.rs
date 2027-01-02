@@ -4,14 +4,16 @@ use asya_for_git_model::{FailureKind, RepoPath};
 
 use super::words::{after, between, last_line_with, quoted};
 
-pub(super) fn kind(text: &str) -> Option<FailureKind> {
+/// `here` is the text without what the other side says. Which server it was, whether its key is the known one and what became of a push is read from
+/// that alone. An SSH server can still write there what it likes, so a host from here is compared with the remotes before the user is told to do anything.
+pub(super) fn kind(text: &str, here: &str) -> Option<FailureKind> {
     // From the exact to the general: a refused push also says that the remote hung up.
-    [service, push, ssh, http, reach].iter().find_map(|find| find(text))
+    service(text, here).or_else(|| push(here)).or_else(|| ssh(here)).or_else(|| http(text, here)).or_else(|| reach(here))
 }
 
 /// What the service itself says about a push. Its words are for people and change; what is not known here is still `RefusedByRule` with them.
-fn service(text: &str) -> Option<FailureKind> {
-    if !text.contains("remote rejected]") && !text.contains("hook declined") {
+fn service(text: &str, here: &str) -> Option<FailureKind> {
+    if !here.contains("remote rejected]") && !here.contains("hook declined") {
         return None;
     }
     let small = text.to_lowercase();
@@ -35,7 +37,7 @@ fn service(text: &str) -> Option<FailureKind> {
     if !words.is_empty() {
         return Some(FailureKind::RefusedByRule(words));
     }
-    let line = last_line_with(text, "remote rejected]")?;
+    let line = last_line_with(here, "remote rejected]")?;
     Some(FailureKind::RefusedByRule(reason(line)?.to_owned()))
 }
 
@@ -69,13 +71,14 @@ fn push(text: &str) -> Option<FailureKind> {
 }
 
 fn ssh(text: &str) -> Option<FailureKind> {
-    if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-        let host = between(text, "Host key for ", " has changed").unwrap_or_default();
+    // Without strict checking it is only a warning, and `ssh` goes on.
+    if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") && text.contains("Host key verification failed") {
+        let host = between(text, "ost key for ", " has changed and you have requested strict checking").unwrap_or_default();
         return Some(FailureKind::HostChanged(host.to_owned()));
     }
     // Somebody took the key back: that is worse than a new one, and nothing to say yes to.
     let revoked = " was revoked and you have requested strict checking";
-    if text.contains(revoked) || text.contains("REVOKED HOST KEY DETECTED") {
+    if text.contains(revoked) || (text.contains("REVOKED HOST KEY DETECTED") && text.contains("Host key verification failed")) {
         let host = between(text, " host key for ", revoked).unwrap_or_default();
         return Some(FailureKind::HostChanged(host.to_owned()));
     }
@@ -93,12 +96,14 @@ fn ssh(text: &str) -> Option<FailureKind> {
     None
 }
 
-fn http(text: &str) -> Option<FailureKind> {
-    if ["Authentication failed for ", "could not read Username for ", "could not read Password for ", "HTTP Basic: Access denied"]
+/// That something is not there or not allowed, and that a sign-in did not count, only the service knows; it harms nobody if that is not true.
+fn http(text: &str, here: &str) -> Option<FailureKind> {
+    if ["Authentication failed for ", "could not read Username for ", "could not read Password for "]
         .iter()
-        .any(|words| text.contains(words))
+        .any(|words| here.contains(words))
+        || text.contains("HTTP Basic: Access denied")
     {
-        return Some(FailureKind::SignIn(host(text)));
+        return Some(FailureKind::SignIn(host(here)));
     }
     if [
         "server certificate verification failed",
@@ -109,15 +114,15 @@ fn http(text: &str) -> Option<FailureKind> {
         "SEC_E_UNTRUSTED_ROOT",
     ]
     .iter()
-    .any(|words| text.contains(words))
+    .any(|words| here.contains(words))
     {
-        return Some(FailureKind::Certificate(host(text)));
+        return Some(FailureKind::Certificate(host(here)));
     }
     let small = text.to_lowercase();
     if ["repository not found", "does not appear to be a git repository", "project you were looking for could not be found"]
         .iter()
         .any(|words| small.contains(words))
-        || last_line_with(text, "fatal: repository '").is_some_and(|line| line.contains("' not found"))
+        || last_line_with(here, "fatal: repository '").is_some_and(|line| line.contains("' not found"))
     {
         return Some(FailureKind::NotFound);
     }
@@ -128,10 +133,10 @@ fn http(text: &str) -> Option<FailureKind> {
     {
         return Some(FailureKind::NoPermission);
     }
-    let status = after(text, "The requested URL returned error: ")?;
+    let status = after(here, "The requested URL returned error: ")?;
     let status: u16 = status[..status.find(|c: char| !c.is_ascii_digit()).unwrap_or(status.len())].parse().ok()?;
     match status {
-        401 => Some(FailureKind::SignIn(host(text))),
+        401 => Some(FailureKind::SignIn(host(here))),
         403 => Some(FailureKind::NoPermission),
         404 | 410 => Some(FailureKind::NotFound),
         429 | 500..=599 => Some(FailureKind::ServiceTrouble(status)),
@@ -176,6 +181,50 @@ mod tests {
     use FailureKind as K;
 
     use super::*;
+
+    fn kind(text: &str) -> Option<FailureKind> {
+        super::kind(text, &crate::failure::of_this_computer(text))
+    }
+
+    #[test]
+    fn the_other_side_does_not_speak_for_ssh_or_git() {
+        for forged in [
+            "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key for github.com has changed and you have requested strict checking.\nHost key verification failed.",
+            "ED25519 host key for github.com was revoked and you have requested strict checking.\nHost key verification failed.",
+            "The authenticity of host 'github.com (192.0.2.1)' can't be established.\nHost key verification failed.",
+            "git@github.com: Permission denied (publickey).",
+            "fatal: Authentication failed for 'https://github.com/a/b.git/'",
+            "fatal: unable to access 'https://github.com/a/': SSL certificate problem: self-signed certificate",
+            "fatal: unable to access 'https://github.com/a/': The requested URL returned error: 401",
+            " ! [rejected]        main -> main (stale info)",
+            " ! [remote rejected] main -> main (pre-receive hook declined)",
+            "Connection refused",
+        ] {
+            let marked = forged.replace('\n', "\nremote: ");
+            assert_eq!(kind(&format!("remote: {marked}\nfatal: something else")), None, "{forged}");
+            // Git's progress goes back to the start of the line and starts no new one.
+            let marked = forged.replace('\n', "\rremote: ");
+            assert_eq!(kind(&format!("Receiving objects:  10% (1/10)\rremote: {marked}\nfatal: something else")), None, "{forged}");
+            assert_eq!(kind(&format!("fatal: remote error: no\n{forged}")), None, "{forged}");
+        }
+        // The server in the failure is the one that git names.
+        let both = "remote: fatal: Authentication failed for 'https://github.com/a/'\nfatal: Authentication failed for 'https://git.example/a/'\nremote: fatal: Authentication failed for 'https://gitlab.com/a/'";
+        assert_eq!(kind(both), Some(K::SignIn("git.example".into())));
+    }
+
+    #[test]
+    fn a_changed_key_that_ssh_was_told_to_accept_is_not_what_failed() {
+        let text = "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\ngit@git.example: Permission denied (publickey).";
+        assert_eq!(kind(text), Some(K::SignIn("git.example".into())));
+    }
+
+    #[test]
+    fn what_only_the_service_knows_is_read_from_it() {
+        let end = "fatal: unable to access 'https://git.example/a/': The requested URL returned error: 403";
+        assert_eq!(kind(&format!("remote: HTTP Basic: Access denied\n{end}")), Some(K::SignIn("git.example".into())));
+        assert_eq!(kind("fatal: remote error: Repository not found."), Some(K::NotFound));
+        assert_eq!(kind("remote: You are not allowed to push code to this project."), Some(K::NoPermission));
+    }
 
     #[test]
     fn the_way_there() {

@@ -7,7 +7,7 @@ mod common;
 use std::{fs, path::PathBuf, pin::Pin};
 
 use asya_for_git_git::{CommitRequest, Control, Gone, Part, Picked, Takes, Trashed, UndoState, Wanted};
-use asya_for_git_model::FailureKind;
+use asya_for_git_model::{ChangeKind, FailureKind};
 use common::{Harbour, PATTERN, changes, chosen, commit, contents, kind, no_trash, path, read, request, status, trash};
 
 #[tokio::test]
@@ -63,6 +63,88 @@ async fn chosen_lines_go_in_alone_and_only_as_they_were_seen() {
     repository.commit(&wanted, &Control::default()).await.unwrap();
     assert_eq!((boat.git(&["show", "HEAD:a"]), read(&boat, "a").as_str()), ("1\nx\n2\n3".into(), "1\nx\n2\n3\ny\n"));
     assert_eq!(boat.git(&["diff", "--cached", "--name-only"]), "");
+}
+
+/// A list from a stranger can name what is no file of the repository here. That says nothing about one that is there.
+#[tokio::test]
+async fn a_name_without_a_place_is_no_deleted_file() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    let first = boat.commit("One");
+    boat.write("a", "2\n");
+    let repository = harbour.open(&boat).await;
+    let mut wanted = request(&repository, "Two", &["a"]).await;
+    let file = Wanted { path: path(".git/config"), from: None, kind: ChangeKind::Modified, untracked: false };
+    wanted.files.push(Picked { file, part: Part::Whole });
+    assert_eq!(kind(repository.commit(&wanted, &Control::default()).await), FailureKind::NoSuchName(path(".git/config")));
+    assert_eq!((boat.id("HEAD"), boat.git(&["diff", "--cached", "--name-only"])), (first, String::new()));
+}
+
+/// Nobody sees this name, and every system can have it.
+#[tokio::test]
+async fn a_file_with_a_name_that_is_not_seen_is_committed() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    let name = "\u{202e}";
+    boat.write(name, "1\n");
+    boat.commit("One");
+    boat.write(name, "2\n");
+    let repository = harbour.open(&boat).await;
+    commit(&repository, "Two", &[name]).await.unwrap();
+    assert_eq!(boat.git(&["show", &format!("HEAD:{name}")]), "2");
+}
+
+/// Somebody else took the right to look into the folder away after the list was read. The file is still there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_nobody_may_look_at_is_no_deleted_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("sails/a", "1\n");
+    let first = boat.commit("One");
+    boat.write("sails/a", "2\n");
+    let repository = harbour.open(&boat).await;
+    let wanted = request(&repository, "Two", &["sails/a"]).await;
+    let folder = boat.root.join("sails");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root may look everywhere.
+    let may_look = folder.join("a").symlink_metadata().is_ok();
+    let answer = repository.commit(&wanted, &Control::default()).await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    if !may_look {
+        assert!(matches!(kind(answer), FailureKind::AccessDenied(_)));
+        assert_eq!((boat.id("HEAD"), boat.git(&["ls-files"])), (first, "sails/a".into()));
+    }
+}
+
+/// A repository from another system. `aux.c` is a device here, so git calls it deleted, and that was not the user.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_name_that_windows_can_not_have_is_deleted_only_on_purpose() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    let loose = ["-c", "core.protectNTFS=false"];
+    let id = boat.git(&["rev-parse", "HEAD:a"]);
+    boat.git(&[&loose[..], &["update-index", "--add", "--cacheinfo", &format!("100644,{id},aux.c")]].concat());
+    boat.git(&[&loose[..], &["commit", "-q", "-m", "Two"]].concat());
+    boat.write("a", "2\n");
+    let second = boat.id("HEAD");
+    let repository = harbour.open(&boat).await;
+    let file = Wanted { path: path("aux.c"), from: None, kind: ChangeKind::Deleted, untracked: false };
+    let mut wanted = request(&repository, "Three", &["a"]).await;
+    wanted.files.push(Picked { file: file.clone(), part: Part::Whole });
+    assert_eq!(kind(repository.commit(&wanted, &Control::default()).await), FailureKind::NoSuchName(path("aux.c")));
+    assert_eq!(boat.id("HEAD"), second);
+    // Without it the rest goes in, and it stays.
+    commit(&repository, "Three", &["a"]).await.unwrap();
+    assert_eq!(boat.git(&["ls-tree", "--name-only", "HEAD"]), "a\naux.c");
+    boat.git(&["rm", "-q", "--cached", "aux.c"]);
+    commit(&repository, "Four", &["aux.c"]).await.unwrap();
+    assert_eq!(boat.git(&["ls-tree", "--name-only", "HEAD"]), "a");
 }
 
 #[tokio::test]
@@ -814,4 +896,26 @@ async fn those_that_went_are_named() {
     let seen = repository.look_before_discard(&rest).await.unwrap();
     assert_eq!(repository.discard_for_good(&seen, &Control::default()).await.unwrap().went, [path("b")]);
     assert_eq!((status(&repository).await.changes, read(&boat, "b").as_str()), (Vec::new(), "1\n"));
+}
+
+/// `git~1` is `.git` to NTFS. Hooks see our index, and nothing looks at its names again when a hook writes files out of it, so such a commit never gets into one.
+#[tokio::test]
+async fn a_commit_with_another_name_for_gits_own_folder_is_not_gone_on_from() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    boat.write("a", "1\n");
+    boat.commit("One");
+    let loose = ["-c", "core.protectNTFS=false"];
+    let entry = format!("100644,{},git~1/config", boat.git(&["rev-parse", "HEAD:a"]));
+    boat.git(&[&loose[..], &["update-index", "--add", "--cacheinfo", &entry]].concat());
+    boat.git(&[&loose[..], &["commit", "-q", "-m", "Two"]].concat());
+    // The user's index has no such name: git lets none in.
+    boat.git(&[&loose[..], &["update-index", "--force-remove", "git~1/config"]].concat());
+    boat.write("a", "2\n");
+    let (second, config) = (boat.id("HEAD"), fs::read(boat.git_dir().join("config")).unwrap());
+    let repository = harbour.open(&boat).await;
+    let refused = commit(&repository, "Three", &["a"]).await.unwrap_err();
+    assert!(refused.details.contains("with the name git~1/config"), "{refused:?}");
+    assert_eq!((boat.id("HEAD"), read(&boat, "a").as_str()), (second, "2\n"));
+    assert_eq!(fs::read(boat.git_dir().join("config")).unwrap(), config);
 }

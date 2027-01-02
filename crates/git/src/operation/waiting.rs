@@ -9,7 +9,7 @@ use super::{
     Control, Course, Joined, KeptFrom, NO_FOLDER_RENAMES, Takes,
     keep::{Kept, Record, Stand},
 };
-use crate::{Repository, run::Output};
+use crate::{Repository, bytes, run::Output};
 
 impl Repository {
     /// Goes on after everything was solved. What stands in the files now is what is taken. A `message` is for the commit that waits; without it, and in a rebase,
@@ -30,9 +30,11 @@ impl Repository {
         let all = operation.kind == OperationKind::Rebase;
         // What is staged of a submodule is the commit that is wanted. Its folder is still at the old one, and nobody has to bring it along before.
         let is_wanted = |change: &&Change| change.tracking == Tracking::Tracked && change.submodule.is_none() && (change.staged || all);
-        let changes = status.changes.iter().filter(is_wanted);
+        // Git calls a file deleted if this system can't have its name, and that was nobody's wish: what is staged of it is taken.
+        let can_be_here = |file: &&RepoPath| !bytes::has_no_such_name(file);
+        let changes = status.changes.iter().filter(is_wanted).filter(|change| can_be_here(&&change.path));
         let before = course.staged_tree().await?;
-        course.take_changes(None, changes.map(|change| (&change.path, change.from.as_ref(), change.kind))).await?;
+        course.take_changes(None, changes.map(|change| (&change.path, change.from.as_ref().filter(can_be_here), change.kind))).await?;
         if course.staged_tree().await? != before {
             kept.record.files.push(Stand { of: KeptFrom::Staged, id: before, beside: sides(&status, &operation) });
             course.rewrite_record(&mut kept).await?;
@@ -87,7 +89,10 @@ impl Repository {
         if operation.kind != OperationKind::Rebase {
             // `reset --merge`, which git does here, stops at a file that was changed after it was staged. It is kept by now. Files in conflict it takes back in
             // any state (git-reset(1)), and if they were staged too and this ended here, they would count as solved with the marks in them.
-            course.take_from_disk(None, &tracked(&status, |change| change.staged && change.conflict.is_none())).await?;
+            let mut staged = tracked(&status, |change| change.staged && change.conflict.is_none());
+            // Of a name that this system can't have nothing stands on the disk, and nothing was changed there.
+            staged.retain(|file| !bytes::has_no_such_name(file));
+            course.take_from_disk(None, &staged).await?;
         }
         course.back_out(operation.kind).await?;
         if let Some(own) = own {
@@ -161,7 +166,8 @@ impl Course<'_> {
 
     /// Everything that was solved so far, and commits that were made on the way. `own` is the record that goes afterwards: what it kept stays.
     async fn keep_solutions(&self, status: &Status, operation: &Operation, own: Option<&Kept>) -> Result<Option<u64>, Failure> {
-        let files = tracked(status, |_| true);
+        // A file counts as deleted if this system can't have its name. That alone is no work of anybody, but what is staged of it is.
+        let files = tracked(status, |change| change.staged || change.conflict.is_some() || !bytes::has_no_such_name(&change.path));
         let own_commits: Option<&ObjectId> = status.head.commit().filter(|now| operation.before.as_ref() != Some(now));
         let (before, stands) = own.map_or((&[][..], &[][..]), |own| (&own.record.kept[..], &own.record.files[..]));
         if files.is_empty() && own_commits.is_none() && before.is_empty() && stands.is_empty() {
@@ -208,5 +214,5 @@ fn conflicts(status: &Status) -> Vec<RepoPath> {
 /// Files with changes that Git knows, with the old names of those that have a new one.
 fn tracked(status: &Status, wanted: impl Fn(&Change) -> bool) -> Vec<RepoPath> {
     let known = status.changes.iter().filter(|change| change.tracking == Tracking::Tracked && wanted(change));
-    known.flat_map(|change| std::iter::once(change.path.clone()).chain(change.from.clone())).collect()
+    known.flat_map(|change| [Some(&change.path), change.from.as_ref()]).flatten().cloned().collect()
 }

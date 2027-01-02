@@ -14,7 +14,7 @@ mod progress;
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -129,18 +129,23 @@ impl Git {
     ///
     /// # Errors
     /// `GitMissing` or `GitTooOld`; `Unknown` if the program is something else.
-    pub async fn find(install: Install) -> Result<Self, Failure> {
-        Self::find_at(Host::of_this_sandbox(), install).await
+    pub async fn find(mut install: Install) -> Result<Self, Failure> {
+        let host = Host::of_this_sandbox();
+        if host.is_none() {
+            let of_the_user = environment::path_of_the_user().await;
+            install.has_whole_path(of_the_user, env::var_os("PATH"));
+        }
+        Self::find_at(host, install).await
     }
 
     async fn find_at(host: Option<Host>, mut install: Install) -> Result<Self, Failure> {
-        let look = match &host {
-            Some(host) => {
-                // What the app changed is the environment of the sandbox. At the host the session is as the user has it.
-                install.of_the_user.clear();
-                host.look().await.map_err(|error| not_run(Path::new("/bin/sh"), &error))?
-            }
-            None => Look { git: in_path(&env::var_os("PATH").unwrap_or_default()), session: Vec::new() },
+        let look = if let Some(host) = &host {
+            // What the app changed is the environment of the sandbox. At the host the session is as the user has it.
+            install.of_the_user.clear();
+            host.look().await.map_err(|error| not_run(Path::new("/bin/sh"), &error))?
+        } else {
+            let path = install.path().map_or_else(|| env::var_os("PATH").unwrap_or_default(), OsStr::to_owned);
+            Look { git: in_path(&path), session: Vec::new() }
         };
         let path = match &install.program {
             Some(chosen) if host.is_none() && system::is_program(chosen) => chosen.clone(),
@@ -303,6 +308,23 @@ pub(crate) mod tests {
         assert_eq!(in_path(".".as_ref()), None);
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(in_path(empty.path().as_os_str()), None);
+    }
+
+    /// What is tried here is a folder of a stranger that stands in the `PATH` as `.` or as nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_git_starts_is_never_looked_for_in_the_repository() {
+        let folder = tempfile::tempdir().unwrap();
+        let empty = folder.path().join("empty-config");
+        std::fs::write(&empty, "").unwrap();
+        let own = env::var("PATH").unwrap();
+        let of_the_user = vec![("PATH".to_owned(), Some(format!(".:{own}:bin:").into()))];
+        let install = Install { system_config: Some(empty.clone()), global_config: Some(empty), of_the_user, ..Install::default() };
+        let git = Git::find(install).await.unwrap();
+        let look = git.command("look").setting("alias.look=!/usr/bin/printenv PATH").at(folder.path(), None);
+        let said = look.done().await.unwrap().stdout;
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.trim_end_matches('\n').split(':').all(|folder| folder.starts_with('/')), "{said}");
     }
 
     #[cfg(unix)]

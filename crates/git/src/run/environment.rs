@@ -4,6 +4,8 @@
 use std::{
     ffi::{OsStr, OsString},
     path::PathBuf,
+    pin::Pin,
+    sync::OnceLock,
 };
 
 use secrecy::{ExposeSecret as _, SecretString};
@@ -93,6 +95,85 @@ const TAKEN_OUT: &[&str] = &[
     "GIT_TRACE_SETUP",
     "GIT_TRACE_SHALLOW",
 ];
+
+const PATH: &str = "PATH";
+
+type Answer = Pin<Box<dyn Future<Output = Option<OsString>> + Send>>;
+
+static ASK_FOR_PATH: OnceLock<Box<dyn Fn() -> Answer + Send + Sync>> = OnceLock::new();
+
+/// The `PATH` that whoever uses this crate has for the user's programs, once it is known.
+pub(super) async fn path_of_the_user() -> Option<OsString> {
+    match ASK_FOR_PATH.get() {
+        Some(ask) => ask().await,
+        None => None,
+    }
+}
+
+impl Install {
+    /// Where the user's programs are can take a moment to find out, and then only who needs it waits: [`super::Git::find`] asks `ask` for the `PATH` of git
+    /// and of all it starts. None leaves it as it is. Once for the whole program, before git is looked for; a second one is passed over. Not in a
+    /// Flatpak, where git has the `PATH` of the host.
+    pub fn path_comes_from<F>(ask: impl Fn() -> F + Send + Sync + 'static)
+    where
+        F: Future<Output = Option<OsString>> + Send + 'static,
+    {
+        // Only the first counts, and it gives the same answer.
+        let _ = ASK_FOR_PATH.set(Box::new(move || Box::pin(ask())));
+    }
+
+    /// Gives git and all it starts the `PATH` that was found out, else the one that is told here already, else `ours`, that of this program; in each case
+    /// without the folders that have no whole path. Git runs in a stranger's repository, and `.`, `bin` or an entry with nothing in it would mean a folder in
+    /// there: its filters, hooks and credential helpers are named without a path, and the repository could bring one of that name.
+    pub(super) fn has_whole_path(&mut self, found_out: Option<OsString>, ours: Option<OsString>) {
+        let Some(path) = found_out.or_else(|| self.path().map(OsStr::to_owned)).or(ours) else { return };
+        // With nothing left the variable goes: an empty one would be the current folder again, and without one each system has folders of its own.
+        let whole = Some(whole_folders(&path)).filter(|whole| !whole.is_empty());
+        self.of_the_user.retain(|(name, _)| name != PATH);
+        self.of_the_user.push((PATH.to_owned(), whole));
+    }
+
+    /// The one that is not that of this program.
+    pub(super) fn path(&self) -> Option<&OsStr> {
+        self.of_the_user.iter().rfind(|(name, _)| name == PATH)?.1.as_deref()
+    }
+}
+
+/// The entries of a `PATH` that are whole paths, each written as it was.
+#[cfg(unix)]
+fn whole_folders(path: &OsStr) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let whole: Vec<&[u8]> = path.as_bytes().split(|&byte| byte == b':').filter(|entry| entry.starts_with(b"/")).collect();
+    OsString::from_vec(whole.join(&b':'))
+}
+
+#[cfg(windows)]
+fn whole_folders(path: &OsStr) -> OsString {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    OsString::from_wide(&whole_on_windows(&path.encode_wide().collect::<Vec<_>>()))
+}
+
+/// In quotes a `;` belongs to the folder. Programs don't agree on a quote without its other half: Git splits at each `;` whatever the quotes say. So then
+/// each counts here too, and no folder behind it is lost.
+#[cfg(any(windows, test))]
+fn whole_on_windows(path: &[u16]) -> Vec<u16> {
+    const QUOTE: u16 = b'"' as u16;
+    let are_pairs = path.iter().filter(|&&unit| unit == QUOTE).count().is_multiple_of(2);
+    let mut is_quoted = false;
+    let entries = path.split(|&unit| {
+        is_quoted ^= are_pairs && unit == QUOTE;
+        unit == u16::from(b';') && !is_quoted
+    });
+    let is_slash = |unit: &u16| [u16::from(b'\\'), u16::from(b'/')].contains(unit);
+    let is_whole = |entry: &&[u16]| match entry.iter().filter(|&&unit| unit != QUOTE).take(3).collect::<Vec<_>>()[..] {
+        [one, two, ..] if is_slash(one) && is_slash(two) => true,
+        [drive, colon, slash] => {
+            u8::try_from(*drive).is_ok_and(|drive| drive.is_ascii_alphabetic()) && *colon == u16::from(b':') && is_slash(slash)
+        }
+        _ => false,
+    };
+    entries.filter(is_whole).collect::<Vec<_>>().join(&u16::from(b';'))
+}
 
 /// The variables every run has. None takes one out. `letters` is what the user has as `LC_ALL`.
 pub(crate) fn fixed(
@@ -276,6 +357,68 @@ mod tests {
         assert!(variables.contains(&("QML_IMPORT_PATH".into(), None)));
         assert_eq!((find(&variables, "GIT_DIR"), find(&variables, "GIT_TERMINAL_PROMPT")), (None, Some("0")));
         assert!(!variables.iter().any(|(name, _)| name == KEY));
+    }
+
+    /// The only test that says where the `PATH` comes from: it is once for the whole program, so it says what is so anyway.
+    #[tokio::test]
+    async fn the_path_is_asked_for() {
+        assert_eq!(path_of_the_user().await, None);
+        let own = || std::env::var_os(PATH);
+        Install::path_comes_from(move || async move { own() });
+        Install::path_comes_from(|| async { Some("/second".into()) });
+        assert_eq!(path_of_the_user().await, own());
+    }
+
+    #[test]
+    fn git_and_what_it_starts_have_the_users_path() {
+        let mut install = Install { of_the_user: vec![(PATH.into(), Some("/old".into())), ("A".into(), None)], ..Install::default() };
+        install.has_whole_path(Some("/opt/homebrew/bin:/usr/bin".into()), Some("/ours".into()));
+        assert_eq!(install.path(), Some(OsStr::new("/opt/homebrew/bin:/usr/bin")));
+        let variables = fixed(&install, None, Access { writes: true, ..READ }, None);
+        assert_eq!(variables.iter().filter(|(name, _)| name == PATH).count(), 1);
+        assert_eq!(find(&variables, PATH), Some("/opt/homebrew/bin:/usr/bin"));
+        assert_eq!(Install::default().path(), None);
+    }
+
+    #[test]
+    fn a_folder_without_a_whole_path_is_in_no_path() {
+        let root = std::env::temp_dir();
+        let (one, two) = (root.join("one"), root.join("two"));
+        let joined = |folders: &[&std::path::Path]| std::env::join_paths(folders).unwrap();
+        let (dot, bin, nothing) = (".".as_ref(), "bin".as_ref(), "".as_ref());
+        let clean = joined(&[&one, &two]);
+        let given = |found_out: Option<&OsString>, told: Option<&OsString>, ours: Option<&OsString>| {
+            let of_the_user = told.map(|path| (PATH.to_owned(), Some(path.clone()))).into_iter().collect();
+            let mut install = Install { of_the_user, ..Install::default() };
+            install.has_whole_path(found_out.cloned(), ours.cloned());
+            install.of_the_user
+        };
+        let is_clean = vec![(PATH.to_owned(), Some(clean.clone()))];
+        let dirty = joined(&[dot, &one, nothing, &two, bin]);
+        // Wherever it is from.
+        assert_eq!(given(Some(&dirty), None, None), is_clean);
+        assert_eq!(given(None, Some(&dirty), None), is_clean);
+        assert_eq!(given(None, None, Some(&dirty)), is_clean);
+        assert_eq!(given(None, None, Some(&clean)), is_clean);
+        // An empty one is the current folder, so none has to be taken out.
+        for only in ["", ".", "bin"] {
+            assert_eq!(given(None, None, Some(&only.into())), [(PATH.to_owned(), None)], "{only:?}");
+        }
+        assert!(given(None, None, None).is_empty());
+    }
+
+    #[test]
+    fn windows_keeps_each_whole_entry_as_it_was_written() {
+        let left = |path: &str| String::from_utf16(&whole_on_windows(&path.encode_utf16().collect::<Vec<_>>())).unwrap();
+        for (path, wanted) in [
+            (r"C:\a;;D:/b c\;", r"C:\a;D:/b c\"),
+            (r#"."C:\a";"C:\b;c";bin;\\nas\tools"#, r#""C:\b;c";\\nas\tools"#),
+            (r#"C:\a;"C:\b;C:\c;."#, r#"C:\a;"C:\b;C:\c"#),
+            (r".;C:;C:a;\a;%HOME%\bin;c", ""),
+            ("", ""),
+        ] {
+            assert_eq!(left(path), wanted, "{path}");
+        }
     }
 
     #[test]

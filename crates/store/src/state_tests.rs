@@ -1,4 +1,4 @@
-use asya_for_git_model::{BranchName, Host, RemoteAddress, ServiceKind};
+use asya_for_git_model::{BranchName, Host, ObjectId, RemoteAddress, ServiceKind, TagName};
 use serde_json::json;
 
 use super::*;
@@ -10,6 +10,19 @@ fn read(value: Value) -> Option<(State, Vec<String>)> {
 
 fn again(state: &State) -> State {
     read(serde_json::to_value(state).unwrap()).unwrap().0
+}
+
+fn tag(name: &str) -> TagName {
+    TagName::new(name).unwrap()
+}
+
+/// The id that is this digit forty times.
+fn at(digit: &str) -> ObjectId {
+    ObjectId::parse(&digit.repeat(40)).unwrap()
+}
+
+fn waiting(repository: &SavedRepository) -> Vec<(String, ObjectId)> {
+    repository.new_tags().map(|tag| (tag.name.to_string(), tag.id.clone())).collect()
 }
 
 fn account(user: &str) -> Account {
@@ -177,6 +190,74 @@ fn the_branch_used_last_is_the_first() {
     assert_eq!(repository.recent_branches()[..3], [name(25), name(29), name(28)]);
     repository.forget_branch(&name(25));
     assert_eq!(repository.recent_branches()[0], name(29));
+}
+
+#[test]
+fn a_new_tag_is_remembered_until_it_was_sent() {
+    let mut state = State::default();
+    let id = state.add_repository(Path::new("/a"));
+    let repository = state.repository_mut(id).unwrap();
+    for (name, digit) in [("v1", "1"), ("v2", "2"), ("v1", "4"), ("v3", "3")] {
+        repository.note_tag(tag(name), at(digit));
+    }
+    assert_eq!(waiting(repository), [("v2".to_owned(), at("2")), ("v1".to_owned(), at("4")), ("v3".to_owned(), at("3"))]);
+    repository.forget_tags(&[tag("v1"), tag("v3"), tag("other")]);
+    assert_eq!(waiting(again(&state).repository(id).unwrap()), [("v2".to_owned(), at("2"))]);
+}
+
+#[test]
+fn a_new_tag_that_is_another_one_now_is_forgotten() {
+    let mut state = State::default();
+    let id = state.add_repository(Path::new("/a"));
+    let repository = state.repository_mut(id).unwrap();
+    repository.note_tag(tag("v1"), at("1"));
+    repository.note_tag(tag("v2"), at("2"));
+    repository.forget_other_tags(|new| new.id == at("2"));
+    assert_eq!(waiting(repository), [("v2".to_owned(), at("2"))]);
+}
+
+#[test]
+fn a_deleted_new_tag_waits_again_when_it_is_back() {
+    let mut state = State::default();
+    let id = state.add_repository(Path::new("/a"));
+    let repository = state.repository_mut(id).unwrap();
+    repository.note_tag(tag("v1"), at("1"));
+    repository.tag_deleted(&tag("v1"));
+    // Neither sending the others nor finding it gone makes it forget what can come back.
+    repository.forget_tags(&[tag("v1")]);
+    repository.forget_other_tags(|_| false);
+    let mut state = again(&state);
+    let repository = state.repository_mut(id).unwrap();
+    assert!(waiting(repository).is_empty() && repository.remembers_tags());
+    repository.look_at_tags(|new| new.id == at("1"));
+    assert_eq!(waiting(repository), [("v1".to_owned(), at("1"))]);
+    repository.look_at_tags(|_| false);
+    assert!(waiting(repository).is_empty(), "the deletion was done once more");
+
+    for number in 0..30 {
+        let name = tag(&format!("old-{number}"));
+        repository.note_tag(name.clone(), at("5"));
+        repository.tag_deleted(&name);
+    }
+    repository.look_at_tags(|_| true);
+    let names: Vec<_> = waiting(repository).into_iter().map(|(name, _)| name).collect();
+    assert_eq!((names.len(), names[0].as_str(), names[19].as_str()), (20, "old-10", "old-29"), "the oldest are forgotten");
+}
+
+#[test]
+fn the_new_tags_of_an_older_or_damaged_file_load() {
+    let good = json!({ "name": "v1", "id": "1".repeat(40) });
+    for (written, wait) in [
+        (json!({ "id": 1, "folder": "/a" }), 0),
+        (
+            json!({ "id": 1, "folder": "/a", "new_tags": [good, "v2", { "name": "v3", "id": "1234" }, { "name": "--all", "id": "1".repeat(40) }] }),
+            1,
+        ),
+    ] {
+        let (state, strange) = read(json!({ "repositories": [written] })).unwrap();
+        assert!(strange.is_empty());
+        assert_eq!(waiting(state.repository(RepositoryId(1)).unwrap()).len(), wait);
+    }
 }
 
 #[test]

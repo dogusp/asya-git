@@ -287,9 +287,7 @@ pub(crate) async fn survey(scene: &Scene, layout: &Layout) -> Result<Programs, F
         }
         found.extend(with_scripts(commands, folders).await?);
         if hooks_are_own(&settings) {
-            let folder = scene.command("rev-parse").options(&["--path-format=absolute", "--git-path", "hooks"]).done().await?;
-            let folder = bytes::path(bytes::one_answer(&folder.stdout)).ok_or(bytes::Malformed("a folder that is not Unicode"))?;
-            found.extend(hooks(scene.git(), folder).await?);
+            found.extend(hooks(scene.git(), folder_of_hooks(&scene).await?).await?);
         }
         pieces.extend(found.into_iter().map(|mut piece| {
             piece.program.submodule.clone_from(&submodule);
@@ -322,8 +320,8 @@ async fn own_folders(scene: &Scene, layout: &Layout) -> Result<Vec<PathBuf>, Fai
 async fn parts_of(scene: &Scene, homes: &[PathBuf], outer: Option<&RepoPath>) -> Result<Vec<Looked>, Failure> {
     let mut parts = Vec::new();
     for path in submodules(scene).await? {
-        // One that was never fetched has nothing, and a look there would find the repository around it.
-        let folders = homes.iter().filter_map(|home| bytes::in_folder(home, &path));
+        // One that was never fetched has nothing, and a look there would find the repository around it. One with a name that Git would refuse is looked at too.
+        let folders = homes.iter().filter_map(|home| bytes::placed(home, &path));
         for folder in folders.filter(|folder| folder.join(".git").symlink_metadata().is_ok()) {
             let whole = outer.and_then(|outer| RepoPath::new([outer.as_bytes(), b"/", path.as_bytes()].concat()).ok());
             let submodule = Some(whole.unwrap_or_else(|| path.clone()));
@@ -832,7 +830,19 @@ fn is_git_lfs(value: &str) -> bool {
     .contains(&value)
 }
 
-/// The files in the folder that git would start, each with the hash of its content, as they are where git runs.
+/// Where git looks for the hooks.
+pub(crate) async fn folder_of_hooks(scene: &Scene) -> Result<PathBuf, Failure> {
+    let folder = scene.command("rev-parse").options(&["--path-format=absolute", "--git-path", "hooks"]).done().await?;
+    Ok(bytes::path(bytes::one_answer(&folder.stdout)).ok_or(bytes::Malformed("a folder that is not Unicode"))?)
+}
+
+/// Husky 9 (<https://typicode.github.io/husky>) lets git look for hooks in `.husky/_`. Each one there only starts `h` beside it, and that runs the file of the same name in
+/// `.husky` with a shell, whether it may run or not. So a folder of this name has files that count beside it, in the folder around it.
+pub(crate) fn beside(hooks: &Path) -> Option<&Path> {
+    hooks.parent().filter(|_| hooks.file_name().is_some_and(|name| name == "_"))
+}
+
+/// The files in the folder that git would start, each with the hash of its content, as they are where git runs. With those of Husky behind them: see [`beside`].
 async fn hooks(git: &Git, folder: PathBuf) -> Result<Vec<Piece>, Failure> {
     let named = folder.clone();
     let found = match git.host() {
@@ -847,7 +857,7 @@ async fn hooks(git: &Git, folder: PathBuf) -> Result<Vec<Piece>, Failure> {
     Ok(found.map_err(|error| of_system(&named, &error))?.into_iter().map(piece).collect())
 }
 
-/// Without a hash it is a link that leads to nothing.
+/// Without a hash it is a link that leads to nothing. `run/host.rs` has the same as a script.
 fn hooks_here(folder: PathBuf) -> io::Result<Vec<(PathBuf, Option<String>)>> {
     let leads_nowhere = |place: &Path| {
         place.symlink_metadata().is_ok_and(|found| found.is_symlink()) && matches!(place.metadata(), Err(error) if is_absent(&error))
@@ -857,18 +867,32 @@ fn hooks_here(folder: PathBuf) -> io::Result<Vec<(PathBuf, Option<String>)>> {
         Err(error) if is_absent(&error) => return Ok(if leads_nowhere(&folder) { vec![(folder, None)] } else { Vec::new() }),
         Err(error) => return Err(error),
     };
+    let beside = beside(&folder);
     let mut found = Vec::new();
+    // Whatever its mode: a shell reads it.
+    let read = |file: PathBuf| -> io::Result<Option<(PathBuf, Option<String>)>> {
+        Ok(if file.is_file() {
+            let content = bytes::hash_of_file(&file)?;
+            Some((file, Some(content)))
+        } else if leads_nowhere(&file) {
+            Some((file, None))
+        } else {
+            None
+        })
+    };
     for entry in entries {
         let file = entry?.path();
         // Names are not compared with a list: a new version of Git has new hooks.
         if file.extension().is_some_and(|ending| ending == "sample") {
             continue;
         }
-        if is_program(&file) {
-            let content = bytes::hash_of_file(&file)?;
-            found.push((file, Some(content)));
-        } else if leads_nowhere(&file) {
-            found.push((file, None));
+        let runs = is_program(&file);
+        if let Some((around, name)) = beside.zip(file.file_name()).filter(|_| runs) {
+            found.extend(read(around.join(name))?);
+        }
+        let is_between = beside.is_some() && file.file_name().is_some_and(|name| name == "h");
+        if runs || is_between || !file.is_file() {
+            found.extend(read(file)?);
         }
     }
     Ok(found)

@@ -16,6 +16,7 @@ pub(crate) fn log(bytes: &[u8]) {
 pub(crate) fn refs(bytes: &[u8]) {
     let _ = refs::parse_branches(bytes);
     let _ = refs::parse_tags(bytes);
+    let _ = refs::parse_names(bytes);
     let _ = stashes::parse(bytes);
     let _ = worktrees::parse(bytes);
     let _ = remotes::parse_names(bytes);

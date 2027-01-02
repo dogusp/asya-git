@@ -522,9 +522,26 @@ pub struct Rules {
     pub is_partial: bool,
 }
 
+impl Rules {
+    /// Whether a forced push will most likely be refused. It is not certain: a service can let some people through, and not each tells whom.
+    #[must_use]
+    pub const fn refuses_forced_push(&self) -> bool {
+        self.no_force_push || self.protected || self.needs_pull_request
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forced_push_is_refused_where_nobody_pushes_at_all() {
+        assert!(Rules { no_force_push: true, ..Rules::default() }.refuses_forced_push());
+        assert!(Rules { protected: true, ..Rules::default() }.refuses_forced_push());
+        assert!(Rules { needs_pull_request: true, ..Rules::default() }.refuses_forced_push());
+        let others = Rules { needs_signature: true, others: vec!["small letters".into()], is_partial: true, ..Rules::default() };
+        assert!(!others.refuses_forced_push());
+    }
 
     #[test]
     fn typed_servers_are_read() {

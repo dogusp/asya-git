@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use asya_for_git_model::{BranchName, RemoteAddress, RepositoryId};
+use asya_for_git_model::{BranchName, ObjectId, RemoteAddress, RepositoryId, TagName};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::Value;
 
@@ -18,6 +18,8 @@ use crate::{
 
 /// So many branches used last are remembered: more than the list of branches shows, as some of them are deleted meanwhile.
 const BRANCHES_MOST: usize = 20;
+/// So many new tags that were deleted are remembered, for the case that one is taken back.
+const DELETED_MOST: usize = 20;
 
 /// A repository in the list of the app.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +64,8 @@ pub struct SavedRepository {
     #[serde(default, with = "path::branches")]
     branches: Vec<BranchName>,
     #[serde(default)]
+    new_tags: List<NewTag>,
+    #[serde(default)]
     drafts: List<Draft>,
     #[serde(flatten)]
     other: Other,
@@ -103,6 +107,21 @@ pub struct Trust {
     pub hash: String,
     /// When.
     pub given: Moment,
+    #[serde(flatten)]
+    other: Other,
+}
+
+/// A tag that was made here and was not sent to a remote yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewTag {
+    /// Its name.
+    #[serde(with = "path::tag")]
+    pub name: TagName,
+    /// What the name stood for when it was made. If it stands for something else, somebody else made that tag.
+    pub id: ObjectId,
+    /// It was deleted here again. That can be taken back, and then it waits again.
+    #[serde(default)]
+    deleted: bool,
     #[serde(flatten)]
     other: Other,
 }
@@ -164,6 +183,7 @@ impl SavedRepository {
             folder_remotes: false,
             missing: false,
             branches: Vec::new(),
+            new_tags: List::default(),
             drafts: List::default(),
             other: Other::default(),
         }
@@ -231,6 +251,50 @@ impl SavedRepository {
     /// Forgets a branch that is gone.
     pub fn forget_branch(&mut self, branch: &BranchName) {
         self.branches.retain(|used| used != branch);
+    }
+
+    /// The tags that were made here and not sent to a remote yet, the oldest first. Git itself does not know which these are.
+    pub fn new_tags(&self) -> impl Iterator<Item = &NewTag> {
+        self.new_tags.iter().filter(|tag| !tag.deleted)
+    }
+
+    /// Whether a tag is remembered: one that waits, or one that was deleted here and can come back.
+    #[must_use]
+    pub fn remembers_tags(&self) -> bool {
+        !self.new_tags.is_empty()
+    }
+
+    /// Remembers that the tag was made here and stands for `id`. One of the same name is over.
+    pub fn note_tag(&mut self, name: TagName, id: ObjectId) {
+        self.new_tags.retain(|tag| tag.name != name);
+        self.new_tags.push(NewTag { name, id, deleted: false, other: Other::default() });
+    }
+
+    /// Forgets tags that were sent, or are not to be sent.
+    pub fn forget_tags(&mut self, names: &[TagName]) {
+        self.new_tags.retain(|tag| tag.deleted || !names.contains(&tag.name));
+    }
+
+    /// Forgets those that wait and for which `is_there` says that they are gone or are others now.
+    pub fn forget_other_tags(&mut self, is_there: impl Fn(&NewTag) -> bool) {
+        self.new_tags.retain(|tag| tag.deleted || is_there(tag));
+    }
+
+    /// The tag was deleted here. It does not wait any more, unless that is taken back.
+    pub fn tag_deleted(&mut self, name: &TagName) {
+        self.new_tags.iter_mut().filter(|tag| tag.name == *name).for_each(|tag| tag.deleted = true);
+        let deleted = self.new_tags.iter().filter(|tag| tag.deleted).count();
+        let mut too_many = deleted.saturating_sub(DELETED_MOST);
+        self.new_tags.retain(|tag| {
+            let goes = tag.deleted && too_many > 0;
+            too_many -= usize::from(goes);
+            !goes
+        });
+    }
+
+    /// Something was taken back: a deleted tag can be there again, and a taken back deletion can have been done once more.
+    pub fn look_at_tags(&mut self, is_there: impl Fn(&NewTag) -> bool) {
+        self.new_tags.iter_mut().for_each(|tag| tag.deleted = !is_there(tag));
     }
 
     /// The message being written for a worktree.

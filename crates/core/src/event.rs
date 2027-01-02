@@ -27,7 +27,7 @@ pub enum Event {
     Accounts,
     /// This part of an open repository.
     Changed(RepositoryId, Part),
-    /// What writes in this repository began, went on or ended: [`Repo::running`](crate::Repo::running).
+    /// What the user asked for in this repository began, went on or ended: [`Repo::running`](crate::Repo::running).
     Running(RepositoryId),
     /// How far a clone is; it has no repository yet. The number is the one [`Core::clone_repository`](crate::Core::clone_repository) was given.
     Cloning(u64, Progress),

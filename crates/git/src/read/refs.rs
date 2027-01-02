@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 
-use asya_for_git_model::{Branch, BranchName, Failure, NotOnThisSystem, ObjectId, RefName, RemoteName, Tag, Upstream};
+use asya_for_git_model::{Branch, BranchName, Failure, NotOnThisSystem, ObjectId, RefName, RemoteName, Tag, TagName, Upstream};
 
 use crate::{
     Repository,
@@ -45,6 +45,24 @@ impl Repository {
             }
         }
         Ok(Refs { branches, defaults, tags: parse_tags(&tags.stdout)? })
+    }
+
+    /// The newest commit of this branch. None if there is no such branch.
+    ///
+    /// # Errors
+    /// If git fails.
+    pub async fn tip_of(&self, branch: &BranchName) -> Result<Option<ObjectId>, Failure> {
+        let name = branch.to_ref();
+        Ok(self.branches_named(&name).await?.into_iter().find(|branch| branch.reference == name).map(|branch| branch.tip))
+    }
+
+    /// The tags whose commits are in the history of this commit: those that `git push --follow-tags` would think of.
+    ///
+    /// # Errors
+    /// If there is no such commit, or git fails.
+    pub async fn tags_in(&self, tip: &ObjectId) -> Result<Vec<TagName>, Failure> {
+        let question = self.command("for-each-ref").option("--format=%(refname)%00").glued("--merged=", tip);
+        Ok(parse_names(&question.value(&Below::Tags).done().await?.stdout)?)
     }
 
     /// The branch of this full name, and those in a folder of this name.
@@ -135,9 +153,19 @@ pub(super) fn parse_tags(answer: &[u8]) -> Result<Vec<Tag>, Malformed> {
             // At a file, a tree or another tag: nothing that stands in the history.
             _ => continue,
         };
-        tags.push(Tag { name, commit: commit.ok_or(Malformed("the commit of a tag"))?, message });
+        let (id, commit) = bytes::id(id).zip(commit).ok_or(Malformed("the commit of a tag"))?;
+        tags.push(Tag { name, id, commit, message });
     }
     Ok(tags)
+}
+
+pub(super) fn parse_names(answer: &[u8]) -> Result<Vec<TagName>, Malformed> {
+    let mut names = Vec::new();
+    for record in bytes::records(answer, 1)? {
+        let reference = RefName::new(record[0]).map_err(|_| Malformed("the name of a tag"))?;
+        names.extend(reference.tag());
+    }
+    Ok(names)
 }
 
 #[cfg(test)]
@@ -190,6 +218,15 @@ mod tests {
         let tags = parse_tags(answer.as_bytes()).unwrap();
         let read: Vec<_> = tags.iter().map(|tag| (tag.name.to_string(), tag.commit.as_str(), tag.message.as_deref())).collect();
         assert_eq!(read, [("v1".to_owned(), ID, Some("One\n\nBody")), ("v2".to_owned(), ID, None)]);
+        assert_eq!([tags[0].id.as_str(), tags[1].id.as_str()], [other.as_str(), ID], "the tag's own id, not that of its commit");
+    }
+
+    #[test]
+    fn names_of_tags_are_read() {
+        let names = parse_names(b"refs/tags/v1\0\nrefs/tags/-x\0\nrefs/tags/a/b\0\n").unwrap();
+        assert_eq!(names.iter().map(ToString::to_string).collect::<Vec<_>>(), ["v1", "a/b"]);
+        assert!(parse_names(b"").unwrap().is_empty());
+        assert!(parse_names(b"refs/tags/v1").is_err());
     }
 
     proptest! {
@@ -197,7 +234,7 @@ mod tests {
         fn nothing_breaks_them(fields in proptest::collection::vec("(refs/(heads|tags)/[a-z.-]{0,3}|[0-9a-f]{40}|tag|commit|\\[ahead [0-9]{1,12}\\]|[ -~]{0,5})", 0..22), bytes in proptest::collection::vec(any::<u8>(), 0..60)) {
             let text: String = fields.iter().fold(String::new(), |text, field| text + field + "\0");
             for answer in [text.as_bytes(), &bytes] {
-                let _ = (parse_branches(answer), parse_tags(answer));
+                let _ = (parse_branches(answer), parse_tags(answer), parse_names(answer));
             }
         }
     }

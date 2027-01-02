@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use asya_for_git_model::BranchName;
+use asya_for_git_model::{BranchName, TagName};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
@@ -78,11 +78,33 @@ pub(crate) mod branches {
     }
 }
 
+/// The name of a tag.
+pub(crate) mod tag {
+    use super::{Deserialize, Deserializer, Raw, Serialize, Serializer, TagName};
+
+    pub(crate) fn serialize<S: Serializer>(tag: &TagName, serializer: S) -> Result<S::Ok, S::Error> {
+        Raw::from_bytes(tag.as_bytes()).serialize(serializer)
+    }
+
+    /// A name no tag can have is refused.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<TagName, D::Error> {
+        use serde::de::Error as _;
+        let name = Raw::deserialize(deserializer)?.into_bytes().and_then(|bytes| TagName::new(bytes).ok());
+        name.ok_or_else(|| D::Error::custom("not the name of a tag"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Tagged {
+        #[serde(with = "tag")]
+        name: TagName,
+    }
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct Holder {
@@ -116,6 +138,19 @@ mod tests {
     }
 
     #[test]
+    fn the_name_of_a_tag_comes_back_or_is_refused() {
+        for (name, written) in [(&b"v1"[..], json!("v1")), (&b"\xe7am"[..], json!({ "bytes": "52Ft" }))] {
+            let tagged = Tagged { name: TagName::new(name.to_vec()).unwrap() };
+            let value = serde_json::to_value(&tagged).unwrap();
+            assert_eq!(value, json!({ "name": written }));
+            assert_eq!(serde_json::from_value::<Tagged>(value).unwrap(), tagged);
+        }
+        for name in [json!("--all"), json!("v 2"), json!(7), json!(null)] {
+            assert!(serde_json::from_value::<Tagged>(json!({ "name": name })).is_err(), "{name}");
+        }
+    }
+
+    #[test]
     fn what_is_no_path_is_refused() {
         for path in [json!(7), json!({ "bytes": "no base64!" }), json!({}), json!(null)] {
             assert!(serde_json::from_value::<Holder>(json!({ "path": path })).is_err());
@@ -123,8 +158,9 @@ mod tests {
     }
 
     #[test]
-    fn an_impossible_branch_is_left_out() {
-        let holder: Holder = serde_json::from_value(json!({ "path": "/a", "branches": ["-x", "main", "a..b"] })).unwrap();
+    fn an_impossible_name_is_left_out() {
+        let names = json!({ "path": "/a", "branches": ["-x", "main", "a..b"] });
+        let holder: Holder = serde_json::from_value(names).unwrap();
         assert_eq!(holder.branches, [BranchName::new("main").unwrap()]);
     }
 }

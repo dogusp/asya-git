@@ -62,7 +62,7 @@ fn kind(text: &str, said: &Said<'_>) -> FailureKind {
     // What the other side says stands behind `remote:`. It could name a file or folder of this computer that the user is then offered to delete or to
     // trust, so only what is about the other side is read from it. The words of an SSH server have no such mark: whatever leads to a file is
     // compared with this repository too.
-    let here: String = text.lines().filter(|line| !line.trim_start().starts_with("remote:")).flat_map(|line| [line, "\n"]).collect();
+    let here = of_this_computer(text);
     if is_missing(&here) {
         return FailureKind::ContentMissing;
     }
@@ -71,13 +71,24 @@ fn kind(text: &str, said: &Said<'_>) -> FailureKind {
     let found = owner(&here, said)
         .or_else(|| lock(&here, said))
         .or_else(|| first.iter().find_map(|find| find(&here)))
-        .or_else(|| remote::kind(text))
+        .or_else(|| remote::kind(text, &here))
         .or_else(|| then.iter().find_map(|find| find(&here)));
     match found {
         Some(kind) => kind,
         None if here.contains("not a git repository") => FailureKind::RepositoryGone(said.folder.to_path_buf()),
         None => FailureKind::Unknown,
     }
+}
+
+/// What was said without the words of the other side, as far as git marks them: behind `remote:`, also right after git's own progress, which ends without
+/// a new line, and in the last words of a server that gives up, which can have several lines.
+fn of_this_computer(text: &str) -> String {
+    text.lines()
+        .flat_map(|line| line.split('\r'))
+        .take_while(|line| !line.starts_with("fatal: remote error: "))
+        .filter(|line| !line.trim_start().starts_with("remote:"))
+        .flat_map(|line| [line, "\n"])
+        .collect()
 }
 
 fn disk(text: &str) -> Option<FailureKind> {

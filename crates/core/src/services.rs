@@ -9,7 +9,7 @@ use asya_for_git_auth::{AuthError, Client, Kept, Revoked, Server, SignIn, Stop};
 use asya_for_git_git::PullBranch;
 use asya_for_git_model::{
     Account, AccountId, BranchName, Capabilities, Check, Commit, Failure, FailureKind, Issue, Mention, NewPullRequest, NewRepository,
-    ObjectId, Owner, PullRequest, Remote, RemoteAddress, RemoteName, RemoteRepository, Rules, Status, Transport, Words,
+    ObjectId, Owner, PullRequest, Remote, RemoteAddress, RemoteName, RemoteRepository, RepositoryId, Rules, Status, Transport, Words,
 };
 use asya_for_git_services::{Checks, Mark, Page, Picture, Place, Service, Source, Talk, connect};
 use asya_for_git_store::ForkUse;
@@ -64,10 +64,12 @@ pub(crate) fn account_at(chosen: Option<&AccountId>, addresses: &[RemoteAddress]
     account_for(chosen.filter(|chosen| addresses.iter().any(|address| is_of(chosen, address))), addresses, accounts)
 }
 
-/// What the branch that is checked out is called at its remote: a service knows only that name. Its own name if it was never sent.
-fn name_at_remote(status: &Status) -> Option<BranchName> {
+/// What the branch that is checked out is called at this remote: a service knows only that name. Its own name if it was never sent, or follows one at a remote
+/// that is gone.
+pub(crate) fn name_at_remote(status: &Status, remote: Option<&RemoteName>) -> Option<BranchName> {
     let branch = status.head.branch()?;
-    Some(status.upstream.as_ref().map_or(branch, |upstream| &upstream.branch).clone())
+    let followed = status.upstream.as_ref().filter(|upstream| Some(&upstream.remote) == remote);
+    Some(followed.map_or(branch, |upstream| &upstream.branch).clone())
 }
 
 /// The name under which a fork remembers where it came from. None if a remote leads there already. An `upstream` of the user's that leads somewhere else
@@ -169,6 +171,8 @@ impl Core {
             if at.as_ref().is_some_and(|at| at.account == *account) {
                 *at = None;
             }
+            drop(at);
+            lock(&repo.0.rules).forget();
         }
         self.0.parts.network.forget(account);
         lock(&self.0.faces).forget(account);
@@ -211,6 +215,33 @@ impl Core {
     pub async fn owners(&self, account: &AccountId) -> Result<Vec<Owner>, Failure> {
         let service = self.0.service(account)?;
         self.0.told(account, service.owners()).await
+    }
+
+    /// Why a repository of the list has no page at a service. None if it can have one. It need not be open for this, and nobody is asked.
+    #[must_use]
+    pub fn why_no_page(&self, id: RepositoryId) -> Option<&'static str> {
+        self.seen_by(id).err()
+    }
+
+    /// Its page at its service. None if the service has none.
+    ///
+    /// # Errors
+    /// What the service says; `NotFound` with the sentence of [`Core::why_no_page`] if there is one.
+    pub async fn page_of(&self, id: RepositoryId) -> Result<Option<String>, Failure> {
+        let (address, account) = self.seen_by(id).map_err(|why| Failure::with_details(FailureKind::NotFound, why))?;
+        let service = self.0.service(&account)?;
+        let repository = self.0.told(&account, service.repository(&address)).await?;
+        Ok(service.page(&repository, Place::Repository))
+    }
+
+    /// Where a repository of the list is, and the account that is asked about it.
+    fn seen_by(&self, id: RepositoryId) -> Result<(RemoteAddress, AccountId), &'static str> {
+        let saved = self.0.saved(id).ok();
+        let chosen = saved.as_ref().and_then(|saved| saved.account.as_ref()).map(|choice| choice.id.clone());
+        let address = saved.and_then(|saved| saved.remote).filter(|address| address.transport() != Transport::Local);
+        let address = address.ok_or(AtService::NOWHERE)?;
+        let account = account_for(chosen.as_ref(), std::slice::from_ref(&address), &self.accounts()).ok_or(AtService::SIGNED_OUT)?;
+        Ok((address, account))
     }
 
     /// A picture of a person at the service's own servers.
@@ -381,7 +412,7 @@ impl Repo {
     /// As in [`Repo::at_service`].
     pub async fn pull_request_here(&self) -> Result<Option<PullRequest>, Failure> {
         let Some(status) = self.status() else { return Ok(None) };
-        let Some(name) = name_at_remote(&status) else { return Ok(None) };
+        let Some(name) = self.branch_at_remote() else { return Ok(None) };
         let at = self.at().await?;
         let mut mark = None;
         loop {
@@ -456,15 +487,10 @@ impl Repo {
         self.0.core.told(&at.account, at.service.talk(&at.repository, number, since)).await
     }
 
-    /// What the branch that is checked out asks of those who push to it, for the warning in the commit box. With [`Rules::is_partial`] nothing in it says
-    /// that something is allowed.
-    ///
-    /// # Errors
-    /// As in [`Repo::at_service`].
-    pub async fn rules(&self) -> Result<Rules, Failure> {
+    /// What the service asks of those who push to this branch: [`Repo::rules`] keeps it.
+    pub(crate) async fn rules_at_service(&self, branch: &BranchName) -> Result<Rules, Failure> {
         let at = self.at().await?;
-        let branch = self.branch().ok_or_else(|| Failure::new(FailureKind::NotFound))?;
-        self.0.core.told(&at.account, at.service.rules(&at.repository, &branch)).await
+        self.0.core.told(&at.account, at.service.rules(&at.repository, branch)).await
     }
 
     /// Issues for `#` in a message. Not all of them.
@@ -500,7 +526,7 @@ impl Repo {
     /// As in [`Repo::at_service`]; `NotFound` without a branch.
     pub async fn new_pull_request_page(&self, into: &BranchName) -> Result<String, Failure> {
         let at = self.at().await?;
-        let from = self.status().as_deref().and_then(name_at_remote).ok_or_else(|| Failure::new(FailureKind::NotFound))?;
+        let from = self.branch_at_remote().ok_or_else(|| Failure::new(FailureKind::NotFound))?;
         Ok(at.service.new_pull_request_page(&at.repository, &NewPullRequest { into: into.clone(), from, from_fork: None }))
     }
 
@@ -629,11 +655,14 @@ mod tests {
             cut_off: None,
             operation: None,
         };
-        assert_eq!(name_at_remote(&status), Some(name("lamp")));
+        let origin = RemoteName::origin();
+        let there = |status: &Status| name_at_remote(status, Some(&origin));
+        assert_eq!(there(&status), Some(name("lamp")));
         status.upstream = Some(Upstream { remote: RemoteName::origin(), branch: name("sam/lamp"), exists: true, ahead: 0, behind: 0 });
-        assert_eq!(name_at_remote(&status), Some(name("sam/lamp")));
+        assert_eq!(there(&status), Some(name("sam/lamp")));
+        assert_eq!(name_at_remote(&status, Some(&RemoteName::new("other").unwrap())), Some(name("lamp")), "it is called so elsewhere");
         status.head = Head::Detached(commit);
-        assert_eq!(name_at_remote(&status), None);
+        assert_eq!(there(&status), None);
     }
 
     #[test]

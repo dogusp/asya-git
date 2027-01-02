@@ -10,12 +10,12 @@ use std::{
 use asya_for_git_auth::{AuthError, Pass};
 use asya_for_git_git::{Asking, Git};
 use asya_for_git_helper::{About, Answer, Event as Asked, KeyFile, Question, Run, Ssh};
-use asya_for_git_model::{AccountId, Failure, FailureKind, RemoteAddress, RepositoryId};
+use asya_for_git_model::{AccountId, Failure, FailureKind, RemoteAddress, RepositoryId, Transport};
 use secrecy::SecretString;
 use tokio::{task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Event, app::Inner, lock};
+use crate::{Core, Event, app::Inner, lock};
 
 /// What the user answers.
 pub enum Reply {
@@ -37,6 +37,68 @@ pub enum Reply {
 pub(crate) struct Questions {
     last: u64,
     open: HashMap<u64, Question>,
+}
+
+/// The servers of the public services by their names for SSH. None of them takes a password there: whoever wants one is somebody else, or has no use
+/// for it.
+const OF_SERVICES: [&str; 6] = ["github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com", "bitbucket.org", "altssh.bitbucket.org"];
+
+/// A host as it is compared: `[git.example]:2222` is `git.example`.
+fn bare(host: &str) -> String {
+    let name = host.strip_prefix('[').and_then(|rest| rest.split_once(']')).map_or(host, |(name, _)| name);
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether this remote is at the host that `ssh` names.
+fn is_at(remote: &RemoteAddress, host: &str) -> bool {
+    remote.host().is_some_and(|named| bare(named) == bare(host))
+}
+
+/// `accounts` are the hosts where the user is signed in. Their password there is one of a service, which is typed in the browser alone.
+fn takes_no_password(host: &str, mut accounts: impl Iterator<Item = String>) -> bool {
+    let host = bare(host);
+    OF_SERVICES.contains(&host.as_str()) || accounts.any(|account| bare(&account) == host)
+}
+
+/// Whether nobody is ever asked this. What a server asks in its own words begins with `(user@host) `. There a server of one's own may want a second factor,
+/// but the public services want nothing. An `ssh` before 8.5, or one that nobody knows, asks for the password itself without a mark that it is certain.
+fn is_never_asked(about: &About, accounts: impl Iterator<Item = String>) -> bool {
+    match about {
+        About::Password { host, .. } => takes_no_password(host, accounts),
+        About::Other { text, .. } => {
+            if let Some((_, host)) = text.trim_end().strip_suffix("'s password:").and_then(|before| before.rsplit_once('@')) {
+                return takes_no_password(host, accounts);
+            }
+            text.strip_prefix('(')
+                .and_then(|rest| rest.split_once(") ")?.0.rsplit_once('@'))
+                .is_some_and(|(_, host)| takes_no_password(host, std::iter::empty()))
+        }
+        _ => false,
+    }
+}
+
+/// A failure that says that a server has another key keeps the server's name only if every one of `remotes` that is reached over SSH is there, which are
+/// those the run can have gone to: a server can write such words too, about another one, and the user would then take a good key out of their list.
+pub(crate) fn compared(mut failure: Failure, remotes: &[RemoteAddress]) -> Failure {
+    if let FailureKind::HostChanged(host) = &mut failure.kind {
+        let over_ssh = || remotes.iter().filter(|remote| remote.transport() == Transport::Ssh);
+        if over_ssh().next().is_none() || !over_ssh().all(|remote| is_at(remote, host)) {
+            host.clear();
+        }
+    }
+    failure
+}
+
+fn hosts_of_accounts(core: &Inner) -> Vec<String> {
+    core.parts.store.state().accounts().iter().map(|saved| saved.account.id.host.name().to_owned()).collect()
+}
+
+impl Core {
+    /// Whether this host is one of a service, where a password over SSH is never asked for.
+    #[must_use]
+    pub fn takes_no_password(&self, host: &str) -> bool {
+        takes_no_password(host, hosts_of_accounts(&self.0).into_iter())
+    }
 }
 
 /// What git said at its end is waited for this long. A sign-in that is being renewed goes on by itself after that.
@@ -105,6 +167,8 @@ pub(crate) fn attend(
 async fn listen(core: Arc<Inner>, repository: Option<RepositoryId>, mut run: Run, asks: bool, over: CancellationToken) {
     // The one that was given last, to say which was refused.
     let mut given: Option<Pass> = None;
+    // The password store did not open. It can have asked the user for that, and asks once for a run.
+    let mut is_store_closed = false;
     loop {
         let event = tokio::select! {
             // What was said before the end is heard first.
@@ -117,9 +181,14 @@ async fn listen(core: Arc<Inner>, repository: Option<RepositoryId>, mut run: Run
             Asked::Asked(question) => match question.about.clone() {
                 About::SignIn { account, remote } => given = sign_in(&core, question, &account, &remote).await.or(given),
                 About::Passphrase { key, again, .. } => {
-                    if let Some(question) = remembered(&core, question, key.as_ref(), again).await {
+                    if let Some(question) = remembered(&core, question, key.as_ref(), again, &mut is_store_closed).await {
                         to_the_user(&core, repository, question, asks);
                     }
+                }
+                about if is_never_asked(&about, hosts_of_accounts(&core).into_iter()) => {
+                    // Why, the app says with the failure that follows.
+                    tracing::info!("a service wanted a password over SSH; nobody was asked");
+                    question.decline();
                 }
                 _ => to_the_user(&core, repository, question, asks),
             },
@@ -129,7 +198,8 @@ async fn listen(core: Arc<Inner>, repository: Option<RepositoryId>, mut run: Run
                     core.accounts.refused(&account, &pass).await;
                 }
             }
-            Asked::HostKeyDiffers { host, .. } => {
+            Asked::HostKeyDiffers { host, is_of_a_remote, .. } => {
+                let host = if is_of_a_remote { host } else { String::new() };
                 (core.parts.tell)(Event::Background(repository, Failure::new(FailureKind::HostChanged(host))));
             }
         }
@@ -157,8 +227,11 @@ async fn sign_in(core: &Inner, question: Question, account: &AccountId, remote: 
 }
 
 /// Answers with the remembered passphrase. Gives the question back if there is none, or if it is wrong.
-async fn remembered(core: &Inner, question: Question, key: Option<&KeyFile>, again: bool) -> Option<Question> {
+async fn remembered(core: &Inner, question: Question, key: Option<&KeyFile>, again: bool, is_store_closed: &mut bool) -> Option<Question> {
     let Some(place) = place(key) else { return Some(question) };
+    if *is_store_closed {
+        return Some(question);
+    }
     let secrets = &core.parts.secrets;
     if again {
         // It was remembered and is wrong, or was typed wrong and is remembered since.
@@ -167,7 +240,15 @@ async fn remembered(core: &Inner, question: Question, key: Option<&KeyFile>, aga
         }
         return Some(question);
     }
-    let Ok(Some(text)) = secrets.read(&place).await else { return Some(question) };
+    let text = match secrets.read(&place).await {
+        Ok(Some(text)) => text,
+        Ok(None) => return Some(question),
+        Err(error) => {
+            tracing::info!(%error, "no passphrase can be remembered");
+            *is_store_closed = true;
+            return Some(question);
+        }
+    };
     if let Err(error) = question.answer(Answer::Text(text)) {
         tracing::warn!(%error, "the remembered passphrase can't be used");
     }
@@ -237,5 +318,61 @@ mod tests {
         assert_eq!(place(Some(&key(Some("SHA256:abc")))).as_deref(), Some("ssh-passphrase:SHA256:abc"));
         assert_eq!(place(Some(&key(None))), None);
         assert_eq!(place(None), None);
+    }
+
+    fn password(host: &str) -> About {
+        About::Password { user: "git".into(), host: host.into(), is_of_a_remote: true, again: false }
+    }
+
+    #[test]
+    fn nobody_types_the_password_of_a_service() {
+        let is_declined = |about: &About| is_never_asked(about, std::iter::once("Git.Example".to_owned()));
+        for host in OF_SERVICES.into_iter().chain(["GitHub.com", "github.com.", "git.example"]) {
+            assert!(is_declined(&password(host)), "{host}");
+        }
+        for host in ["boats.example", "github.com.evil.example", "notgithub.com"] {
+            assert!(!is_declined(&password(host)), "{host}");
+        }
+        // The server decides, not a name that looks like one.
+        let about = About::Password { user: "mara@github.com".into(), host: "boats.example".into(), is_of_a_remote: true, again: false };
+        assert!(!is_declined(&about));
+    }
+
+    #[test]
+    fn a_service_asks_nothing_in_its_own_words_and_a_server_of_ones_own_may() {
+        let is_declined =
+            |text: &str| is_never_asked(&About::Other { text: text.into(), warning: None }, std::iter::once("git.example".to_owned()));
+        assert!(is_declined("(git@github.com) Password: ") && is_declined("(git@altssh.gitlab.com) Token: "));
+        // As an older `ssh` asks for the password itself.
+        assert!(is_declined("git@github.com's password: ") && is_declined("mara@git.example's password: "));
+        assert!(!is_declined("git@boats.example's password: "));
+        for text in
+            ["(mara@git.example) Code: ", "(mara@github.com@boats.example) Password: ", "Password: ", "github.com) ", "(github.com) "]
+        {
+            assert!(!is_declined(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_server_is_named_only_if_the_run_went_there() {
+        let remotes = [
+            RemoteAddress::parse("ssh://git@Git.example:2222/a/b.git").unwrap(),
+            RemoteAddress::parse("https://github.com/a/b.git").unwrap(),
+        ];
+        let named = |host: &str| match compared(Failure::with_details(FailureKind::HostChanged(host.into()), "said"), &remotes) {
+            Failure { kind: FailureKind::HostChanged(host), details } if details == "said" => host,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(named("[git.example]:2222"), "[git.example]:2222");
+        assert_eq!(named("git.example"), "git.example");
+        // Over https there is no such key.
+        assert_eq!((named("github.com"), named("other.example"), named("")), (String::new(), String::new(), String::new()));
+        // Of two servers each can write this about the other.
+        let two = [remotes[0].clone(), RemoteAddress::parse("git@evil.example:a/b.git").unwrap()];
+        let failure = Failure::new(FailureKind::HostChanged("git.example".into()));
+        assert_eq!(compared(failure.clone(), &two).kind, FailureKind::HostChanged(String::new()));
+        assert_eq!(compared(failure, &[]).kind, FailureKind::HostChanged(String::new()));
+        let other = Failure::new(FailureKind::Offline);
+        assert_eq!(compared(other.clone(), &remotes).kind, other.kind);
     }
 }

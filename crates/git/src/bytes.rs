@@ -159,9 +159,150 @@ fn offset(zone: &[u8]) -> Option<i16> {
     Some(if *sign == b'-' { -minutes } else { minutes })
 }
 
-/// Where a file of a repository lies on this computer. None if this system can't have such a name, or if a folder on the way is a link:
-/// Git never follows one there, as it could lead out of the repository.
-pub(crate) fn in_folder(root: &Path, path: &RepoPath) -> Option<PathBuf> {
+/// How a system reads names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Names {
+    /// Byte by byte.
+    Plain,
+    /// Without dots and spaces at the end, without a difference between large and small letters, and with a short name of its own for many files.
+    Windows,
+    /// Without characters that can't be seen, and mostly without a difference between large and small letters.
+    Mac,
+}
+
+const HERE: Names = if cfg!(windows) {
+    Names::Windows
+} else if cfg!(target_os = "macos") {
+    Names::Mac
+} else {
+    Names::Plain
+};
+
+/// Whether a part of a path is something else than a file or folder of this name to the system: the folder around it, another file, a device, a drive or stream,
+/// or the repository's own `.git`, which is no content of it. Git refuses the same (`verify_path`, and on Windows `is_valid_win32_path`), but a list can come from
+/// a repository that another program wrote.
+fn leads_elsewhere(part: &[u8], names: Names) -> bool {
+    match names {
+        Names::Plain => part == b".git",
+        Names::Windows => {
+            // `bow. ` is `bow` there, so the file that is found is another one of the repository.
+            let is_cut = part.last().is_some_and(|last| matches!(last, b'.' | b' '));
+            leads_out(part) || is_cut || is_device(part) || part.iter().any(|byte| *byte < b' ' || b"<>\"|?*".contains(byte))
+        }
+        Names::Mac => std::str::from_utf8(part).is_ok_and(|text| {
+            let seen: String = text.chars().filter(|letter| !is_passed_over(*letter)).collect();
+            matches!(seen.as_str(), "." | "..") || seen.eq_ignore_ascii_case(".git")
+        }),
+    }
+}
+
+/// Whether a part of a path would be another place on Windows: the folder around it, a drive, a stream, a folder of its own (`a\..\b`), or the repository's own `.git`. The other
+/// names that Windows can't have only fail there.
+fn leads_out(part: &[u8]) -> bool {
+    uncut(part).is_empty() || part.iter().any(|byte| b":\\".contains(byte)) || is_gits(part)
+}
+
+/// What Windows leaves of a name.
+fn uncut(part: &[u8]) -> &[u8] {
+    let end = part.iter().rposition(|byte| !matches!(byte, b'.' | b' ')).map_or(0, |last| last + 1);
+    &part[..end]
+}
+
+/// `.git` under one of the names that NTFS has for it (`is_ntfs_dotgit` in Git's `path.c`): with dots and spaces behind it, with a stream, and the short one.
+fn is_gits(part: &[u8]) -> bool {
+    let name = uncut(part.split(|&byte| byte == b':').next().unwrap_or_default());
+    [&b".git"[..], b"git~1"].iter().any(|git| name.eq_ignore_ascii_case(git))
+}
+
+/// The same for `.gitmodules` (`is_ntfs_dotgitmodules`): `gitmod~1`, or a shorter beginning of `gi7eba` if many names begin like that.
+fn is_list_of_submodules(part: &[u8]) -> bool {
+    let name = uncut(part.split(|&byte| byte == b':').next().unwrap_or_default()).to_ascii_lowercase();
+    name == b".gitmodules"
+        || split_once(&name, b'~').is_some_and(|(begin, number)| {
+            let is_number = !number.is_empty() && number.iter().all(u8::is_ascii_digit);
+            is_number && (begin == b"gitmod" || (!begin.is_empty() && b"gi7eba".starts_with(begin)))
+        })
+}
+
+/// What becomes of a name that goes into an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entering {
+    /// Git takes it as it is.
+    AsItIs,
+    /// Git for Windows refuses it, but it only is a name that Windows can't have, such as `aux.c`. Whoever wants to write such a file fails.
+    Unasked,
+    /// Written to the disk it could be another file, maybe one of Git's own. Git refuses these by itself, and nobody may tell it not to.
+    Never,
+}
+
+/// Git looks at a name only while it enters an index (`verify_path` in `read-cache.c`). Nothing looks at it again when files are written out of that index: `checkout`,
+/// `checkout-index` and `reset` take the names that stand there (`entry.c`, `builtin/checkout.c` and `unpack-trees.c` of 2.47 never ask), and the last look of Git for Windows,
+/// `is_valid_win32_path` when a file is opened, knows devices and characters but neither `git~1` nor a `\`. An index of ours is seen by hooks, and a hook may well run
+/// `git checkout -- .`. So here it is decided what may come in past that first look.
+pub(crate) fn entering(path: &RepoPath, is_link: bool) -> Entering {
+    entering_as(path.as_bytes(), is_link, HERE)
+}
+
+fn entering_as(path: &[u8], is_link: bool, names: Names) -> Entering {
+    let parts = || path.split(|&byte| byte == b'/');
+    // Git looks for these on every system, also behind a `\`.
+    let is_gits_own = path.split(|byte| b"/\\".contains(byte)).any(|part| is_gits(part) || (is_link && is_list_of_submodules(part)));
+    if is_gits_own || (names == Names::Windows && parts().any(leads_out)) {
+        Entering::Never
+    } else if names == Names::Windows && parts().any(|part| leads_elsewhere(part, names)) {
+        Entering::Unasked
+    } else {
+        Entering::AsItIs
+    }
+}
+
+/// Whether Windows takes this for one of its devices, in whatever folder: `NUL`, and also `nul.txt` and `nul .txt`. Each of the numbers stands also for its
+/// superscript (learn.microsoft.com/windows/win32/fileio/naming-a-file), which Git does not look at.
+fn is_device(part: &[u8]) -> bool {
+    let name = part.split(|byte| b".:".contains(byte)).next().unwrap_or_default().trim_ascii_end();
+    let is = |device: &[u8]| name.eq_ignore_ascii_case(device);
+    if [&b"CON"[..], b"PRN", b"AUX", b"NUL", b"CONIN$", b"CONOUT$"].into_iter().any(is) {
+        return true;
+    }
+    let Some((port, number)) = name.split_at_checked(3) else { return false };
+    let is_number = matches!(number, [b'1'..=b'9']) || ["\u{b9}", "\u{b2}", "\u{b3}"].iter().any(|raised| raised.as_bytes() == number);
+    is_number && (port.eq_ignore_ascii_case(b"COM") || port.eq_ignore_ascii_case(b"LPT"))
+}
+
+/// The file system of macOS takes names with and without these for the same.
+const fn is_passed_over(letter: char) -> bool {
+    matches!(letter, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+}
+
+/// Whether this system has no file of this name: it can't have it, or takes it for another one. That says nothing about the file in the repository, so nobody may
+/// read it as "deleted".
+pub(crate) fn has_no_such_name(path: &RepoPath) -> bool {
+    path.as_bytes().split(|&byte| byte == b'/').any(|part| leads_elsewhere(part, HERE) || self::path(part).is_none())
+}
+
+/// Where a file of a repository lies on this computer. None if it would lie anywhere but among its files: if this system can't have such a name
+/// or takes it for another one, such as `.git`, or if a folder on the way is a link. Git never follows one there, as it could lead out of
+/// the repository.
+#[must_use]
+pub fn in_folder(root: &Path, path: &RepoPath) -> Option<PathBuf> {
+    if has_no_such_name(path) { None } else { placed(root, path) }
+}
+
+/// The same for whoever goes by what is missing. None only if a folder on the way is a link: then the file is gone.
+///
+/// # Errors
+/// `NoSuchName` if this system has no file of this name.
+pub(crate) fn in_folder_or_gone(root: &Path, path: &RepoPath) -> Result<Option<PathBuf>, Failure> {
+    if has_no_such_name(path) { Err(no_such_name(path)) } else { Ok(placed(root, path)) }
+}
+
+/// It is told with the name, as nobody finds the file otherwise.
+pub(crate) fn no_such_name(path: &RepoPath) -> Failure {
+    Failure::new(FailureKind::NoSuchName(path.clone()))
+}
+
+/// The same for whoever looks for what could be dangerous: what lies under `.git` is found too.
+pub(crate) fn placed(root: &Path, path: &RepoPath) -> Option<PathBuf> {
     // A drive or a stream of Windows would lead elsewhere.
     if cfg!(windows) && path.as_bytes().iter().any(|byte| b":\\".contains(byte)) {
         return None;
@@ -231,7 +372,142 @@ mod tests {
         assert_eq!(find("real/a"), Some(folder.path().join("real/a")));
     }
 
+    #[test]
+    fn no_name_means_something_else_to_the_system() {
+        use Names::{Mac, Plain, Windows};
+        let cases: [(&str, &[Names]); 43] = [
+            (".git", &[Plain, Windows, Mac]),
+            (".GIT", &[Windows, Mac]),
+            (".git. .", &[Windows]),
+            ("GIT~1", &[Windows]),
+            (".git::$INDEX_ALLOCATION", &[Windows]),
+            ("c:", &[Windows]),
+            ("a\\..\\b", &[Windows]),
+            (".. ", &[Windows]),
+            ("...", &[Windows]),
+            (" ", &[Windows]),
+            (".g\u{200c}it", &[Mac]),
+            (".\u{feff}.", &[Windows, Mac]),
+            // A file like any other, though nobody sees its name.
+            ("\u{202e}", &[]),
+            (".gitignore", &[]),
+            (".github", &[]),
+            ("git", &[]),
+            ("git~10", &[]),
+            ("a..b", &[]),
+            ("bow. ", &[Windows]),
+            ("bow.", &[Windows]),
+            ("bow ", &[Windows]),
+            (" bow", &[]),
+            (".bow", &[]),
+            ("bow?", &[Windows]),
+            ("bow\u{1}", &[Windows]),
+            ("NUL", &[Windows]),
+            ("nul.txt", &[Windows]),
+            ("Aux .tar.gz", &[Windows]),
+            ("con", &[Windows]),
+            ("PRN.", &[Windows]),
+            ("conin$", &[Windows]),
+            ("CONOUT$.log", &[Windows]),
+            ("com1", &[Windows]),
+            ("LPT9.c", &[Windows]),
+            ("COM\u{b2}.c", &[Windows]),
+            ("lpt\u{b3}", &[Windows]),
+            ("null", &[]),
+            ("console.rs", &[]),
+            ("com", &[]),
+            ("com0", &[]),
+            ("com10", &[]),
+            ("common", &[]),
+            ("a.nul", &[]),
+        ];
+        for (part, refusing) in cases {
+            for names in [Plain, Windows, Mac] {
+                assert_eq!(leads_elsewhere(part.as_bytes(), names), refusing.contains(&names), "{part:?} {names:?}");
+            }
+        }
+        assert!(!leads_elsewhere(b"\xff", Mac), "no name there at all");
+    }
+
+    /// What a hook could write out of our index must not be anything else than a file of this name.
+    #[test]
+    fn only_names_that_windows_merely_can_not_have_enter_past_git() {
+        use Entering::{AsItIs, Never, Unasked};
+        use Names::{Mac, Plain, Windows};
+        let cases = [
+            ("bow.c", AsItIs, AsItIs),
+            ("aux.c", AsItIs, Unasked),
+            ("sails/COM1", AsItIs, Unasked),
+            ("bow. ", AsItIs, Unasked),
+            ("a?*\"<>|", AsItIs, Unasked),
+            ("a\u{1}", AsItIs, Unasked),
+            ("sub/.gitignore", AsItIs, AsItIs),
+            ("git~2/config", AsItIs, AsItIs),
+            // Ordinary names elsewhere.
+            ("a\\..\\b", AsItIs, Never),
+            ("a\\b", AsItIs, Never),
+            ("a:b", AsItIs, Never),
+            ("c:/a", AsItIs, Never),
+            (".. /a", AsItIs, Never),
+            (".../a", AsItIs, Never),
+            (" /a", AsItIs, Never),
+            // Git refuses these on every system.
+            ("git~1/config", Never, Never),
+            ("sub/GIT~1", Never, Never),
+            (".GIT/config", Never, Never),
+            (".git. ./config", Never, Never),
+            (".git::$INDEX_ALLOCATION/config", Never, Never),
+            ("a\\.git\\config", Never, Never),
+            ("aux.c/git~1 ", Never, Never),
+        ];
+        for (name, elsewhere, on_windows) in cases {
+            for is_link in [false, true] {
+                let of = |names| entering_as(name.as_bytes(), is_link, names);
+                assert_eq!((of(Plain), of(Mac), of(Windows)), (elsewhere, elsewhere, on_windows), "{name:?}");
+            }
+        }
+        for name in [".gitmodules", "sub/.GITMODULES. ", "gitmod~1", "GI7EBA~1", "gi7~1234", ".gitmodules:x"] {
+            assert_eq!(entering_as(name.as_bytes(), true, Windows), Never, "{name}");
+            assert_ne!(entering_as(name.split(':').next().unwrap().as_bytes(), false, Windows), Never, "{name}");
+        }
+        for name in ["gitmod~", "gitmod~x", "gimmick~1", "~1", ".gitmodules2"] {
+            assert_eq!(entering_as(name.as_bytes(), true, Windows), AsItIs, "{name}");
+        }
+    }
+
+    #[test]
+    fn what_is_gits_own_is_no_file_of_the_repository() {
+        let root = Path::new("boat");
+        let find = |name: &str| in_folder(root, &RepoPath::new(name).unwrap());
+        assert_eq!((find(".git/config"), find("sub/.git")), (None, None));
+        assert_eq!(find("sub/.gitignore"), Some(root.join("sub").join(".gitignore")));
+        assert!(placed(root, &RepoPath::new("sub/.git/x").unwrap()).is_some(), "the look for programs leaves nothing out");
+    }
+
     proptest! {
+        /// Whatever leads out of its place on Windows stays out, and what git takes needs no help.
+        #[test]
+        fn nothing_enters_that_leads_out(name in "[a. :\\\\/~1gitGIT?]{1,16}") {
+            let entering = entering_as(name.as_bytes(), false, Names::Windows);
+            let parts = || name.split('/');
+            if parts().any(|part| part.contains(['\\', ':']) || part.trim_end_matches(['.', ' ']).is_empty()) {
+                prop_assert_eq!(entering, Entering::Never);
+            }
+            let is_strange = parts().any(|part| leads_elsewhere(part.as_bytes(), Names::Windows));
+            prop_assert_eq!(entering == Entering::AsItIs, !is_strange);
+        }
+
+        /// Whatever a part is made of: as the system reads it, it stays where it is.
+        #[test]
+        fn no_path_leads_out(path in "([.~: a-zA-Z\\\\\u{200c}\u{feff}]{1,6}/){0,3}[.gitGIT~1 \u{200c}]{1,8}") {
+            let Ok(path) = RepoPath::new(path) else { return Ok(()) };
+            let root = Path::new("boat");
+            let Some(place) = in_folder(root, &path) else { return Ok(()) };
+            let below = place.strip_prefix(root).unwrap();
+            prop_assert!(below.components().all(|part| matches!(part, std::path::Component::Normal(_))));
+            prop_assert!(!below.components().any(|part| part.as_os_str() == ".git"));
+        }
+
         #[test]
         fn nothing_breaks_them(bytes in proptest::collection::vec(any::<u8>(), 0..80), count in 0_usize..5) {
             let _ = (moment(&bytes), id(&bytes), mode(&bytes), records(&bytes, count));

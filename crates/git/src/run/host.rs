@@ -108,6 +108,9 @@ const LOOK: &str = r#"printf '%s\0' "$(command -v git)" "${GIT_ASKPASS+=$GIT_ASK
 
 /// The files in a folder of hooks that git would start, each with the SHA-256 of its content. A link that leads to nothing has none, and one that stands in the
 /// place of the folder itself has no name either. A name can hold any bytes, so every part ends with a zero byte.
+///
+/// The second argument is the folder that Husky has the user's own files in, or empty (`beside` in `trust.rs`, where `hooks_here` is the same for this computer). What lies there is
+/// told with `../` before its name, whatever its mode.
 const HOOKS: &str = r#"LC_ALL=C
 export LC_ALL
 if [ ! -d "$1" ]; then
@@ -115,14 +118,22 @@ if [ ! -d "$1" ]; then
     exit 0
 fi
 [ -r "$1" ] && cd "$1" || exit 3
+asya_tell() {
+    if [ -f "$1" ]; then
+        sum=$(sha256sum <"$1") || exit 4
+        printf '%s\0%s\0' "$2" "${sum%% *}"
+    elif [ -L "$1" ] && [ ! -e "$1" ]; then
+        printf '%s\0\0' "$2"
+    fi
+}
 for file in * .[!.]* ..?*; do
     case $file in *.sample) continue ;; esac
     if [ -f "./$file" ] && [ -x "./$file" ]; then
-        sum=$(sha256sum <"./$file") || exit 4
-        printf '%s\0%s\0' "$file" "${sum%% *}"
-    elif [ -L "./$file" ] && [ ! -e "./$file" ]; then
-        printf '%s\0\0' "$file"
+        [ -z "$2" ] || asya_tell "$2/$file" "../$file"
+    elif [ -f "./$file" ] && { [ -z "$2" ] || [ "$file" != h ]; }; then
+        continue
     fi
+    asya_tell "./$file" "$file"
 done
 "#;
 
@@ -179,8 +190,13 @@ impl Host {
     /// The hooks in a folder as the host has them: a link can lead to a program that is not in the sandbox, or is another one there. Without a hash it leads to
     /// nothing, for now.
     pub(crate) async fn hooks(&self, folder: &Path) -> io::Result<Hooks> {
-        let found = parse_hooks(&self.script(HOOKS, &[folder]).await?).map_err(io::Error::other)?;
-        Ok(found.into_iter().map(|(name, hash)| (name.map_or_else(|| folder.to_path_buf(), |name| folder.join(name)), hash)).collect())
+        let beside = crate::trust::beside(folder);
+        let found = parse_hooks(&self.script(HOOKS, &[folder, beside.unwrap_or(Path::new(""))]).await?).map_err(io::Error::other)?;
+        let place = |name: PathBuf| match (beside, name.strip_prefix("..")) {
+            (Some(beside), Ok(name)) => beside.join(name),
+            _ => folder.join(name),
+        };
+        Ok(found.into_iter().map(|(name, hash)| (name.map_or_else(|| folder.to_path_buf(), place), hash)).collect())
     }
 
     /// The first of these folders that is another one at the host, or that one of both sides does not have.
@@ -403,7 +419,7 @@ fn parse_look(answer: &[u8]) -> Result<Look, Malformed> {
 /// Where a hook is and its hash.
 type Hook = (Option<PathBuf>, Option<String>);
 
-/// Name and hash, each with a zero byte at its end. An empty one is none.
+/// Name and hash, each with a zero byte at its end. An empty one is none. A name can have one `../` before it.
 fn parse_hooks(answer: &[u8]) -> Result<Vec<Hook>, Malformed> {
     let wrong = || Malformed("the hooks at the host");
     let Some(answer) = answer.strip_suffix(&[0]) else { return if answer.is_empty() { Ok(Vec::new()) } else { Err(wrong()) } };
@@ -414,7 +430,8 @@ fn parse_hooks(answer: &[u8]) -> Result<Vec<Hook>, Malformed> {
     let mut found = Vec::new();
     for pair in parts.chunks(2) {
         let name = Some(pair[0]).filter(|name| !name.is_empty());
-        if name.is_some_and(|name| name.contains(&b'/')) {
+        let alone = name.map(|name| name.strip_prefix(b"../").unwrap_or(name));
+        if alone.is_some_and(|name| matches!(name, b"" | b"." | b"..") || name.contains(&b'/')) {
             return Err(wrong());
         }
         let hash = match pair[1] {

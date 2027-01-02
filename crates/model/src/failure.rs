@@ -71,10 +71,20 @@ pub enum FailureKind {
     LfsMissing,
     /// The content of this large file (Git LFS) is not on this computer.
     LargeFileMissing(RepoPath),
+    /// An attribute of the repository keeps this file out of Git LFS, whatever was asked for.
+    KeptOutOfLfs(RepoPath),
+    /// This hook of the user's own stands where Git LFS needs one, and does not call it: the contents of large files would never be sent.
+    HookWithoutLfs(PathBuf),
+    /// This hook would send the contents of large files, but it may not run, so Git passes over it.
+    HookIsOff(PathBuf),
+    /// Git looks for the hooks of this repository in this folder, which is not its own, and none there calls Git LFS.
+    HooksElsewhere(PathBuf),
     /// The disk is full.
     DiskFull,
     /// The system did not allow it.
     AccessDenied(PathBuf),
+    /// This system can't have a file of this name, such as `aux.c` on Windows, so what it says of the file counts for nothing.
+    NoSuchName(RepoPath),
     /// The remote is this folder of the computer, and only the repository's configuration names it: the user has not chosen it.
     FolderNotChosen(PathBuf),
     /// There is no trash for this folder.
@@ -146,6 +156,16 @@ impl Failure {
         Self { kind, details: details.into() }
     }
 
+    /// With one more sentence in the details, about what is left behind.
+    #[must_use]
+    pub fn and(mut self, more: &str) -> Self {
+        if !self.details.is_empty() {
+            self.details.push('\n');
+        }
+        self.details.push_str(more);
+        self
+    }
+
     /// What the user can do, the best first.
     #[must_use]
     pub fn ways_out(&self) -> &'static [WayOut] {
@@ -157,7 +177,14 @@ impl Failure {
             K::Locked(_) => &[WayOut::Retry, WayOut::RemoveLock],
             K::SignIn(_) | K::NotFound => &[WayOut::SignIn],
             K::NoPermission => &[WayOut::Fork, WayOut::SignIn],
-            K::Offline | K::ServiceTrouble(_) | K::Wait(_) | K::ChangedMeanwhile | K::DiskFull => &[WayOut::Retry],
+            K::Offline
+            | K::ServiceTrouble(_)
+            | K::Wait(_)
+            | K::ChangedMeanwhile
+            | K::DiskFull
+            | K::HookWithoutLfs(_)
+            | K::HookIsOff(_)
+            | K::HooksElsewhere(_) => &[WayOut::Retry],
             K::BehindRemote => &[WayOut::Pull],
             K::LeaseLost | K::ContentMissing => &[WayOut::Fetch],
             K::WouldOverwrite(_) => &[WayOut::Stash],
@@ -180,7 +207,9 @@ impl Failure {
             | K::BranchDamaged
             | K::LfsMissing
             | K::LargeFileMissing(_)
+            | K::KeptOutOfLfs(_)
             | K::AccessDenied(_)
+            | K::NoSuchName(_)
             | K::NoTrash
             | K::Unknown => &[],
         }
@@ -198,12 +227,16 @@ impl fmt::Display for Failure {
             K::OwnedByOther(folder) => write!(f, "{} belongs to another user of this computer.", folder.display()),
             K::NotTrusted => write!(f, "This repository would start programs, and you have not agreed to that yet."),
             K::Locked(_) => write!(f, "Another program is working in this repository."),
+            K::SignIn(host) if host.is_empty() => write!(f, "Sign in to go on."),
             K::SignIn(host) => write!(f, "Sign in to {host} to go on."),
             K::NoPermission => write!(f, "Your account may not do this here."),
             K::NotFound => write!(f, "There is no such repository, or your account may not see it."),
             K::Offline => write!(f, "The server can't be reached."),
+            K::Certificate(host) if host.is_empty() => write!(f, "The certificate of the server can't be trusted."),
             K::Certificate(host) => write!(f, "The certificate of {host} can't be trusted."),
+            K::HostUnknown(host) if host.is_empty() => write!(f, "You have not confirmed the server."),
             K::HostUnknown(host) => write!(f, "You have not confirmed the server {host}."),
+            K::HostChanged(host) if host.is_empty() => write!(f, "A server has another key than before. Somebody could be in between."),
             K::HostChanged(host) => write!(f, "The server {host} has another key than before. Somebody could be in between."),
             K::BehindRemote => write!(f, "The remote has commits that you don't have yet."),
             K::LeaseLost => write!(f, "The remote has changed since you last fetched. Nothing was replaced."),
@@ -227,9 +260,31 @@ impl fmt::Display for Failure {
             K::BranchDamaged => write!(f, "The branch you are on is damaged and can't be read. Nothing was changed."),
             K::LfsMissing => write!(f, "This repository needs Git LFS, which is not installed."),
             K::LargeFileMissing(file) => write!(f, "The content of the large file {file} is not on this computer."),
+            K::KeptOutOfLfs(file) => {
+                write!(f, "Another line about attributes in this repository keeps {file} out of Git LFS. Nothing was changed.")
+            }
+            K::HookWithoutLfs(hook) => write!(
+                f,
+                "Your own hook {} does not send large files. Add the line git lfs pre-push \"$@\" to it and try again. Nothing was changed.",
+                hook.display()
+            ),
+            K::HookIsOff(hook) => write!(
+                f,
+                "The hook {} may not run, so large files would not be sent. Make it executable and try again. Nothing was changed.",
+                hook.display()
+            ),
+            K::HooksElsewhere(folder) => write!(
+                f,
+                "The hooks of this repository are in {}, which is not its own folder, so nothing is written there. Make a hook pre-push in it with the line git lfs pre-push \"$@\" and try again. Nothing was changed.",
+                folder.display()
+            ),
             K::DiskFull => write!(f, "The disk is full."),
             K::AccessDenied(path) if path.as_os_str().is_empty() => write!(f, "The system does not allow access to a file that is needed."),
             K::AccessDenied(path) => write!(f, "The system does not allow access to {}.", path.display()),
+            K::NoSuchName(file) => write!(
+                f,
+                "This system can't have a file with the name {file}, so nothing was committed. Take the check mark off it, and the rest goes in."
+            ),
             K::FolderNotChosen(folder) => {
                 write!(f, "The remote is a folder on this computer, {}. Use it only if you know whose it is.", folder.display())
             }
@@ -261,8 +316,24 @@ mod tests {
         assert_eq!(say(FailureKind::Conflicts(vec![file("a")])), "1 file has conflicts.");
         assert_eq!(say(FailureKind::FileTooLarge(vec![file("a"), file("b")])), "2 files are too large for the service.");
         assert_eq!(say(FailureKind::Conflicts(Vec::new())), "There are conflicts.");
+        assert!(say(FailureKind::KeptOutOfLfs(file("art/bow.psd"))).contains("keeps art/bow.psd out of Git LFS"));
+        assert!(say(FailureKind::HookWithoutLfs("/boats/pre-push".into())).contains("git lfs pre-push \"$@\""));
+        assert!(say(FailureKind::HookIsOff("/boats/pre-push".into())).contains("/boats/pre-push may not run"));
+        assert!(say(FailureKind::HooksElsewhere("/boats/hooks".into())).contains("are in /boats/hooks, which"));
+        let nameless = say(FailureKind::NoSuchName(file("aux.c")));
+        assert!(nameless.contains("the name aux.c, so nothing was committed") && nameless.ends_with("the rest goes in."));
         assert_eq!(say(FailureKind::Wait(1)), "The service asks to wait for 1 second.");
         assert_eq!(say(FailureKind::AccessDenied("".into())), "The system does not allow access to a file that is needed.");
+    }
+
+    /// Which server it is, is not always known, or not certain.
+    #[test]
+    fn a_server_without_a_name_leaves_no_gap() {
+        for kind in [FailureKind::SignIn, FailureKind::Certificate, FailureKind::HostUnknown, FailureKind::HostChanged] {
+            let (named, unnamed) = (Failure::new(kind("git.example".into())).to_string(), Failure::new(kind(String::new())).to_string());
+            assert!(named.contains(" git.example"), "{named}");
+            assert!(!unnamed.contains("  ") && !unnamed.contains(" .") && unnamed.ends_with('.'), "{unnamed}");
+        }
     }
 
     #[test]
@@ -278,5 +349,7 @@ mod tests {
         let failure = Failure::with_details(FailureKind::Unknown, "fatal: odd");
         assert_eq!(failure.to_string(), "Something went wrong.");
         assert_eq!(failure.details, "fatal: odd");
+        assert_eq!(failure.and("A line stayed.").details, "fatal: odd\nA line stayed.");
+        assert_eq!(Failure::new(FailureKind::DiskFull).and("A line stayed.").details, "A line stayed.");
     }
 }

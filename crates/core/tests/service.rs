@@ -16,15 +16,14 @@ use std::{
 
 use asya_for_git_core::{Action, Client, Command, Event, ForkedFrom, HistoryOf, Kept, Part, Publish, RemoteButton, Server, SigningIn};
 use asya_for_git_model::{
-    Account, AccountId, CheckState, FailureKind, Host, NewRepository, PullRequestState, RemoteAddress, RemoteName, ServiceKind, Visibility,
+    AccountId, CheckState, FailureKind, NewRepository, PullRequestState, RemoteAddress, RemoteName, ServiceKind, Visibility,
 };
-use asya_for_git_system::secrets::SecretStore as _;
 use common::{Yard, branch, done, yard_with};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
-    matchers::{method, path},
+    matchers::{method, path, path_regex},
 };
 
 const LAMP: &str = "https://github.com/harbour/lamp.git";
@@ -34,14 +33,7 @@ async fn stage() -> (MockServer, Yard, AccountId) {
     let mock = MockServer::start().await;
     let yard = yard_with(&mock.uri(), true);
     yard.configure("[url \"http://127.0.0.1:9/\"]\n\tpushInsteadOf = https://github.com/\n");
-    let id = AccountId { service: ServiceKind::GitHub, host: Host::parse("github.com").unwrap(), user: "7".into() };
-    let secret = json!({
-        "version": 1, "login": "mara", "access": "first-access", "refresh": null, "ends": null, "life": null,
-        "client": "made-up-client-id", "client_secret": null, "redirect": null
-    });
-    yard.secrets.write("github:github.com:7", "a test", &secret.to_string().into()).await.unwrap();
-    let account = Account { id: id.clone(), login: "mara".into(), name: "Mara".into(), emails: Vec::new(), avatar: None };
-    yard.store.change_state(|state| state.put_account(account));
+    let id = common::sign_in(&yard).await;
     (mock, yard, id)
 }
 
@@ -115,6 +107,23 @@ async fn a_repository_is_published_and_what_failed_can_be_done_later() {
     let again = repo.publish(publish(), CancellationToken::new()).await;
     assert!(matches!(again.unwrap_err().kind, FailureKind::Exists(_)));
     assert_eq!(asked(&mock, "/user/repos").await, 1);
+}
+
+/// The list leads to the page of any of its repositories, by what was seen of it last.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_of_the_list_has_its_page() {
+    let (mock, yard, account) = stage().await;
+    graph(&mock, |_, _| node("harbour/lamp", None)).await;
+    let id = yard.open(&with_remote(&yard, LAMP)).await.id();
+    yard.until(|| yard.core.why_no_page(id).is_none()).await;
+    assert_eq!(yard.core.page_of(id).await, Ok(Some("https://github.com/harbour/lamp".to_owned())));
+
+    let alone = yard.open(&yard.boat("raft", &[("a", "one\n")])).await.id();
+    assert_eq!(yard.core.why_no_page(alone), Some("This repository is at no service"));
+    assert_eq!(yard.core.page_of(alone).await.unwrap_err().kind, FailureKind::NotFound);
+
+    yard.core.sign_out(&account).await.unwrap();
+    assert_eq!(yard.core.why_no_page(id), Some("Nobody is signed in at its service"));
 }
 
 /// The user has an `upstream` already, which leads somewhere else and stays as it is.
@@ -397,23 +406,18 @@ async fn later(time: Duration) {
     tokio::time::resume();
 }
 
-/// While the window is seen, the service is asked every five minutes, otherwise every fifteen. A review that comes meanwhile is told once.
-#[tokio::test]
-async fn news_come_over_time_and_each_of_them_once() {
-    let (mock, yard, _) = stage().await;
-    // Time goes by for everything here, and nobody is to fetch from the real address.
-    yard.store.change_settings(|settings| settings.advanced.background_fetch = false);
-    let is_reviewed = Arc::new(AtomicBool::new(false));
+/// The service has one pull request, of the user's own, whose last checks ended so, and `sam` approved it once `is_reviewed` says so.
+async fn one_pull_request(mock: &MockServer, checks: &str, is_reviewed: &Arc<AtomicBool>) {
     let pull = json!({
         "number": 5, "title": "Turn the lamp", "body": "", "author": { "login": "mara" }, "createdAt": "2026-01-02T03:04:05Z",
         "updatedAt": "2026-01-03T03:04:05Z", "state": "OPEN", "isDraft": false, "baseRefName": "main", "headRefName": "bow",
         "headRefOid": "6dcb09b5b57875f334f61aebed695e2e4193db5e", "isCrossRepository": false,
         "url": "https://github.com/harbour/lamp/pull/5", "headRepository": { "url": "https://github.com/harbour/lamp" },
-        "statusCheckRollup": { "state": "SUCCESS" }
+        "statusCheckRollup": { "state": checks }
     });
     let pulls = json!({ "pullRequests": { "nodes": [pull], "pageInfo": { "hasNextPage": false, "endCursor": null } } });
-    let told = Arc::clone(&is_reviewed);
-    graph(&mock, move |query, _| {
+    let told = Arc::clone(is_reviewed);
+    graph(mock, move |query, _| {
         let none = json!({ "nodes": [], "pageInfo": { "hasPreviousPage": false, "startCursor": null } });
         // No time is told, so it comes with every answer.
         let review = json!({
@@ -433,6 +437,184 @@ async fn news_come_over_time_and_each_of_them_once() {
         }
     })
     .await;
+}
+
+/// With notifications switched off as a whole the lists are still kept fresh, and nothing else is asked or told.
+#[tokio::test]
+async fn without_notifications_nobody_asks_what_others_said() {
+    let (mock, yard, _) = stage().await;
+    yard.store.change_settings(|settings| {
+        settings.advanced.background_fetch = false;
+        settings.notifications.enabled = false;
+    });
+    one_pull_request(&mock, "FAILURE", &Arc::new(AtomicBool::new(true))).await;
+    let _repo = yard.open(&with_remote(&yard, LAMP)).await;
+    let count = |wanted: fn(&Event) -> bool| yard.events.lock().unwrap().iter().filter(|event| wanted(event)).count();
+    let is_news = |event: &Event| matches!(event, Event::News(_));
+    let is_told = |event: &Event| matches!(event, Event::Changed(_, Part::Service));
+    // Once for what the repository is there, and once for its list.
+    yard.until(|| count(is_told) == 2).await;
+    later(Duration::from_mins(5)).await;
+    yard.until(|| count(is_told) == 3).await;
+    assert_eq!((count(is_news), asked(&mock, "pullRequest(number").await), (0, 0));
+
+    // Both were there all the time.
+    yard.store.change_settings(|settings| settings.notifications.enabled = true);
+    later(Duration::from_mins(5)).await;
+    yard.until(|| count(is_news) == 2).await;
+    assert_eq!(asked(&mock, "pullRequest(number").await, 1);
+}
+
+/// The branch is called otherwise at the remote, and the network is not there at first. What was told counts for a while when it goes again, and not for ever.
+#[tokio::test]
+async fn the_rules_of_the_branch_at_the_remote_are_asked_for_again_and_kept_for_a_while() {
+    let (mock, yard, id) = stage().await;
+    // Time goes by for everything here, and nobody is to fetch from the real address.
+    yard.store.change_settings(|settings| settings.advanced.background_fetch = false);
+    let root = with_remote(&yard, LAMP);
+    yard.git(&root, &["update-ref", "refs/remotes/origin/sam/lamp", "HEAD"]);
+    yard.git(&root, &["config", "branch.main.remote", "origin"]);
+    yard.git(&root, &["config", "branch.main.merge", "refs/heads/sam/lamp"]);
+    yard.git(&root, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    let is_up = Arc::new(AtomicBool::new(false));
+    graph(&mock, |query, _| {
+        if query.contains("refUpdateRule") {
+            json!({ "ref": null })
+        } else if query.contains("pullRequests") {
+            json!({ "pullRequests": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } } })
+        } else {
+            node("harbour/lamp", None)
+        }
+    })
+    .await;
+    let answers = Arc::clone(&is_up);
+    Mock::given(method("GET"))
+        .and(path_regex("^/api-host/repos/harbour/lamp/rules/branches/"))
+        .respond_with(move |_: &Request| {
+            if answers.load(Ordering::Relaxed) {
+                ResponseTemplate::new(200).set_body_json(json!([{ "type": "non_fast_forward" }]))
+            } else {
+                ResponseTemplate::new(500)
+            }
+        })
+        .mount(&mock)
+        .await;
+    let repo = yard.open(&root).await;
+    let times = async || asked(&mock, "/rules/branches/").await;
+    // What the repository asks by itself when it is opened tells the same: once for what it is at its service, and once for its list. It has to be over, so that
+    // what is told later comes from the rules.
+    let told = || yard.events.lock().unwrap().iter().filter(|event| matches!(event, Event::Changed(_, Part::Service))).count();
+    yard.until(|| told() == 2).await;
+    assert_eq!(repo.branch_at_remote(), Some(branch("sam/lamp")));
+    assert!(repo.rules().await.is_err());
+    assert_eq!((repo.known_rules(), repo.possible().doubt(Action::ForcePush)), (None, None));
+
+    // The next one who asks hears it, and everybody who shows it is told.
+    is_up.store(true, Ordering::Relaxed);
+    assert_eq!(told(), 2, "what failed is told to whoever asked");
+    let rules = repo.rules().await.unwrap();
+    assert!(rules.no_force_push && told() == 3);
+    assert_eq!((repo.rules().await, told()), (Ok(rules.clone()), 3), "nothing new");
+    assert_eq!((asked(&mock, "refs/heads/sam/lamp").await, asked(&mock, "refs/heads/main").await), (1, 0));
+    assert_eq!(repo.possible().doubt(Action::ForcePush), Some("This branch takes no forced push at its service"));
+    let before = times().await;
+    let replaced = repo.force_push().await.unwrap();
+    assert_eq!((replaced.branch, replaced.there, replaced.rules), (branch("main"), branch("sam/lamp"), Some(rules.clone())));
+    assert_eq!(times().await, before, "it was told just now");
+
+    // Nobody is signed in any more, and then somebody is again.
+    let account = yard.core.accounts().remove(0);
+    yard.store.change_state(|state| state.remove_account(&id));
+    assert!(matches!(repo.rules().await.unwrap_err().kind, FailureKind::SignIn(_)));
+    assert_eq!(repo.known_rules(), None);
+    yard.store.change_state(|state| state.put_account(account));
+    assert_eq!(repo.rules().await, Ok(rules.clone()));
+
+    is_up.store(false, Ordering::Relaxed);
+    later(Duration::from_mins(5)).await;
+    assert!(repo.rules().await.is_err());
+    assert!(times().await > before, "it was asked again");
+    assert_eq!(repo.known_rules(), Some(rules.clone()), "it is still the best that is known");
+    assert_eq!(repo.force_push().await.unwrap().rules, Some(rules));
+    later(Duration::from_hours(1)).await;
+    assert_eq!(repo.known_rules(), None);
+}
+
+/// Two people share the computer, or one has two accounts. What one of them may do says nothing about the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rules_of_one_account_are_not_shown_to_another() {
+    let (mock, yard, mara) = stage().await;
+    yard.store.change_settings(|settings| settings.advanced.background_fetch = false);
+    let sam = common::sign_in_as(&yard, "8", "sam", "second-access").await;
+    graph(&mock, |query, _| if query.contains("refUpdateRule") { json!({ "ref": null }) } else { node("harbour/lamp", None) }).await;
+    Mock::given(method("GET"))
+        .and(path("/api-host/repos/harbour/lamp/rules/branches/main"))
+        .respond_with(|request: &Request| {
+            let is_mara = request.headers.get("authorization").is_some_and(|value| value.to_str().unwrap().ends_with("first-access"));
+            let rules = if is_mara { json!([{ "type": "non_fast_forward" }]) } else { json!([]) };
+            ResponseTemplate::new(200).set_body_json(rules)
+        })
+        .mount(&mock)
+        .await;
+    let repo = yard.open(&with_remote(&yard, LAMP)).await;
+    repo.use_account(Some(mara.clone()));
+    assert!(repo.rules().await.unwrap().no_force_push);
+    assert!(repo.possible().doubt(Action::ForcePush).is_some());
+
+    repo.use_account(Some(sam));
+    assert_eq!((repo.known_rules(), repo.possible().doubt(Action::ForcePush)), (None, None));
+    assert!(!repo.rules().await.unwrap().no_force_push);
+
+    repo.use_account(Some(mara));
+    assert_eq!(repo.known_rules(), None, "those are the other one's");
+    assert!(repo.rules().await.unwrap().no_force_push);
+    assert_eq!(asked(&mock, "/rules/branches/").await, 3);
+}
+
+/// The service has a rule that it did not tell.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_that_is_refused_by_a_rule_has_the_rules_asked_for_again() {
+    let (mock, yard, _) = stage().await;
+    let root = with_remote(&yard, LAMP);
+    let hub = yard.path("hub");
+    yard.git(&root, &["clone", "-q", "--bare", ".", hub.to_str().unwrap()]);
+    yard.git(&root, &["config", "remote.origin.pushurl", hub.to_str().unwrap()]);
+    yard.git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    yard.git(&root, &["config", "branch.main.remote", "origin"]);
+    yard.git(&root, &["config", "branch.main.merge", "refs/heads/main"]);
+    yard.git(&root, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    let hook = hub.join("hooks/pre-receive");
+    std::fs::create_dir_all(hub.join("hooks")).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho 'error: GH006: Protected branch update failed for refs/heads/main.' >&2\nexit 1\n").unwrap();
+    common::can_run(&hook);
+    graph(&mock, |query, _| if query.contains("refUpdateRule") { json!({ "ref": null }) } else { node("harbour/lamp", None) }).await;
+    Mock::given(method("GET"))
+        .and(path("/api-host/repos/harbour/lamp/rules/branches/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&mock)
+        .await;
+    let repo = yard.open(&root).await;
+    let folder = RemoteAddress::parse(hub.to_str().unwrap()).unwrap();
+    done(&repo, Command::AddRemote(RemoteName::new("hub").unwrap(), folder)).await;
+    repo.rules().await.unwrap();
+    repo.rules().await.unwrap();
+    assert_eq!(asked(&mock, "/rules/branches/").await, 1);
+    let refused = common::run(&repo, Command::Push { branch: branch("main"), without_hooks: false }).await;
+    let kind = refused.unwrap_err().kind;
+    assert!(matches!(kind, FailureKind::RefusedByRule(_)), "{kind:?}");
+    repo.rules().await.unwrap();
+    assert_eq!(asked(&mock, "/rules/branches/").await, 2);
+}
+
+/// While the window is seen, the service is asked every five minutes, otherwise every fifteen. A review that comes meanwhile is told once.
+#[tokio::test]
+async fn news_come_over_time_and_each_of_them_once() {
+    let (mock, yard, _) = stage().await;
+    // Time goes by for everything here, and nobody is to fetch from the real address.
+    yard.store.change_settings(|settings| settings.advanced.background_fetch = false);
+    let is_reviewed = Arc::new(AtomicBool::new(false));
+    one_pull_request(&mock, "SUCCESS", &is_reviewed).await;
     let repo = yard.open(&with_remote(&yard, LAMP)).await;
     let times = async |wanted: usize| {
         let so = async {

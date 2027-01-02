@@ -20,6 +20,7 @@ use crate::{
     Ask, Command, CommitOptions, Done, Note, Outcome, Repo, Seen, Trash, Waiting,
     command::{commits_of, files_of, short},
     lock,
+    questions::compared,
     reaching::Line,
     selection::Selection,
 };
@@ -157,7 +158,7 @@ fn solved(answer: Solved, number: usize) -> Outcome {
     let ask = if !marks.is_empty() {
         if !not_here.is_empty() {
             let names = not_here.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-            notes.push(note(format!("Not checked out here, so one side has to be chosen: {names}."), None));
+            notes.push(note(format!("Nothing of these can be read from this disk, so one side has to be chosen: {names}."), None));
         }
         Some(Ask::Marks(marks))
     } else if !not_here.is_empty() {
@@ -169,6 +170,24 @@ fn solved(answer: Solved, number: usize) -> Outcome {
         Some(ask) if undo.is_none() && notes.is_empty() => Outcome::Ask(ask),
         ask => Outcome::Done(Done { words, undo, notes, ask, ..Done::default() }),
     }
+}
+
+/// The files are given to Git LFS, and what it starts was not remembered as agreed to.
+const LFS_NOT_READ: &str = "The new hooks of Git LFS could not be looked at, so you may be asked whether this repository may run them.";
+
+/// What is said after files were given to Git LFS: of `others`, which are committed already, and of those that were chosen only by lines.
+fn kept_large(files: &[RepoPath], others: &[RepoPath], by_lines: &[RepoPath]) -> Done {
+    let words = match others.len() {
+        0 => String::new(),
+        1 => "1 other file in this repository matches too. It stays as it is until it is changed and committed again.".into(),
+        count => format!("{count} other files in this repository match too. Each stays as it is until it is changed and committed again."),
+    };
+    // Git would put lines into the commit past the filter of Git LFS. So the file is out of the commit from the next look at it, and that has to be said.
+    let halves: Vec<_> = by_lines.iter().filter(|path| files.contains(path) || others.contains(path)).map(ToString::to_string).collect();
+    let text =
+        || format!("Git LFS keeps files whole, and only lines of {} were chosen. Choose it again to commit all of it.", halves.join(", "));
+    let notes = if halves.is_empty() { Vec::new() } else { vec![note(text(), None)] };
+    Done { words, notes, ..Done::default() }
 }
 
 /// `then` is the command for those without a trash.
@@ -215,6 +234,11 @@ impl Taken {
     /// The files and lines that go into a commit.
     pub(crate) fn picks(&self) -> Option<Vec<Picked>> {
         Some(self.selection.picked(self.status()?))
+    }
+
+    /// The files of which only lines go in.
+    fn files_by_lines(&self) -> Vec<RepoPath> {
+        self.selection.by_lines().iter().map(|diff| diff.file().path.clone()).collect()
     }
 }
 
@@ -495,8 +519,8 @@ impl Repo {
                 git.push(&push(remote, Some((branch.clone(), branch.clone())), true, Vec::new()), control).await?;
                 said(words, None)
             }
-            Command::PushTags(remote, tags) => {
-                git.push(&push(remote, None, false, tags.clone()), control).await?;
+            Command::PushTags { remote, tags, hooks } => {
+                git.push(&Push { hooks: *hooks, ..push(remote, None, false, tags.clone()) }, control).await?;
                 said(format!("Pushed {} to {remote}.", if tags.len() == 1 { "the tag" } else { "the tags" }), None)
             }
             Command::AddWorktree(folder, checkout) => git.add_worktree(folder, checkout, control).await.and_then(|()| done()),
@@ -541,12 +565,18 @@ impl Repo {
             Command::UpdateSubmodules => git.update_submodules(control).await.and_then(|()| done()),
             Command::PullLargeFiles => git.pull_large_files(control).await.and_then(|()| done()),
             Command::BringContents(compared, file) => git.bring_contents(compared, file, control).await.and_then(|()| done()),
-            Command::TrackLargeFiles(what) => {
-                git.track_large_files(what, control).await?;
-                if let Some(programs) = git.programs_with_lfs().await? {
-                    self.0.core.change_saved(self.0.id, |saved| saved.give_trust(programs.hash().to_owned(), Moment::now()));
+            Command::TrackLargeFiles { what, files } => {
+                let others = git.track_large_files(what, files, control).await?;
+                let mut done = kept_large(files, &others, &taken.files_by_lines());
+                match git.programs_with_lfs().await {
+                    Ok(Some(programs)) => {
+                        self.0.core.change_saved(self.0.id, |saved| saved.give_trust(programs.hash().to_owned(), Moment::now()));
+                    }
+                    Ok(None) => {}
+                    // All is done by now. The same question comes as for hooks that somebody else brought.
+                    Err(failure) => done.notes.push(note(LFS_NOT_READ, Some(failure))),
                 }
-                done()
+                Ok(Outcome::Done(done))
             }
             Command::RemoveLock(lock) => git.remove_lock(lock, control).await.and_then(|()| done()),
         }
@@ -630,12 +660,19 @@ impl Repo {
         let remotes: Vec<_> = git.remotes().await?.into_iter().filter(|remote| only.is_none_or(|only| remote.name == *only)).collect();
         let mut failed = Vec::new();
         for remote in &remotes {
-            let (control, attended) = line.to(self, remote.fetch.iter().cloned().collect(), true)?;
+            let addresses: Vec<_> = remote.fetch.iter().cloned().collect();
+            let (control, attended) = line.to(self, addresses.clone(), true)?;
             let fetched = git.fetch(Some(&remote.name), true, &control).await;
             if let Some(attended) = attended {
-                attended.finish().await;
+                // In the background nobody waits for its last words: they can take as long as the network does. What is renewed goes on by itself.
+                tokio::select! {
+                    biased;
+                    () = line.stop.cancelled(), if !line.asks => {}
+                    () = attended.finish() => {}
+                }
             }
-            failed.extend(fetched?.into_iter().filter_map(|one| Some((one.remote, one.failure?))));
+            let fetched = fetched.map_err(|failure| compared(failure, &addresses))?;
+            failed.extend(fetched.into_iter().filter_map(|one| Some((one.remote, compared(one.failure?, &addresses)))));
         }
         if !remotes.is_empty() && failed.len() == remotes.len() {
             return Err(failed.remove(0).1);
@@ -751,6 +788,16 @@ mod tests {
         let both = Discarded { no_trash: vec![path("a")], ..answer };
         let Outcome::Done(done) = discarded(both, &bin(), then) else { panic!("something has to be told") };
         assert_eq!((done.ask, done.notes.len()), (Some(Ask::NoTrash { files: vec![path("a")], then: Box::new(then(&[path("a")])) }), 1));
+    }
+
+    #[test]
+    fn what_git_lfs_keeps_from_now_on_says_what_else_it_means() {
+        let (bow, sail) = ([path("bow.psd")], [path("sail.psd"), path("keel.psd")]);
+        assert_eq!(kept_large(&bow, &[], &[path("a.rs")]), Done::default());
+        assert!(kept_large(&bow, &sail[..1], &[]).words.starts_with("1 other file "));
+        let done = kept_large(&bow, &sail, &[path("a.rs"), path("bow.psd"), path("keel.psd")]);
+        assert!(done.words.starts_with("2 other files "));
+        assert!(matches!(done.notes.as_slice(), [note] if note.text.contains("lines of bow.psd, keel.psd were")), "{done:?}");
     }
 
     #[test]

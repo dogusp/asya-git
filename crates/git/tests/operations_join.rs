@@ -135,8 +135,12 @@ async fn a_conflict_is_solved_or_given_up() {
 
 /// What an operation kept of the file `a`.
 async fn kept_of_a(boat: &Boat, repository: &Repository, number: u64) -> String {
+    kept_of("a", boat, repository, number).await
+}
+
+async fn kept_of(name: &str, boat: &Boat, repository: &Repository, number: u64) -> String {
     let kept = repository.kept(number).await.unwrap();
-    let file = kept.files.iter().find(|file| file.path == path("a")).unwrap();
+    let file = kept.files.iter().find(|file| file.path == path(name)).unwrap();
     boat.git(&["cat-file", "blob", file.object.as_str()])
 }
 
@@ -601,4 +605,92 @@ async fn a_file_that_can_not_be_written_stays_in_conflict() {
     }
     repository.take_back(number, &control).await.unwrap();
     assert_eq!((stages(&boat), read(&boat, "shut/a")), before);
+}
+
+/// `aux.c` is a device on Windows. These stand in the index as a merge in a repository from another system leaves them there, one line for each: a content and a stage.
+#[cfg(windows)]
+fn put_a_name_that_can_not_be(boat: &Boat, entries: &[(&str, u8)]) {
+    boat.git(&["config", "core.protectNTFS", "false"]);
+    let lines: Vec<String> = entries.iter().map(|(of, stage)| format!(r"100644 {} {stage}\taux.c\n", boat.id(of))).collect();
+    let lines = lines.concat();
+    let put = format!("alias.put=!printf '{lines}' | git update-index --index-info");
+    boat.git(&["-c", &put, "put"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_staged_name_that_windows_can_not_have_goes_on_and_is_kept() {
+    let harbour = Harbour::new();
+    let (boat, main, tip) = apart(&harbour);
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    let staged = boat.git(&["show", "HEAD:a"]);
+    for goes_on in [false, true] {
+        boat.git(&["merge", "-q", "--no-commit", "--no-ff", "side"]);
+        put_a_name_that_can_not_be(&boat, &[("HEAD:a", 0)]);
+        if goes_on {
+            done(repository.go_on(None, true, &control).await.unwrap());
+            assert_eq!(boat.git(&["log", "-1", "--format=%P"]), format!("{main} {tip}"));
+            assert_eq!(boat.git(&["show", "HEAD:aux.c"]), staged);
+        } else {
+            let kept = repository.give_up(&control).await.unwrap().unwrap();
+            assert_eq!(kept_of("aux.c", &boat, &repository, kept).await, staged);
+            assert_eq!((boat.id("HEAD"), boat.git(&["ls-files"]).as_str()), (main.clone(), "a"));
+            assert_eq!(status(&repository).await.operation, None);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_name_that_windows_can_not_have_is_solved_by_a_side_or_given_up() {
+    let harbour = Harbour::new();
+    let (boat, main, tip) = parted(&harbour, "sha1");
+    let repository = harbour.open(&boat).await;
+    let control = Control::default();
+    let aux = [path("aux.c")];
+    for goes_on in [false, true] {
+        stopped_at(&merge(&repository, &tip, MergeKind::Merge).await, &["a"]);
+        put_a_name_that_can_not_be(&boat, &[("HEAD:other", 1), ("HEAD:a", 2), ("side:a", 3)]);
+        if !goes_on {
+            let kept = repository.give_up(&control).await.unwrap().unwrap();
+            assert_eq!(kept_of("aux.c", &boat, &repository, kept).await, boat.git(&["show", "HEAD:a"]), "what the branch had");
+            assert_eq!((boat.id("HEAD"), stages(&boat).as_str(), status(&repository).await.operation), (main.clone(), "", None));
+            continue;
+        }
+        // The disk says nothing of it, so there is nothing to take as it stands.
+        let solved = repository.mark_solved(&aux, true, &control).await.unwrap();
+        assert_eq!((solved.not_here.as_slice(), solved.undo), (&aux[..], None));
+        let before = stages(&boat);
+        for side in [Side::Ours, Side::Theirs] {
+            let undo = repository.solve_with(&aux[0], side, &control).await.unwrap();
+            let of = if side == Side::Ours { "HEAD:a" } else { "side:a" };
+            assert_eq!(boat.id(":aux.c"), boat.id(of));
+            repository.take_back(undo, &control).await.unwrap();
+            assert_eq!(stages(&boat), before);
+        }
+        repository.solve_with(&aux[0], Side::Theirs, &control).await.unwrap();
+        repository.solve_with(&path("a"), Side::Ours, &control).await.unwrap();
+        done(repository.go_on(None, true, &control).await.unwrap());
+        assert_eq!((boat.id("HEAD:aux.c"), boat.id("HEAD^2")), (boat.id("side:a"), tip.clone()));
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_commit_with_a_name_that_windows_can_not_have_is_left_out() {
+    let harbour = Harbour::new();
+    let (boat, main, tip) = parted(&harbour, "sha1");
+    let repository = harbour.open(&boat).await;
+    for conflict in [false, true] {
+        let stopped = repository.cherry_pick(std::slice::from_ref(&tip), None, &Control::default()).await.unwrap();
+        stopped_at(&stopped, &["a"]);
+        let all = [("HEAD:other", 1), ("HEAD:a", 2), ("side:a", 3)];
+        put_a_name_that_can_not_be(&boat, if conflict { &all } else { &[("HEAD:a", 0)] });
+        repository.skip(&Control::default()).await.unwrap();
+        assert_eq!((boat.id("HEAD"), boat.git(&["ls-files"]).as_str()), (main.clone(), "a\nother"));
+        assert_eq!(status(&repository).await.operation, None);
+        let kept = repository.undos().await.unwrap().into_iter().find(|undo| undo.takes == Takes::Abort).unwrap();
+        assert_eq!(kept_of("aux.c", &boat, &repository, kept.number).await, boat.git(&["show", "HEAD:a"]));
+    }
 }

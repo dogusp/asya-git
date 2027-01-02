@@ -74,7 +74,7 @@ pub struct Push {
     pub tags: Vec<TagName>,
     /// Replaces what is there. Only after a question.
     pub force: Option<Lease>,
-    /// `pre-push` runs.
+    /// `pre-push` runs. With or without it the contents of large files (Git LFS) go first.
     pub hooks: bool,
 }
 
@@ -143,6 +143,9 @@ impl Repository {
     pub async fn push(&self, push: &Push, control: &Control) -> Result<Option<u64>, Failure> {
         let course = Course::begin(self, control).await?;
         let command = course.push_to(&push.remote).await?;
+        let branch = push.branch.iter().map(|(from, _)| from.to_ref());
+        let refs: Vec<_> = branch.chain(push.tags.iter().map(TagName::to_ref)).collect();
+        course.send_contents(&push.remote, course.is_folder(&push.remote).await?, &refs, push.hooks).await?;
         let mut kept = None;
         if let Some(Lease::At(seen)) = &push.force {
             let mut record = Record::new(&course, Takes::ForcePush);
@@ -150,7 +153,9 @@ impl Repository {
             record.finished = true;
             kept = Some(course.keep(record).await?);
         }
-        let command = [(push.follow, "--set-upstream"), (!push.hooks, "--no-verify")]
+        // `push.followTags` of the user is for branches. Who sends a tag by its name means that one.
+        let named_alone = push.branch.is_none();
+        let command = [(push.follow, "--set-upstream"), (!push.hooks, "--no-verify"), (named_alone, "--no-follow-tags")]
             .into_iter()
             .filter(|(chosen, _)| *chosen)
             .fold(command, |command, (_, option)| command.option(option));
@@ -275,6 +280,7 @@ impl Course<'_> {
     pub(super) async fn fetch(&self, remote: &Remote, prune: bool) -> Result<(), Failure> {
         let command = self.reaching("fetch", remote.fetch.as_ref())?;
         let command = if prune { command.option("--prune") } else { command };
+        let command = if self.control.tidies { command } else { command.option("--no-auto-maintenance") };
         self.fetched(command.value(&remote.name)).await?;
         let is_folder = remote.fetch.as_ref().is_some_and(|address| address.transport() == Transport::Local);
         if self.control.submodules && !is_folder { self.fetch_for_submodules(remote).await } else { Ok(()) }
@@ -327,6 +333,12 @@ impl Course<'_> {
             what = [&b"+"[..], &what[..], b":", to.as_bytes()].concat();
         }
         self.fetched(self.reaching("fetch", remote.fetch.as_ref())?.value(&remote.name).value(&Raw(&what))).await
+    }
+
+    /// Whether what is sent to this remote goes to a folder of this computer.
+    async fn is_folder(&self, name: &RemoteName) -> Result<bool, Failure> {
+        let remote = self.remote(name).await?;
+        Ok(remote.push.as_ref().or(remote.fetch.as_ref()).is_some_and(|address| address.transport() == Transport::Local))
     }
 
     async fn push_to(&self, name: &RemoteName) -> Result<Command, Failure> {

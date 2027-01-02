@@ -20,6 +20,7 @@ use crate::{
     Repository,
     bytes::{self, Malformed},
     failure::of_system,
+    read::config::ConfigKey,
     run::{Argument, End, Output},
 };
 
@@ -218,6 +219,40 @@ impl Repository {
             Err(error) => Err(of_system(&named, &error)),
             Ok(raw) => Ok(raw),
         }
+    }
+
+    /// Those of these files that Git LFS keeps when they are committed: an attribute gives them to it, and it is set up here. Without that Git would keep them whole.
+    ///
+    /// # Errors
+    /// If git can't read the attributes or the configuration.
+    pub async fn kept_in_lfs(&self, files: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Git takes `process` first, and `clean` without it (gitattributes(5), "filter").
+        let mut is_set_up = false;
+        for key in ["filter.lfs.process", "filter.lfs.clean"] {
+            let Ok(key) = ConfigKey::new(key) else { continue };
+            is_set_up |= self.setting(&key).await?.is_some_and(|setting| !setting.value.is_empty());
+        }
+        if !is_set_up {
+            return Ok(Vec::new());
+        }
+        self.given_to_lfs(files).await
+    }
+
+    /// Those of these files that an attribute gives to Git LFS, whether or not it is set up here. This starts no filter.
+    pub(crate) async fn given_to_lfs(&self, files: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let question = files.iter().flat_map(|path| [path.as_bytes(), b"\0"]).collect::<Vec<_>>().concat();
+        let answer = self.command("check-attr").options(&["-z", "--stdin", "filter"]).input(question).done().await?;
+        let records = bytes::records(&answer.stdout, 3)?;
+        if records.len() != files.len() {
+            return Err(Malformed("the attributes of files").into());
+        }
+        Ok(files.iter().zip(records).filter(|(_, record)| record[2] == b"lfs").map(|(path, _)| path.clone()).collect())
     }
 
     /// Whether a filter turns the file into something else before Git keeps it (gitattributes(5), "filter").

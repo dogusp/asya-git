@@ -9,11 +9,11 @@ use std::{
 use asya_for_git_diff::{Limits, WholeFile};
 use asya_for_git_git::{
     Ahead, Compared, ConfigKey, Content, DiffOptions, FileChange, Identity, KeptFile, KeptWork, Leaving, LockFile, Repository, Setting,
-    Undo, Wanted,
+    Undo, Wanted, in_folder,
 };
 use asya_for_git_model::{
-    BranchName, Commit, DiffContent, Failure, FailureKind, ObjectId, RefName, Remote, RepoPath, Revision, SignatureState, Stash, Status,
-    Tag, Worktree,
+    BranchName, Commit, DiffContent, Failure, FailureKind, ObjectId, RefName, Remote, RemoteName, RepoPath, Revision, Rules,
+    SignatureState, Stash, Status, Tag, TagName, Worktree,
 };
 use asya_for_git_store::Draft;
 
@@ -130,6 +130,10 @@ pub struct Replaced {
     pub seen: ObjectId,
     /// The commits that are only there, the newest first: how many, and by whom.
     pub commits: Vec<Commit>,
+    /// What the branch is called at the remote.
+    pub there: BranchName,
+    /// What its service asks of those who push to it. None if nobody knows: without a sign-in, or if it did not answer soon.
+    pub rules: Option<Rules>,
 }
 
 /// Both sides of a picture, as bytes. Whoever draws them decodes them with limits.
@@ -283,6 +287,14 @@ impl Repo {
         self.read(|repository| async move { repository.repositories_among(files).await }).await
     }
 
+    /// Those of these files that Git LFS keeps when they are committed, so that their size stands in nobody's way.
+    ///
+    /// # Errors
+    /// What `git` says.
+    pub async fn kept_in_lfs(&self, files: &[RepoPath]) -> Result<Vec<RepoPath>, Failure> {
+        self.read(|repository| async move { repository.kept_in_lfs(files).await }).await
+    }
+
     /// Keeps what is typed, over a restart too. An empty one is forgotten.
     pub fn keep_draft(&self, draft: Draft) {
         let folder = self.folder();
@@ -394,6 +406,30 @@ impl Repo {
         Ok(self.read(|repository| async move { repository.refs().await }).await?.tags)
     }
 
+    /// The newest commit of this branch as it is now. None if there is no such branch.
+    ///
+    /// # Errors
+    /// What `git` says.
+    pub async fn tip_of(&self, branch: &BranchName) -> Result<Option<ObjectId>, Failure> {
+        self.read(|repository| async move { repository.tip_of(branch).await }).await
+    }
+
+    /// The tags whose commits are in the history of this commit. Where it was sent, sending them publishes no other commit.
+    ///
+    /// # Errors
+    /// What `git` says.
+    pub async fn tags_in(&self, tip: &ObjectId) -> Result<Vec<TagName>, Failure> {
+        self.read(|repository| async move { repository.tags_in(tip).await }).await
+    }
+
+    /// How many commits these tags or commits bring along that this remote does not have, as far as was last fetched.
+    ///
+    /// # Errors
+    /// What `git` says.
+    pub async fn count_beyond(&self, remote: &RemoteName, from: &[ObjectId]) -> Result<usize, Failure> {
+        self.read(|repository| async move { repository.count_beyond(remote, from).await }).await
+    }
+
     /// All stashes, the newest first. Those that were made elsewhere have no files with them.
     ///
     /// # Errors
@@ -475,7 +511,9 @@ impl Repo {
         let seen = refs.branches.into_iter().find(|branch| branch.reference == there).map(|branch| branch.tip).ok_or_else(missing)?;
         let only_there = &Revision::Range(Box::new(Revision::Head), Box::new(Revision::Object(seen.clone())));
         let commits = self.read(|repository| async move { repository.log(only_there, 0, REPLACED).await }).await?;
-        Ok(Replaced { branch, seen, commits })
+        // Known before the question, as a refusal after it would be a surprise.
+        let rules = self.rules_soon().await;
+        Ok(Replaced { branch, seen, commits, there: upstream.branch, rules })
     }
 
     /// Name and address of the next commit, and where they stand.
@@ -504,9 +542,10 @@ impl Repo {
         look.await.map_err(|error| crate::app::fell(&error))
     }
 
-    /// The whole path of a file, for the editor, the file manager or the trash.
+    /// The whole path of a file, for the editor, the file manager or the trash. None if this system would find something else than a file of the repository there:
+    /// the list comes from a stranger, and nothing outside is ever opened or deleted for it.
     #[must_use]
     pub fn path_of(&self, file: &RepoPath) -> Option<PathBuf> {
-        Some(self.folder().join(file.to_argument().ok()?))
+        in_folder(&self.folder(), file)
     }
 }

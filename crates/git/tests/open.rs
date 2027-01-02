@@ -8,7 +8,7 @@ use std::fs;
 
 #[cfg(unix)]
 use asya_for_git_git::Control;
-use asya_for_git_git::{Found, ObjectFormat, Programs, Starts};
+use asya_for_git_git::{Found, ObjectFormat, Program, Programs, Starts};
 use asya_for_git_model::FailureKind;
 use common::{Boat, Harbour, path};
 
@@ -161,6 +161,40 @@ async fn hooks_count_with_their_content() {
     assert_eq!(before.hash(), found.programs().await.unwrap().hash());
     program(&boat, ".git/hooks/pre-commit", "something else");
     assert_ne!(before.hash(), found.programs().await.unwrap().hash());
+}
+
+/// The hooks of Husky 9 in `_` stay the same whatever the user's own files do that they start. These need no right to run.
+#[tokio::test]
+async fn what_husky_starts_counts_with_its_content() {
+    let harbour = Harbour::new();
+    let boat = harbour.init("a", &[]);
+    program(&boat, ".husky/_/pre-commit", "ran");
+    boat.write(".husky/_/h", "between");
+    boat.write(".husky/pre-commit", "make check\n");
+    boat.write(".husky/notes", "x");
+    boat.git(&["config", "core.hooksPath", ".husky/_"]);
+    let found = Found::look(&harbour.git().await, &boat.root).await.unwrap();
+    let mut before = found.programs().await.unwrap();
+    let files = |programs: &Programs| {
+        let file = |program: &Program| match &program.starts {
+            Starts::Hook { file, .. } => file.to_str().unwrap().replace('\\', "/").split_once("/.husky/").map(|(_, file)| file.to_owned()),
+            _ => None,
+        };
+        let mut files: Vec<_> = programs.list().iter().filter_map(file).collect();
+        files.sort();
+        files
+    };
+    #[cfg(unix)]
+    assert_eq!(files(&before), ["_/h", "_/pre-commit", "pre-commit"]);
+    assert!(files(&before).contains(&"pre-commit".to_owned()));
+    for (name, text) in [(".husky/pre-commit", "make mischief\n"), (".husky/_/h", "something else")] {
+        boat.write(name, text);
+        let now = found.programs().await.unwrap();
+        assert_ne!(now.hash(), before.hash(), "{name}");
+        before = now;
+    }
+    boat.write(".husky/notes", "y");
+    assert_eq!(found.programs().await.unwrap().hash(), before.hash(), "nothing starts it");
 }
 
 /// It starts whatever is there one day, and the day nobody tells of it.
